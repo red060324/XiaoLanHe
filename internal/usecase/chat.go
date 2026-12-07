@@ -28,6 +28,7 @@ type Assistant interface {
 }
 
 type AssistantInput struct {
+	SessionKey       string
 	Message, Context string
 	UserID           int64
 }
@@ -91,7 +92,7 @@ func (c *Chat) Run(ctx context.Context, in ChatInput) (ChatResult, error) {
 		return ChatResult{}, err
 	}
 
-	answer, err := c.assistant.Generate(ctx, AssistantInput{Message: in.Message, Context: contextText, UserID: in.UserID})
+	answer, err := c.assistant.Generate(ctx, AssistantInput{SessionKey: sessionID, Message: in.Message, Context: contextText, UserID: in.UserID})
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("generate answer: %w", err)
 	}
@@ -112,7 +113,7 @@ func (c *Chat) Stream(ctx context.Context, in ChatInput) (ChatStream, error) {
 		return ChatStream{}, err
 	}
 
-	stream, err := c.assistant.Stream(ctx, AssistantInput{Message: in.Message, Context: contextText, UserID: in.UserID})
+	stream, err := c.assistant.Stream(ctx, AssistantInput{SessionKey: sessionID, Message: in.Message, Context: contextText, UserID: in.UserID})
 	if err != nil {
 		return ChatStream{}, fmt.Errorf("start answer stream: %w", err)
 	}
@@ -156,7 +157,7 @@ func (c *Chat) prepare(ctx context.Context, in ChatInput, userMessageKey string)
 	if err != nil {
 		return "", 0, "", fmt.Errorf("find or create session: %w", err)
 	}
-	contextText, err := c.store.LoadContext(ctx, sessionDBID, 8)
+	contextText, err := c.store.LoadContext(ctx, sessionDBID, 40)
 	if err != nil {
 		return "", 0, "", fmt.Errorf("load conversation context: %w", err)
 	}

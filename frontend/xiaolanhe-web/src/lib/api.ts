@@ -18,6 +18,13 @@ export type User = {
   role: 'user' | 'admin';
 };
 
+export type InferredPreferences = {
+  favoriteGenres: string[];
+  preferredPlatforms: string[];
+  dislikedTags: string[];
+  updatedAt?: string;
+};
+
 export type AssistantProfile = {
   favoriteGenres: string[];
   preferredPlatforms: string[];
@@ -25,6 +32,8 @@ export type AssistantProfile = {
   preferredLanguages: string[];
   maxPriceMinor?: number;
   currency?: string;
+  autoMemoryEnabled?: boolean;
+  inferredPreferences?: InferredPreferences;
   updatedAt?: string;
 };
 
@@ -284,16 +293,29 @@ export async function getAssistantProfile(): Promise<AssistantProfile> {
 }
 
 export async function replaceAssistantProfile(profile: AssistantProfile): Promise<AssistantProfile> {
+  const payload = {
+    favoriteGenres: profile.favoriteGenres,
+    preferredPlatforms: profile.preferredPlatforms,
+    defaultRegion: profile.defaultRegion,
+    preferredLanguages: profile.preferredLanguages,
+    maxPriceMinor: profile.maxPriceMinor,
+    currency: profile.currency,
+    autoMemoryEnabled: Boolean(profile.autoMemoryEnabled)
+  };
   const result = await requestJSON<{ profile: AssistantProfile }>('/api/me/assistant-profile', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(profile)
+    body: JSON.stringify(payload)
   });
   return result.profile;
 }
 
 export async function clearAssistantProfile(): Promise<void> {
   await request('/api/me/assistant-profile', { method: 'DELETE' });
+}
+
+export async function clearInferredPreferences(): Promise<void> {
+  await request('/api/me/assistant-profile/inferred', { method: 'DELETE' });
 }
 
 export async function createKnowledgeDocument(draft: KnowledgeDocumentDraft): Promise<KnowledgeAccepted> {

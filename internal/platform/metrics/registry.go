@@ -133,6 +133,23 @@ func (r *Registry) ObserveAssistant(value AssistantObservation) {
 	}
 }
 
+func (r *Registry) ObserveAssistantTTFT(route string, duration time.Duration) {
+	r.observe("xiaolanhe_assistant_ttft_seconds", labels{{"route", bounded(strings.ToLower(route), assistantRoutes)}}, seconds(duration))
+}
+
+func (r *Registry) ObserveAssistantFallback(stage, reason string) {
+	r.increment("xiaolanhe_assistant_fallbacks_total", labels{
+		{"stage", bounded(strings.ToLower(stage), assistantFallbackStages)},
+		{"reason", bounded(strings.ToLower(reason), assistantFallbackReasons)},
+	}, 1)
+}
+
+func (r *Registry) ObserveL3Extraction(outcome string) {
+	r.increment("xiaolanhe_assistant_l3_extractions_total", labels{
+		{"outcome", bounded(strings.ToLower(outcome), l3ExtractionOutcomes)},
+	}, 1)
+}
+
 func (r *Registry) ObserveModel(value ModelObservation) {
 	metricLabels := labels{
 		{"operation", bounded(value.Operation, modelOperations)},
@@ -561,6 +578,9 @@ type descriptor struct{ name, help, kind string }
 var descriptors = []descriptor{
 	{"xiaolanhe_assistant_operations_total", "Bounded Assistant operations.", "counter"},
 	{"xiaolanhe_assistant_operation_duration_seconds", "Assistant operation duration.", "histogram"},
+	{"xiaolanhe_assistant_ttft_seconds", "Assistant streaming time to first token.", "histogram"},
+	{"xiaolanhe_assistant_fallbacks_total", "Assistant deterministic fallback and degradation events.", "counter"},
+	{"xiaolanhe_assistant_l3_extractions_total", "Opt-in L3 background preference extraction outcomes.", "counter"},
 	{"xiaolanhe_assistant_budget_units_total", "Assistant budget units consumed by completed runs.", "counter"},
 	{"xiaolanhe_model_requests_total", "Chat model requests and token-report availability.", "counter"},
 	{"xiaolanhe_model_request_duration_seconds", "Chat model request duration.", "histogram"},
@@ -617,34 +637,37 @@ func vocabulary(values ...string) map[string]bool {
 }
 
 var (
-	assistantEvents         = vocabulary("assistant.run", "assistant.route", "assistant.query_plan", "assistant.copilot", "assistant.agent", "assistant.delegate", "assistant.tool")
-	assistantRoles          = vocabulary("game_copilot", "router", "query_planner", "research", "planning", "answer")
-	assistantOperations     = vocabulary("prepare", "answer", "stream_prepare", "stream_answer", "route", "plan", "supervise", "retrieve", "select", "search_lightrag", "search_catalog", "search_forum", "search_web", "read_catalog", "read_entitlements", "score_constraints")
-	assistantOutcomes       = vocabulary("ok", "error", "bounded", "selected", "no_result", "failed", "invalid", "cancelled")
-	assistantStopReasons    = vocabulary("complete", "cancelled", "deadline", "max_model_calls", "max_tool_calls", "max_delegations", "invalid_output", "dependency_unavailable")
-	assistantRoutes         = vocabulary("direct", "clarify", "research", "planning")
-	assistantSkills         = vocabulary("generic_qa", "research_guide", "recommend_games", "build_team")
-	modelOperations         = vocabulary("generate", "stream")
-	modelOutcomes           = vocabulary("ok", "error", "cancelled", "deadline")
-	lightragOperations      = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete")
-	lightragOutcomes        = vocabulary("ok", "cancelled", "deadline", "invalid_input", "not_found", "conflict", "capacity", "unavailable", "contract")
-	lightragModes           = vocabulary("local", "global", "hybrid", "mix")
-	documentStatuses        = vocabulary("pending", "parsing", "analyzing", "preprocessed", "processing", "processed", "failed")
-	memoryOutcomes          = vocabulary("skipped", "updated", "stale", "invalid", "error")
-	memoryErrorClasses      = vocabulary("none", "cancelled", "deadline", "invalid_output", "dependency")
-	flashSaleOperations     = vocabulary("lua_admission", "lua_release", "transaction", "transaction_check", "consume", "fulfil", "final_guard", "recovery", "expiry", "release", "release_retry")
-	flashSaleAgeStages      = vocabulary("consume", "recovery", "release")
-	flashSaleOutcomes       = vocabulary("accepted", "replay", "not_started", "ended", "exhausted", "already_reserved", "unavailable", "commit", "rollback", "unknown", "success", "retry", "retry_exhausted", "rejected", "terminal", "released", "invalid", "cancelled", "deadline", "dependency", "empty")
-	mysqlOperations         = vocabulary("open", "ready", "ping", "migrate", "inspect_migrations", "repair_migration", "transaction")
-	mysqlOperationOutcomes  = vocabulary("success", "error", "cancelled", "deadline", "commit_unknown")
-	mysqlRetryReasons       = vocabulary("deadlock", "lock_wait_timeout")
-	mysqlRetryOutcomes      = vocabulary("scheduled", "exhausted", "cancelled")
-	mysqlCutoverOperations  = vocabulary("inspect", "copy", "resume", "verify")
-	mysqlCutoverOutcomes    = vocabulary("success", "error", "cancelled", "deadline", "rejected")
-	lightragFenceStates     = vocabulary("absent", "stale", "rebuilding", "failed", "verified", "invalid")
-	lightragFenceOperations = vocabulary("migration_rebuild", "bootstrap_empty", "restore_verify", "revalidate")
-	lightragFenceOutcomes   = vocabulary("verified", "rejected", "error")
-	lightragFenceReasons    = vocabulary(
+	assistantEvents          = vocabulary("assistant.run", "assistant.route", "assistant.query_plan", "assistant.copilot", "assistant.agent", "assistant.delegate", "assistant.tool", "assistant.triage", "assistant.replan", "assistant.l3_extract")
+	assistantRoles           = vocabulary("game_copilot", "unified_assistant", "router", "triage", "replan", "query_planner", "research", "planning", "answer", "l3_extractor")
+	assistantOperations      = vocabulary("prepare", "answer", "stream_prepare", "stream_answer", "route", "plan", "supervise", "retrieve", "select", "corrective", "extract", "search_lightrag", "search_catalog", "search_forum", "search_web", "read_catalog", "read_entitlements", "score_constraints")
+	assistantOutcomes        = vocabulary("ok", "error", "bounded", "selected", "no_result", "failed", "invalid", "cancelled")
+	assistantStopReasons     = vocabulary("complete", "cancelled", "deadline", "max_model_calls", "max_tool_calls", "max_delegations", "invalid_output", "dependency_unavailable")
+	assistantRoutes          = vocabulary("direct", "clarify", "research", "planning", "t0_direct", "t1_catalog_fact", "t2_research", "t3_planning")
+	assistantSkills          = vocabulary("generic_qa", "research_guide", "recommend_games", "build_team")
+	assistantFallbackStages  = vocabulary("triage", "replan", "retrieval", "citation")
+	assistantFallbackReasons = vocabulary("model_error", "invalid_json", "partial_source", "all_sources_failed", "stripped_invalid_citation", "budget_exhausted")
+	l3ExtractionOutcomes     = vocabulary("saved", "skipped_anonymous", "skipped_opt_out", "skipped_opt_out_race", "error")
+	modelOperations          = vocabulary("generate", "stream")
+	modelOutcomes            = vocabulary("ok", "error", "cancelled", "deadline")
+	lightragOperations       = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete")
+	lightragOutcomes         = vocabulary("ok", "cancelled", "deadline", "invalid_input", "not_found", "conflict", "capacity", "unavailable", "contract")
+	lightragModes            = vocabulary("local", "global", "hybrid", "mix")
+	documentStatuses         = vocabulary("pending", "parsing", "analyzing", "preprocessed", "processing", "processed", "failed")
+	memoryOutcomes           = vocabulary("skipped", "updated", "stale", "invalid", "error")
+	memoryErrorClasses       = vocabulary("none", "cancelled", "deadline", "invalid_output", "dependency")
+	flashSaleOperations      = vocabulary("lua_admission", "lua_release", "transaction", "transaction_check", "consume", "fulfil", "final_guard", "recovery", "expiry", "release", "release_retry")
+	flashSaleAgeStages       = vocabulary("consume", "recovery", "release")
+	flashSaleOutcomes        = vocabulary("accepted", "replay", "not_started", "ended", "exhausted", "already_reserved", "unavailable", "commit", "rollback", "unknown", "success", "retry", "retry_exhausted", "rejected", "terminal", "released", "invalid", "cancelled", "deadline", "dependency", "empty")
+	mysqlOperations          = vocabulary("open", "ready", "ping", "migrate", "inspect_migrations", "repair_migration", "transaction")
+	mysqlOperationOutcomes   = vocabulary("success", "error", "cancelled", "deadline", "commit_unknown")
+	mysqlRetryReasons        = vocabulary("deadlock", "lock_wait_timeout")
+	mysqlRetryOutcomes       = vocabulary("scheduled", "exhausted", "cancelled")
+	mysqlCutoverOperations   = vocabulary("inspect", "copy", "resume", "verify")
+	mysqlCutoverOutcomes     = vocabulary("success", "error", "cancelled", "deadline", "rejected")
+	lightragFenceStates      = vocabulary("absent", "stale", "rebuilding", "failed", "verified", "invalid")
+	lightragFenceOperations  = vocabulary("migration_rebuild", "bootstrap_empty", "restore_verify", "revalidate")
+	lightragFenceOutcomes    = vocabulary("verified", "rejected", "error")
+	lightragFenceReasons     = vocabulary(
 		"restore_pending_verification", "contract_changed", "generation_changed", "legacy_manifest_changed", "invalidated",
 		"in_progress", "operation_failed", "abandoned_rebuilding", "verified",
 		"marker_missing", "marker_unreadable", "marker_invalid", "state_not_verified", "generation_mismatch", "contract_mismatch",

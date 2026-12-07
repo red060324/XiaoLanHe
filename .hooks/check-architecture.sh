@@ -21,7 +21,7 @@ while IFS= read -r file; do
 
   case "$file" in
     internal/usecase/*|*/usecase/*)
-      if rg -n '"(database/sql|github.com/(cloudwego/(eino|hertz)|go-sql-driver/mysql|jackc/pgx))' "$file"; then
+      if rg -n '"(database/sql|github.com/(cloudwego/(eino|hertz)|go-sql-driver/mysql|jackc/pgx|redis/go-redis))' "$file"; then
         echo "forbidden framework/driver import in Clean Architecture core: $file" >&2
         failed=1
       fi
@@ -31,7 +31,7 @@ while IFS= read -r file; do
       fi
       ;;
     internal/entity/*|*/entity/*)
-      if rg -n '"(database/sql|github.com/(cloudwego/(eino|hertz)|go-sql-driver/mysql|jackc/pgx))' "$file"; then
+      if rg -n '"(database/sql|github.com/(cloudwego/(eino|hertz)|go-sql-driver/mysql|jackc/pgx|redis/go-redis))' "$file"; then
         echo "forbidden framework/driver import in entity: $file" >&2
         failed=1
       fi

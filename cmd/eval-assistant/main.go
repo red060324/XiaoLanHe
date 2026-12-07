@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,12 @@ import (
 	assistanteval "github.com/red060324/XiaoLanHe/internal/assistant/eval"
 	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
 )
+
+type combinedReport struct {
+	Fixture assistanteval.Report       `json:"fixture"`
+	Replay  assistanteval.ReplayReport `json:"replay"`
+	Passed  bool                       `json:"passed"`
+}
 
 func main() {
 	dataset, err := assistanteval.LoadDefault()
@@ -26,12 +33,21 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	body, err := json.MarshalIndent(report, "", "  ")
+	replayReport, err := assistanteval.RunReplaySuite(context.Background(), assistanteval.DefaultReplayCases())
+	if err != nil {
+		fail(err)
+	}
+	combined := combinedReport{
+		Fixture: report,
+		Replay:  replayReport,
+		Passed:  report.Passed && replayReport.Passed,
+	}
+	body, err := json.MarshalIndent(combined, "", "  ")
 	if err != nil {
 		fail(err)
 	}
 	fmt.Println(string(body))
-	if !report.Passed {
+	if !combined.Passed {
 		os.Exit(1)
 	}
 }

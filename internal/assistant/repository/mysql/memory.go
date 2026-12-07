@@ -65,7 +65,10 @@ func (s *MemoryStore) PrepareSummary(ctx context.Context, sessionID int64, recen
 	if err := rows.Err(); err != nil {
 		return candidate, false, fmt.Errorf("iterate unsummarized messages: %w", err)
 	}
-	if assistant.RuneCountMessages(all) <= threshold || len(all) <= recentWindow {
+	// Dual-threshold trigger: compact once unsummarized messages exceed the
+	// retention window AND either count reaches 12 messages (6 turns) or total
+	// runes exceed the character threshold, preventing short-turn memory gaps.
+	if len(all) <= recentWindow || (len(all) < 12 && assistant.RuneCountMessages(all) <= threshold) {
 		return candidate, false, nil
 	}
 	candidate.Messages = all[:len(all)-recentWindow]
@@ -88,4 +91,54 @@ func (s *MemoryStore) UpdateSummary(ctx context.Context, sessionID, priorWaterma
 	return affected == 1, nil
 }
 
+const loadSessionOwnerAndSummarySQL = `
+	select coalesce(user_id, 0), coalesce(summary_text, '')
+	from conversation_session
+	where id = ?`
+
+const loadRecentSessionMessagesSQL = `
+	select id, role, content
+	from conversation_message
+	where session_id = ?
+	order by id desc
+	limit ?`
+
+func (s *MemoryStore) LoadSessionContextForExtraction(ctx context.Context, sessionID int64, limit int) (int64, string, []entity.Message, error) {
+	if limit <= 0 {
+		limit = 16
+	}
+	var userID int64
+	var summary string
+	if err := s.db.QueryRowContext(ctx, loadSessionOwnerAndSummarySQL, sessionID).Scan(&userID, &summary); err != nil {
+		if err == sql.ErrNoRows {
+			return 0, "", nil, nil
+		}
+		return 0, "", nil, fmt.Errorf("load session owner for extraction: %w", err)
+	}
+	if userID <= 0 {
+		return 0, "", nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, loadRecentSessionMessagesSQL, sessionID, limit)
+	if err != nil {
+		return 0, "", nil, fmt.Errorf("load recent messages for extraction: %w", err)
+	}
+	defer rows.Close()
+	messages := make([]entity.Message, 0, limit)
+	for rows.Next() {
+		var m entity.Message
+		if err := rows.Scan(&m.ID, &m.Role, &m.Content); err != nil {
+			return 0, "", nil, fmt.Errorf("scan message for extraction: %w", err)
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, "", nil, fmt.Errorf("iterate messages for extraction: %w", err)
+	}
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
+	}
+	return userID, summary, messages, nil
+}
+
 var _ assistant.MemoryStore = (*MemoryStore)(nil)
+var _ assistant.ExtractionSessionReader = (*MemoryStore)(nil)

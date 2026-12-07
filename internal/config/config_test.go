@@ -26,6 +26,8 @@ func TestLoad(t *testing.T) {
 	t.Setenv("PORT", "10000")
 	t.Setenv("XLH_FLASH_SALE_ENABLED", "false")
 	t.Setenv("XLH_DATABASE_ALLOW_INSECURE", "true")
+	t.Setenv("XLH_REDIS_URL", "redis://:password@localhost:6379/0")
+	t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
 	t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
 	setLightRAGFenceEnv(t)
 
@@ -135,11 +137,11 @@ func TestLoadAdvancedAI(t *testing.T) {
 			t.Fatalf("err=%v", err)
 		}
 	})
-	t.Run("disabled still configures LightRAG", func(t *testing.T) {
+	t.Run("always enables unified assistant config", func(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
 		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
 		setLightRAGFenceEnv(t)
-		if value, err := loadAdvancedAI(); err != nil || value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second {
+		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second || value.MaxModelCalls != 12 {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})
@@ -204,7 +206,7 @@ func TestLoadMetricsToken(t *testing.T) {
 		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
 		t.Setenv("XLH_ROCKETMQ_NAMESERVERS", "rmq:9876")
 		t.Setenv("XLH_ROCKETMQ_ALLOW_INSECURE", "true")
-		if _, err := Load(); err == nil || err.Error() != "XLH_METRICS_TOKEN is required when advanced AI or flash sale is enabled" {
+		if _, err := Load(); err == nil || err.Error() != "XLH_METRICS_TOKEN is required when flash sale is enabled" {
 			t.Fatalf("err=%v", err)
 		}
 	})
@@ -223,6 +225,8 @@ func loadWithTestPrompts(t *testing.T) (Config, error) {
 	t.Setenv("XLH_AI_API_KEY", "key")
 	t.Setenv("XLH_FLASH_SALE_ENABLED", "false")
 	t.Setenv("XLH_DATABASE_ALLOW_INSECURE", "true")
+	t.Setenv("XLH_REDIS_URL", "redis://:password@localhost:6379/0")
+	t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
 	t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
 	setLightRAGFenceEnv(t)
 	return Load()
@@ -294,16 +298,70 @@ func TestLoadDatabase(t *testing.T) {
 	}
 }
 
-func TestLoadFlashSale(t *testing.T) {
-	t.Setenv("XLH_FLASH_SALE_ENABLED", "true")
+func TestLoadRedis(t *testing.T) {
 	t.Setenv("XLH_REDIS_URL", "rediss://:password@redis:6379/0")
 	t.Setenv("XLH_REDIS_ALLOW_INSECURE", "false")
 	t.Setenv("XLH_REDIS_KEY_PREFIX", "xlh-prod")
+	cfg, err := loadRedis()
+	if err != nil || cfg.URL != "rediss://:password@redis:6379/0" || cfg.AllowInsecure || cfg.KeyPrefix != "xlh-prod" {
+		t.Fatalf("config=%+v err=%v", cfg, err)
+	}
+
+	t.Run("requires Redis URL", func(t *testing.T) {
+		t.Setenv("XLH_REDIS_URL", "")
+		if _, err := loadRedis(); err == nil || err.Error() != "XLH_REDIS_URL is required" {
+			t.Fatalf("err=%v", err)
+		}
+	})
+
+	t.Run("rejects plaintext Redis without explicit opt-in", func(t *testing.T) {
+		t.Setenv("XLH_REDIS_URL", "redis://:password@redis:6379/0")
+		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "false")
+		if _, err := loadRedis(); err == nil || err.Error() != "XLH_REDIS_URL must use rediss unless XLH_REDIS_ALLOW_INSECURE=true" {
+			t.Fatalf("err=%v", err)
+		}
+	})
+
+	t.Run("accepts plaintext Redis with explicit local opt-in", func(t *testing.T) {
+		t.Setenv("XLH_REDIS_URL", "redis://:password@redis:6379/0")
+		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
+		value, err := loadRedis()
+		if err != nil || !value.AllowInsecure {
+			t.Fatalf("config=%+v err=%v", value, err)
+		}
+	})
+
+	t.Run("rejects invalid Redis insecure opt-in", func(t *testing.T) {
+		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "sometimes")
+		if _, err := loadRedis(); err == nil || err.Error() != "XLH_REDIS_ALLOW_INSECURE must be true or false" {
+			t.Fatalf("err=%v", err)
+		}
+	})
+
+	for name, values := range map[string]map[string]string{
+		"malformed Redis URL":       {"XLH_REDIS_URL": "http://redis:6379"},
+		"unauthenticated Redis URL": {"XLH_REDIS_URL": "rediss://redis:6379/0"},
+		"invalid key prefix":        {"XLH_REDIS_KEY_PREFIX": "bad prefix"},
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			for key, value := range values {
+				t.Setenv(key, value)
+			}
+			if _, err := loadRedis(); err == nil {
+				t.Fatal("expected invalid Redis configuration")
+			}
+		})
+	}
+}
+
+func TestLoadFlashSale(t *testing.T) {
+	redisCfg := RedisConfig{URL: "rediss://:password@redis:6379/0", AllowInsecure: false, KeyPrefix: "xlh-prod"}
+	t.Setenv("XLH_FLASH_SALE_ENABLED", "true")
 	t.Setenv("XLH_ROCKETMQ_NAMESERVERS", "rmq-a:9876, rmq-b:9876")
 	t.Setenv("XLH_ROCKETMQ_ACCESS_KEY", "access-key")
 	t.Setenv("XLH_ROCKETMQ_SECRET_KEY", "secret-key")
 	t.Setenv("XLH_ROCKETMQ_ALLOW_INSECURE", "false")
-	cfg, err := loadFlashSale()
+	cfg, err := loadFlashSale(redisCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,48 +370,22 @@ func TestLoadFlashSale(t *testing.T) {
 		t.Fatalf("config=%+v", cfg)
 	}
 
-	t.Run("disabled needs no dependencies", func(t *testing.T) {
+	t.Run("disabled needs no RocketMQ dependencies", func(t *testing.T) {
 		t.Setenv("XLH_FLASH_SALE_ENABLED", "false")
-		t.Setenv("XLH_REDIS_URL", "")
-		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "not-a-boolean")
 		t.Setenv("XLH_ROCKETMQ_NAMESERVERS", "")
 		t.Setenv("XLH_ROCKETMQ_ACCESS_KEY", "partial-access-key")
 		t.Setenv("XLH_ROCKETMQ_SECRET_KEY", "")
 		t.Setenv("XLH_ROCKETMQ_ALLOW_INSECURE", "not-a-boolean")
-		if cfg, err := loadFlashSale(); err != nil || cfg.Enabled {
+		if cfg, err := loadFlashSale(redisCfg); err != nil || cfg.Enabled {
 			t.Fatalf("config=%+v err=%v", cfg, err)
 		}
 	})
 
-	t.Run("enabled validates dependencies", func(t *testing.T) {
+	t.Run("enabled validates RocketMQ dependencies", func(t *testing.T) {
 		t.Setenv("XLH_FLASH_SALE_ENABLED", "true")
-		t.Setenv("XLH_REDIS_URL", "")
-		if _, err := loadFlashSale(); err == nil {
-			t.Fatal("expected missing Redis URL error")
-		}
-	})
-
-	t.Run("rejects plaintext Redis without explicit opt-in", func(t *testing.T) {
-		t.Setenv("XLH_REDIS_URL", "redis://:password@redis:6379/0")
-		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "false")
-		if _, err := loadFlashSale(); err == nil || err.Error() != "XLH_REDIS_URL must use rediss unless XLH_REDIS_ALLOW_INSECURE=true" {
-			t.Fatalf("err=%v", err)
-		}
-	})
-
-	t.Run("accepts plaintext Redis with explicit local opt-in", func(t *testing.T) {
-		t.Setenv("XLH_REDIS_URL", "redis://:password@redis:6379/0")
-		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
-		value, err := loadFlashSale()
-		if err != nil || !value.RedisAllowInsecure {
-			t.Fatalf("config=%+v err=%v", value, err)
-		}
-	})
-
-	t.Run("rejects invalid Redis insecure opt-in", func(t *testing.T) {
-		t.Setenv("XLH_REDIS_ALLOW_INSECURE", "sometimes")
-		if _, err := loadFlashSale(); err == nil || err.Error() != "XLH_REDIS_ALLOW_INSECURE must be true or false" {
-			t.Fatalf("err=%v", err)
+		t.Setenv("XLH_ROCKETMQ_NAMESERVERS", "")
+		if _, err := loadFlashSale(redisCfg); err == nil {
+			t.Fatal("expected missing RocketMQ nameservers error")
 		}
 	})
 
@@ -361,7 +393,7 @@ func TestLoadFlashSale(t *testing.T) {
 		t.Setenv("XLH_ROCKETMQ_ACCESS_KEY", "")
 		t.Setenv("XLH_ROCKETMQ_SECRET_KEY", "")
 		t.Setenv("XLH_ROCKETMQ_ALLOW_INSECURE", "false")
-		if _, err := loadFlashSale(); err == nil || err.Error() != "RocketMQ access and secret keys are required unless XLH_ROCKETMQ_ALLOW_INSECURE=true" {
+		if _, err := loadFlashSale(redisCfg); err == nil || err.Error() != "RocketMQ access and secret keys are required unless XLH_ROCKETMQ_ALLOW_INSECURE=true" {
 			t.Fatalf("err=%v", err)
 		}
 	})
@@ -370,7 +402,7 @@ func TestLoadFlashSale(t *testing.T) {
 		t.Setenv("XLH_ROCKETMQ_ACCESS_KEY", "")
 		t.Setenv("XLH_ROCKETMQ_SECRET_KEY", "")
 		t.Setenv("XLH_ROCKETMQ_ALLOW_INSECURE", "true")
-		value, err := loadFlashSale()
+		value, err := loadFlashSale(redisCfg)
 		if err != nil || !value.RocketMQAllowInsecure {
 			t.Fatalf("config=%+v err=%v", value, err)
 		}
@@ -378,7 +410,7 @@ func TestLoadFlashSale(t *testing.T) {
 
 	t.Run("rejects invalid RocketMQ insecure opt-in", func(t *testing.T) {
 		t.Setenv("XLH_ROCKETMQ_ALLOW_INSECURE", "sometimes")
-		if _, err := loadFlashSale(); err == nil || err.Error() != "XLH_ROCKETMQ_ALLOW_INSECURE must be true or false" {
+		if _, err := loadFlashSale(redisCfg); err == nil || err.Error() != "XLH_ROCKETMQ_ALLOW_INSECURE must be true or false" {
 			t.Fatalf("err=%v", err)
 		}
 	})
@@ -392,15 +424,13 @@ func TestLoadFlashSale(t *testing.T) {
 			for key, value := range credentials {
 				t.Setenv(key, value)
 			}
-			if _, err := loadFlashSale(); err == nil || err.Error() != "RocketMQ access and secret keys must be configured together" {
+			if _, err := loadFlashSale(redisCfg); err == nil || err.Error() != "RocketMQ access and secret keys must be configured together" {
 				t.Fatalf("err=%v", err)
 			}
 		})
 	}
 
 	for name, values := range map[string]map[string]string{
-		"malformed Redis URL":        {"XLH_REDIS_URL": "http://redis:6379"},
-		"unauthenticated Redis URL":  {"XLH_REDIS_URL": "rediss://redis:6379/0"},
 		"malformed RocketMQ address": {"XLH_ROCKETMQ_NAMESERVERS": "rmq"},
 		"invalid RocketMQ port":      {"XLH_ROCKETMQ_NAMESERVERS": "rmq:70000"},
 		"invalid RocketMQ topic":     {"XLH_ROCKETMQ_TOPIC": "bad topic"},
@@ -413,7 +443,7 @@ func TestLoadFlashSale(t *testing.T) {
 			for key, value := range values {
 				t.Setenv(key, value)
 			}
-			if _, err := loadFlashSale(); err == nil {
+			if _, err := loadFlashSale(redisCfg); err == nil {
 				t.Fatal("expected invalid dependency configuration")
 			}
 		})
@@ -428,7 +458,7 @@ func TestLoadFlashSale(t *testing.T) {
 		t.Run("rejects_"+key, func(t *testing.T) {
 			t.Setenv("XLH_FLASH_SALE_ENABLED", "true")
 			t.Setenv(key, value)
-			if _, err := loadFlashSale(); err == nil {
+			if _, err := loadFlashSale(redisCfg); err == nil {
 				t.Fatal("expected recovery configuration error")
 			}
 		})

@@ -12,6 +12,8 @@ type Profile struct {
 	PreferredLanguages []string
 	MaxPriceMinor      *int64
 	Currency           string
+	AutoMemoryEnabled  bool
+	Inferred           InferredPreferences
 	UpdatedAt          time.Time
 }
 

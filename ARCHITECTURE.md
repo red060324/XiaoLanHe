@@ -112,47 +112,35 @@ Chat Entry
   -> Router Node -> immutable Skill registry
        DIRECT / CLARIFY -> Answer Node
        RESEARCH / PLANNING -> Query Planner Node
-          -> Game Copilot supervisor (maximum 4 transitions)
-               -> Research Agent (bounded ReAct, read-only search tools)
-               -> Planning Agent (bounded read-only catalog/entitlement tools)
-          -> Answer Node with validated evidence and optional plan artifact
-  -> persist complete answer -> best-effort monotonic summary refresh
+          -> UnifiedAssistant (4-tier adaptive state-graph)
+               -> T0_DIRECT: direct response/clarification (0 retrieval calls)
+               -> T1_CATALOG_FACT: authoritative catalog lookup & fuzzy disambiguation (short-circuits LightRAG)
+               -> T2_RESEARCH: errgroup parallel multi-source retrieval + LightRAG kind-quota rerank + up to 1-step CorrectiveReplanNode on missing facets
+               -> T3_PLANNING: parallel retrieval + deterministic Go ConstraintEngine (hard budget/ownership/platform filter)
+          -> Answer Node with server-issued [ev_id] citations & verified footer rendering
+  -> persist complete answer -> coalescing async memory queue (Redis lease + gapless MySQL compaction + opt-in L3 preference extraction)
 ```
 
 Definitions:
 
-- Router Node and Query Planner Node are bounded structured-output model calls;
-  neither is an Agent.
-- Game Copilot is the supervisor Agent. It selects one legal next action per turn,
-  enforces Research before Planning, prevents duplicate/cyclic delegation and shares
-  one request budget across all children.
-- Research Agent is a model-controlled read-only tool loop. Its knowledge tool
-  always calls official LightRAG; catalog/forum and optional Web remain separate
-  evidence sources.
-- Planning Agent is an independently bounded read-only tool loop. It consumes only
-  run-local evidence IDs and typed profile constraints, then revalidates catalog,
-  ownership and price facts before returning a plan artifact.
-- Answer Node is one bounded generation/streaming call, not an Agent.
-- Skills, memory, evidence storage and citation formatting are deterministic
-  capabilities, not Agents.
+- `TriageNode` is one bounded structured-output model call that selects `Tier`, `SkillID`, `ConstraintOverrides`, and `QueryUnit`s (`<= 4` units, `<= 8` unique required facets).
+- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, `lightrag`, `forum`, optional `web`) with independent per-source timeouts and explicit `partial` degradation instead of 504 failures.
+- `CorrectiveReplanNode` is bounded to at most 1 corrective pass when required facets remain uncovered, strictly excluding failed sources.
+- `EvaluateCatalogCandidates` (`ConstraintEngine`) deterministically enforces hard budget, ownership, and platform constraints in Go before synthesis.
+- `AnswerNode` is one bounded generation/streaming call. Server-side citation verification strips unknown `[ev_id]` markers and renders footer references only for valid cited IDs.
+- Redis (`XLH_REDIS_URL`) is mandatory and backs L1 working state, L2 profile cache, and async compaction leases alongside MySQL durable storage. L3 cross-session auto-memory (`autoMemoryEnabled`) defaults to `false`, freezes existing `inferredPreferences` when disabled, and provides explicit `DELETE /api/me/assistant-profile/inferred`.
+- Skills, memory, evidence storage, and citation formatting are deterministic capabilities, not Agents.
 
-All supervisor/worker exchanges carry schema version, run ID, sequence and Skill
-identity. Evidence IDs are generated server-side inside one run. Eino types
-remain private to adapter packages.
+All runtime exchanges carry schema version, `run_id`, and Skill identity. Evidence IDs are generated server-side inside one run. Eino and Redis types remain private to adapter/repository packages.
 
 ## Agent Safety And Lifecycle
 
 - Tools are read-only in the current scope.
-- Tool identity and user context come from trusted request context, never model
-  arguments.
-- Each run has a total deadline, maximum iterations, maximum tool calls and
-  per-provider limits.
-- Cancellation propagates from HTTP/SSE to the Agent and every tool.
-- Conversation memory is persisted in MySQL by business code; it is not process
-  memory.
-- Structured events record route, Skill, Agent role, operation, bounded status,
-  budget counts, latency and fallback reason without logging prompts, messages,
-  answers, profile fields, evidence/document content or secrets.
+- Tool identity, `userID`, and `autoMemoryEnabled` come from trusted server state, never model arguments.
+- Each run has a total deadline, maximum iterations, maximum tool calls and per-provider limits.
+- Cancellation propagates from HTTP/SSE to the Assistant and every tool.
+- Conversation history and profiles are persisted in MySQL with Redis acceleration; background compaction and opt-in L3 extraction run asynchronously with graceful shutdown draining.
+- `X-Request-ID` is echoed in HTTP responses and propagated into server logs alongside `run_id` (internal `run_id` is never exposed to end users). Structured events and low-cardinality Prometheus metrics (including streaming TTFT, fallback reasons, and L3 extraction outcomes) never record prompts, messages, answers, profile fields, evidence content, or secrets.
 
 The process-local metrics registry exports Prometheus text only on `GET /metrics`
 when a separate operator token is configured. Labels use fixed allowlists and never

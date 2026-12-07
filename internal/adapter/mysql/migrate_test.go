@@ -24,10 +24,10 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 27 {
+	if len(entries) != 29 {
 		t.Fatalf("migration count=%d", len(entries))
 	}
-	if entries[0].version != "001_create_user_account.sql" || entries[len(entries)-1].version != "027_add_flash_sale_release_claimable_index.sql" {
+	if entries[0].version != "001_create_user_account.sql" || entries[len(entries)-1].version != "029_add_game_aliases.sql" {
 		t.Fatalf("range=%s..%s", entries[0].version, entries[len(entries)-1].version)
 	}
 	seen := map[[32]byte]string{}
@@ -631,7 +631,7 @@ func TestEmbeddedAlterTableContractsParse(t *testing.T) {
 			t.Errorf("%s produced incomplete ALTER contract: %+v", entry.version, contract)
 		}
 	}
-	if alters != 5 {
+	if alters != 7 {
 		t.Fatalf("ALTER TABLE migration count=%d", alters)
 	}
 }

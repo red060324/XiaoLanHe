@@ -18,7 +18,7 @@ func TestExpectedTargetMigrationManifestMatchesEmbeddedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(manifest) != 27 || manifest[0].Version != "001_create_user_account.sql" || manifest[len(manifest)-2].Version != "026_add_flash_sale_release_claimable_at.sql" || manifest[len(manifest)-1].Version != "027_add_flash_sale_release_claimable_index.sql" {
+	if len(manifest) != 29 || manifest[0].Version != "001_create_user_account.sql" || manifest[len(manifest)-2].Version != "028_add_game_platforms.sql" || manifest[len(manifest)-1].Version != "029_add_game_aliases.sql" {
 		t.Fatalf("unexpected embedded migration manifest: first=%+v last=%+v count=%d", manifest[0], manifest[len(manifest)-1], len(manifest))
 	}
 	for _, item := range manifest {

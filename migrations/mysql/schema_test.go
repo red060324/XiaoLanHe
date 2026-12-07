@@ -104,12 +104,26 @@ func TestFlashSaleReleaseClaimableAtUsesForwardMigrations(t *testing.T) {
 }
 
 func TestOrderInvariantMigrationsRemainSingleStatement(t *testing.T) {
-	for _, name := range []string{"016_create_purchase_order_item.sql", "017_create_payment_record.sql", "026_add_flash_sale_release_claimable_at.sql", "027_add_flash_sale_release_claimable_index.sql"} {
+	for _, name := range []string{"016_create_purchase_order_item.sql", "017_create_payment_record.sql", "026_add_flash_sale_release_claimable_at.sql", "027_add_flash_sale_release_claimable_index.sql", "028_add_game_platforms.sql", "029_add_game_aliases.sql"} {
 		schema := strings.TrimSpace(migrationSQL(t, name))
 		withoutTerminator := strings.TrimSpace(strings.TrimSuffix(schema, ";"))
 		if withoutTerminator == "" || strings.Contains(withoutTerminator, ";") {
 			t.Errorf("%s must contain exactly one MySQL statement", name)
 		}
+	}
+}
+
+func TestGamePlatformsAndAliasesForwardMigrations(t *testing.T) {
+	if schema := migrationSQL(t, "007_create_game.sql"); strings.Contains(schema, "platforms") || strings.Contains(schema, "aliases") {
+		t.Fatal("migration 007 is immutable; platforms and aliases must be introduced by forward migrations")
+	}
+	const platformsDDL = "ALTER TABLE game ADD COLUMN platforms JSON NOT NULL DEFAULT (JSON_ARRAY());"
+	if schema := strings.TrimSpace(migrationSQL(t, "028_add_game_platforms.sql")); schema != platformsDDL {
+		t.Fatalf("unexpected platforms migration:\n%s", schema)
+	}
+	const aliasesDDL = "ALTER TABLE game ADD COLUMN aliases JSON NOT NULL DEFAULT (JSON_ARRAY());"
+	if schema := strings.TrimSpace(migrationSQL(t, "029_add_game_aliases.sql")); schema != aliasesDDL {
+		t.Fatalf("unexpected aliases migration:\n%s", schema)
 	}
 }
 

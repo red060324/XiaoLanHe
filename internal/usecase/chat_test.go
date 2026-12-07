@@ -27,7 +27,7 @@ func TestChatRun(t *testing.T) {
 		if result != (ChatResult{SessionID: "session", Answer: "hello", CreatedAt: now}) {
 			t.Fatalf("unexpected result: %#v", result)
 		}
-		want := []string{"find:session:42", "context:8", "save:user:hi:", "generate:hi:", "save:assistant:hello:model"}
+		want := []string{"find:session:42", "context:40", "save:user:hi:", "generate:hi:", "save:assistant:hello:model"}
 		if !slices.Equal(calls, want) {
 			t.Fatalf("calls = %v, want %v", calls, want)
 		}

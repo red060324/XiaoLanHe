@@ -85,3 +85,32 @@ func TestCitationSuffix(t *testing.T) {
 		}
 	})
 }
+
+func TestModelNodesGenerateAnswerRendersOnlyCitedEvidence(t *testing.T) {
+	fake := &fakeChatModel{generate: func(messages []*schema.Message) (*schema.Message, error) {
+		if !strings.Contains(messages[1].Content, `id="ev_1"`) {
+			t.Fatalf("expected evidence ID in prompt, got %s", messages[1].Content)
+		}
+		return schema.AssistantMessage("《空洞骑士》现价 58 元[ev_1]，不存在伪造引用[ev_99]。", nil), nil
+	}}
+	answer, err := NewModelNodes(fake, "m", "route", "direct", "synthesis").GenerateAnswer(context.Background(), usecase.AnswerRequest{
+		Route:   usecase.RouteEvidence,
+		Message: "空洞骑士多少钱",
+		Evidence: []usecase.Evidence{
+			{ID: "ev_1", Source: "catalog", Title: "空洞骑士", Content: "58.00 CNY", URL: "/api/games/hollow-knight"},
+			{ID: "ev_2", Source: "forum", Title: "无关讨论帖", Content: "noise", URL: "/api/community/posts/99"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(answer.Text, "[ev_99]") {
+		t.Fatalf("fabricated citation ID was not stripped: %q", answer.Text)
+	}
+	if !strings.Contains(answer.Text, "/api/games/hollow-knight") {
+		t.Fatalf("cited source missing from footer: %q", answer.Text)
+	}
+	if strings.Contains(answer.Text, "/api/community/posts/99") {
+		t.Fatalf("uncited source leaked into footer: %q", answer.Text)
+	}
+}

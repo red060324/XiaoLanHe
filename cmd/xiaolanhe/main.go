@@ -22,6 +22,7 @@ import (
 	assistantentry "github.com/red060324/XiaoLanHe/internal/assistant/entry"
 	assistantlightrag "github.com/red060324/XiaoLanHe/internal/assistant/repository/lightrag"
 	assistantmysql "github.com/red060324/XiaoLanHe/internal/assistant/repository/mysql"
+	assistantredis "github.com/red060324/XiaoLanHe/internal/assistant/repository/redis"
 	assistantskill "github.com/red060324/XiaoLanHe/internal/assistant/skill"
 	assistantuc "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
 	catalogentry "github.com/red060324/XiaoLanHe/internal/catalog/entry"
@@ -89,6 +90,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	redisOptions, err := redisclient.ParseURL(cfg.Redis.URL)
+	if err != nil {
+		slog.Error("parse Redis configuration", "outcome", "invalid_configuration")
+		os.Exit(1)
+	}
+	redisConnection := redisclient.NewClient(redisOptions)
+	defer redisConnection.Close()
+	redisPing := func(checkCtx context.Context) error {
+		return redisConnection.Ping(checkCtx).Err()
+	}
+	if err := runStartupPhase(dependencyStartupTimeout, redisPing); err != nil {
+		slog.Error("ping Redis", "outcome", "dependency_unavailable")
+		os.Exit(1)
+	}
+
 	temperature := float32(0.4)
 	var providerChatModel *openai.ChatModel
 	err = runStartupPhase(componentConstructionTimeout, func(ctx context.Context) error {
@@ -110,7 +126,12 @@ func main() {
 	chatModel := einoadapter.ObserveChatModel(providerChatModel, platformmetrics.Default())
 
 	store := mysqladapter.NewConversationStore(db)
-	assistantProfileStore := assistantmysql.NewProfileStore(db)
+	assistantRedis, redisStoreErr := assistantredis.NewStore(redisConnection, cfg.Redis.KeyPrefix)
+	if redisStoreErr != nil {
+		slog.Error("initialize assistant Redis store", "error", redisStoreErr)
+		os.Exit(1)
+	}
+	assistantProfileStore := assistantredis.NewCachedProfileStore(assistantRedis, assistantmysql.NewProfileStore(db))
 	client, clientErr := knowledgelightrag.NewClient(knowledgelightrag.Config{
 		BaseURL: cfg.AdvancedAI.LightRAG.BaseURL, APIKey: cfg.AdvancedAI.LightRAG.APIKey,
 		Workspace: cfg.AdvancedAI.LightRAG.Workspace, WorkingDirectory: cfg.AdvancedAI.LightRAG.WorkingDirectory,
@@ -134,63 +155,74 @@ func main() {
 	catalogService := catalog.NewService(catalogmysql.NewStore(db))
 	communityService := community.NewService(communitymysql.NewStore(db), catalogService)
 	nodes := einoadapter.NewModelNodes(chatModel, cfg.AIModel, cfg.PlanningPrompt, cfg.DirectPrompt, cfg.SynthesisPrompt)
-	var research *einoadapter.ResearchAgent
-	err = runStartupPhase(componentConstructionTimeout, func(ctx context.Context) error {
-		var agentErr error
-		research, agentErr = einoadapter.NewResearchAgent(ctx, chatModel, cfg.ResearchPrompt, einoadapter.ResearchCapabilities{Knowledge: researchKnowledge, Catalog: catalogService, Forum: communityService, Web: search, WebEnabled: cfg.SearchEnabled}, einoadapter.ResearchLimits{TotalTimeout: cfg.ResearchTimeout, ToolTimeout: cfg.ResearchToolTimeout, MaxIterations: cfg.ResearchMaxIterations, MaxToolCalls: cfg.ResearchMaxToolCalls})
-		return agentErr
+	registry, registryErr := assistantskill.Load(assistantentity.BudgetLimit{
+		ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,
+		Delegations: cfg.AdvancedAI.MaxDelegations, TimeoutMilliseconds: cfg.AdvancedAI.OverallTimeout.Milliseconds(),
 	})
-	if err != nil {
-		slog.Error("create research agent", "error", err)
+	if registryErr != nil {
+		slog.Error("load assistant skills", "outcome", "invalid_configuration")
 		os.Exit(1)
 	}
-	var assistant usecase.Assistant = usecase.NewAssistantFlow(nodes, research, nodes)
-	if cfg.AdvancedAI.Enabled {
-		registry, registryErr := assistantskill.Load(assistantentity.BudgetLimit{
-			ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,
-			Delegations: cfg.AdvancedAI.MaxDelegations, TimeoutMilliseconds: cfg.AdvancedAI.OverallTimeout.Milliseconds(),
-		})
-		if registryErr != nil {
-			slog.Error("load assistant skills", "outcome", "invalid_configuration")
-			os.Exit(1)
-		}
-		planningAgent, planningErr := assistantagent.NewPlanningAgent(chatModel, catalogService, cfg.AdvancedAI.PlanningMaxIterations, cfg.AdvancedAI.PlanningMaxToolCalls, cfg.AdvancedAI.PlanningTimeout)
-		if planningErr != nil {
-			slog.Error("create planning agent", "outcome", "invalid_configuration")
-			os.Exit(1)
-		}
-		copilot, copilotErr := assistantagent.NewGameCopilot(chatModel, research, planningAgent, cfg.AdvancedAI.CopilotMaxIterations)
-		if copilotErr != nil {
-			slog.Error("create game copilot", "outcome", "invalid_configuration")
-			os.Exit(1)
-		}
-		advancedNodes := assistantagent.NewAdvancedNodes(chatModel)
-		advancedAssistant, advancedErr := assistantuc.NewAdvancedAssistant(advancedNodes, advancedNodes, copilot, nodes, registry, assistantProfileStore, assistantuc.AdvancedConfig{
-			Limit:      assistantentity.BudgetLimit{ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls, Delegations: cfg.AdvancedAI.MaxDelegations, TimeoutMilliseconds: cfg.AdvancedAI.OverallTimeout.Milliseconds()},
-			WebEnabled: cfg.SearchEnabled,
-		})
-		if advancedErr != nil {
-			slog.Error("create advanced assistant", "outcome", "invalid_configuration")
-			os.Exit(1)
-		}
-		assistant = advancedAssistant
-	}
-	chatService := usecase.NewChat(store, assistant)
-	if cfg.AdvancedAI.Enabled {
-		memory, memoryErr := assistantuc.NewMemoryService(
-			assistantmysql.NewMemoryStore(db),
-			assistantagent.NewSummaryNode(chatModel),
-			assistantuc.MemoryConfig{
-				Threshold: cfg.AdvancedAI.SummaryThreshold, SummaryCap: cfg.AdvancedAI.SummaryCap, RecentWindow: cfg.AdvancedAI.RecentWindow,
-				PromptVersion: cfg.AdvancedAI.SummaryPromptVersion, Timeout: cfg.AdvancedAI.SummaryTimeout,
+	parallelRetriever := assistantuc.NewParallelRetriever(
+		catalogService,
+		researchKnowledge,
+		assistantagent.NewForumAdapter(communityService),
+		assistantagent.NewWebAdapter(search),
+		assistantuc.ParallelRetrievalConfig{
+			LightRAGTimeout: cfg.AdvancedAI.LightRAG.Timeout,
+			WebTimeout:      cfg.SearchTimeout,
+			WebEnabled:      cfg.SearchEnabled,
+		},
+	)
+	unifiedAssistant, assistantErr := assistantuc.NewUnifiedAssistant(
+		assistantagent.NewTriageNode(chatModel),
+		parallelRetriever,
+		catalogService,
+		nodes,
+		registry,
+		assistantProfileStore,
+		assistantuc.UnifiedConfig{
+			Limit: assistantentity.BudgetLimit{
+				ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,
+				Delegations: cfg.AdvancedAI.MaxDelegations, TimeoutMilliseconds: cfg.AdvancedAI.OverallTimeout.Milliseconds(),
 			},
-		)
-		if memoryErr != nil {
-			slog.Error("configure conversation memory", "outcome", "invalid_configuration")
-			os.Exit(1)
-		}
-		chatService.WithMemory(memory)
+			WebEnabled: cfg.SearchEnabled,
+		},
+	)
+	if assistantErr != nil {
+		slog.Error("create unified assistant", "outcome", "invalid_configuration")
+		os.Exit(1)
 	}
+	unifiedAssistant.WithWorkingState(assistantRedis).
+		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(chatModel))
+	chatService := usecase.NewChat(store, unifiedAssistant)
+	memoryStore := assistantmysql.NewMemoryStore(db)
+	memory, memoryErr := assistantuc.NewMemoryService(
+		memoryStore,
+		assistantagent.NewSummaryNode(chatModel),
+		assistantuc.MemoryConfig{
+			Threshold: cfg.AdvancedAI.SummaryThreshold, SummaryCap: cfg.AdvancedAI.SummaryCap, RecentWindow: cfg.AdvancedAI.RecentWindow,
+			PromptVersion: cfg.AdvancedAI.SummaryPromptVersion, Timeout: cfg.AdvancedAI.SummaryTimeout,
+		},
+	)
+	if memoryErr != nil {
+		slog.Error("configure conversation memory", "outcome", "invalid_configuration")
+		os.Exit(1)
+	}
+	preferenceExtractor := assistantuc.NewPreferenceExtractor(
+		memoryStore,
+		assistantProfileStore,
+		assistantagent.NewPreferenceExtractorNode(chatModel),
+		assistantuc.PreferenceExtractorConfig{Timeout: cfg.AdvancedAI.SummaryTimeout},
+	)
+	asyncMemory := assistantuc.NewAsyncMemoryQueue(memory, assistantRedis, assistantuc.AsyncMemoryConfig{}).
+		WithPostHook(preferenceExtractor.PostHook())
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		_ = asyncMemory.Shutdown(shutdownCtx)
+	}()
+	chatService.WithMemory(asyncMemory)
 	server := entry.NewHTTPWithServices(cfg.Address, chatService, search, accountService)
 	server.RegisterMetrics(cfg.MetricsToken, platformmetrics.Default())
 	accountentry.NewHTTP(accountService, cfg.CookieSecure, cfg.PublicOrigin).Register(server.Router())
@@ -203,20 +235,9 @@ func main() {
 	orderService := order.NewService(ordermysql.NewStore(db), catalogService, promotionService)
 	orderentry.NewHTTP(orderService, accountService, cfg.PublicOrigin).Register(server.Router())
 	if cfg.FlashSale.Enabled {
-		redisOptions, err := redisclient.ParseURL(cfg.FlashSale.RedisURL)
-		if err != nil {
-			slog.Error("parse flash sale Redis configuration", "outcome", "invalid_configuration")
-			os.Exit(1)
-		}
-		redisConnection := redisclient.NewClient(redisOptions)
-		defer redisConnection.Close()
-		redisStore, err := flashredis.NewStore(redisConnection, cfg.FlashSale.RedisKeyPrefix, cfg.FlashSale.RedisRecoveryGrace)
+		redisStore, err := flashredis.NewStore(redisConnection, cfg.Redis.KeyPrefix, cfg.FlashSale.RedisRecoveryGrace)
 		if err != nil {
 			slog.Error("initialize flash sale Redis", "error", err)
-			os.Exit(1)
-		}
-		if err := runStartupPhase(dependencyStartupTimeout, redisStore.Ping); err != nil {
-			slog.Error("ping flash sale Redis", "outcome", "dependency_unavailable")
 			os.Exit(1)
 		}
 		if err := runStartupPhase(dependencyStartupTimeout, redisStore.LoadScripts); err != nil {
@@ -270,7 +291,7 @@ func main() {
 		checks := []func(context.Context) error{func(checkCtx context.Context) error { return mysqladapter.Ready(checkCtx, db) }, redisStore.Ping, rocketReadiness.Ready, knowledgeService.Ready}
 		server.RegisterReadinessChecks(checks...)
 	} else {
-		server.RegisterReadinessChecks(func(checkCtx context.Context) error { return mysqladapter.Ready(checkCtx, db) }, knowledgeService.Ready)
+		server.RegisterReadinessChecks(func(checkCtx context.Context) error { return mysqladapter.Ready(checkCtx, db) }, redisPing, knowledgeService.Ready)
 	}
 	slog.Info("xiaolanhe started", "address", cfg.Address, "model", cfg.AIModel)
 	server.Spin()

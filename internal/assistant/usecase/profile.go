@@ -67,6 +67,20 @@ func (s *ProfileService) Clear(ctx context.Context, principal auth.Principal) er
 	return s.store.ClearAssistantProfile(ctx, principal.UserID)
 }
 
+func (s *ProfileService) ClearInferred(ctx context.Context, principal auth.Principal) error {
+	if principal.UserID <= 0 {
+		return ErrUnauthenticated
+	}
+	type inferredClearer interface {
+		ClearInferredPreferences(context.Context, int64) error
+	}
+	clearer, ok := s.store.(inferredClearer)
+	if !ok {
+		return nil
+	}
+	return clearer.ClearInferredPreferences(ctx, principal.UserID)
+}
+
 func NormalizeProfile(profile entity.Profile) (entity.Profile, error) {
 	var err error
 	profile.FavoriteGenres, err = normalizeList(profile.FavoriteGenres, 10, 32, strings.ToLower, nil)
@@ -96,6 +110,7 @@ func NormalizeProfile(profile entity.Profile) (entity.Profile, error) {
 	encoded, err := json.Marshal(profileEnvelope{
 		FavoriteGenres: profile.FavoriteGenres, PreferredPlatforms: profile.PreferredPlatforms,
 		PreferredLanguages: profile.PreferredLanguages, MaxPriceMinor: profile.MaxPriceMinor, Currency: profile.Currency,
+		AutoMemoryEnabled: profile.AutoMemoryEnabled,
 	})
 	if err != nil || len(encoded) > maxAssistantProfileBytes {
 		return entity.Profile{}, ErrInvalidProfile
@@ -109,6 +124,7 @@ type profileEnvelope struct {
 	PreferredLanguages []string `json:"preferredLanguages"`
 	MaxPriceMinor      *int64   `json:"maxPriceMinor,omitempty"`
 	Currency           string   `json:"currency,omitempty"`
+	AutoMemoryEnabled  bool     `json:"autoMemoryEnabled,omitempty"`
 }
 
 func normalizeList(values []string, maxItems, maxRunes int, canonical func(string) string, pattern *regexp.Regexp) ([]string, error) {

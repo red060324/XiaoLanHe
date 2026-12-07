@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   AssistantProfile, KnowledgeDocument, KnowledgeDocumentDraft, KnowledgeDocumentPage, User, clearAssistantProfile,
-  createKnowledgeDocument, deleteKnowledgeDocument, getAssistantProfile, getKnowledgeTrack,
+  clearInferredPreferences, createKnowledgeDocument, deleteKnowledgeDocument, getAssistantProfile, getKnowledgeTrack,
   listKnowledgeDocuments, replaceAssistantProfile
 } from '../lib/api';
 import FlashSaleAdmin from './FlashSaleAdmin';
@@ -12,7 +12,7 @@ type Props = {
   onSignOut: () => void;
 };
 
-const emptyProfile: AssistantProfile = { favoriteGenres: [], preferredPlatforms: [], defaultRegion: '', preferredLanguages: [] };
+const emptyProfile: AssistantProfile = { favoriteGenres: [], preferredPlatforms: [], defaultRegion: '', preferredLanguages: [], autoMemoryEnabled: false };
 const emptyDocument: KnowledgeDocumentDraft = { sourceType: 'guide', title: '', sourceUrl: '', gameCode: '', regionCode: '', patchVersion: '', contentText: '' };
 const terminalKnowledgeStatuses = new Set(['PROCESSED', 'FAILED']);
 const emptyKnowledgePage: KnowledgeDocumentPage = { items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 };
@@ -133,6 +133,21 @@ export default function AccountSettings({ user, authBusy, onSignOut }: Props) {
     }
   }
 
+  async function clearInferred() {
+    setProfileBusy(true);
+    setProfileError('');
+    setProfileNotice('');
+    try {
+      await clearInferredPreferences();
+      setProfile((current) => ({ ...current, inferredPreferences: undefined }));
+      setProfileNotice('自动记忆已清空。');
+    } catch (error) {
+      setProfileError(message(error, '自动记忆清空失败'));
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
   async function pollTrack(trackId: string, requestGeneration: number) {
     const controller = new AbortController();
     pollController.current?.abort();
@@ -190,12 +205,23 @@ export default function AccountSettings({ user, authBusy, onSignOut }: Props) {
     <section className="settings-stack">
       <article className="settings-card account-summary"><div><h1>{user.displayName}</h1><p>@{user.username} · {user.role}</p></div><button type="button" disabled={authBusy} onClick={onSignOut}>退出登录</button></article>
       <form className="settings-card settings-form" onSubmit={saveProfile} aria-busy={profileBusy}>
-        <div><h2>助手偏好</h2><p>只使用你主动填写的偏好，不从聊天内容猜测身份或权限。</p></div>
+        <div><h2>助手偏好</h2><p>优先使用你主动填写的偏好；自动记忆默认关闭，关闭后暂停提炼与注入并冻结保留历史记录。</p></div>
         <label>喜欢的类型<input aria-label="喜欢的类型" value={profile.favoriteGenres.join(', ')} onChange={(event) => setProfile({ ...profile, favoriteGenres: values(event.target.value) })} placeholder="rpg, strategy" /></label>
         <label>常用平台<input aria-label="常用平台" value={profile.preferredPlatforms.join(', ')} onChange={(event) => setProfile({ ...profile, preferredPlatforms: values(event.target.value) })} placeholder="pc, ps5" /></label>
         <label>首选语言<input aria-label="首选语言" value={profile.preferredLanguages.join(', ')} onChange={(event) => setProfile({ ...profile, preferredLanguages: values(event.target.value) })} placeholder="zh-CN, en-US" /></label>
         <div className="settings-grid"><label>默认地区<input aria-label="默认地区" value={profile.defaultRegion} onChange={(event) => setProfile({ ...profile, defaultRegion: event.target.value.toUpperCase() })} placeholder="CN" /></label><label>货币<input aria-label="货币" value={profile.currency ?? ''} onChange={(event) => setProfile({ ...profile, currency: event.target.value.toUpperCase() || undefined })} placeholder="CNY" /></label><label>最高价格（分）<input aria-label="最高价格（分）" type="number" min="1" value={profile.maxPriceMinor ?? ''} onChange={(event) => setProfile({ ...profile, maxPriceMinor: event.target.value ? Number(event.target.value) : undefined })} /></label></div>
-        <div className="settings-actions"><button type="submit" disabled={profileBusy}>保存偏好</button><button className="outline-button" type="button" disabled={profileBusy} onClick={() => void clearProfile()}>清空偏好</button></div>
+        <label className="settings-checkbox"><input type="checkbox" aria-label="允许从历史对话自动学习偏好" checked={Boolean(profile.autoMemoryEnabled)} onChange={(event) => setProfile({ ...profile, autoMemoryEnabled: event.target.checked })} />允许从历史对话自动学习偏好（默认关闭）</label>
+        {profile.inferredPreferences && (profile.inferredPreferences.favoriteGenres.length > 0 || profile.inferredPreferences.preferredPlatforms.length > 0 || profile.inferredPreferences.dislikedTags.length > 0) ? (
+          <div className="settings-inferred" role="region" aria-label="自动记忆记录">
+            <p>{profile.autoMemoryEnabled ? '自动记忆已开启，以下偏好会在未设置显式条件时作为补充：' : '自动记忆已暂停（已冻结保留历史记录，当前不会注入对话）：'}</p>
+            <p>
+              {profile.inferredPreferences.favoriteGenres.length > 0 ? `类型：${profile.inferredPreferences.favoriteGenres.join('、')} ` : ''}
+              {profile.inferredPreferences.preferredPlatforms.length > 0 ? `平台：${profile.inferredPreferences.preferredPlatforms.join('、')} ` : ''}
+              {profile.inferredPreferences.dislikedTags.length > 0 ? `排斥：${profile.inferredPreferences.dislikedTags.join('、')}` : ''}
+            </p>
+          </div>
+        ) : null}
+        <div className="settings-actions"><button type="submit" disabled={profileBusy}>保存偏好</button><button className="outline-button" type="button" disabled={profileBusy} onClick={() => void clearInferred()}>清空自动记忆</button><button className="outline-button" type="button" disabled={profileBusy} onClick={() => void clearProfile()}>清空偏好</button></div>
         {profileNotice ? <p className="success-banner" role="status">{profileNotice}</p> : null}{profileError ? <p className="error-banner" role="alert">{profileError}</p> : null}
       </form>
       {user.role === 'admin' ? <FlashSaleAdmin ownerId={user.id} /> : null}

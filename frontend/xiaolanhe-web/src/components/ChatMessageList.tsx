@@ -52,7 +52,7 @@ export default function ChatMessageList({ messages, loading }: Props) {
                     parseIncompleteMarkdown={loading && message.id === lastAssistantMessageId}
                     isAnimating={loading && message.id === lastAssistantMessageId}
                   >
-                    {normalizeAssistantContent(message.content)}
+                    {isStreamingAssistant && !message.content ? '正在生成…' : normalizeAssistantContent(message.content)}
                   </Streamdown>
                 </div>
               ) : (

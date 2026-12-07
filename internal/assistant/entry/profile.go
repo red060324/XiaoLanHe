@@ -33,6 +33,7 @@ func (h *ProfileHTTP) Register(router *server.Hertz) {
 	write := router.Group("/api/me", httpauth.RequireOrigin(h.origin), httpauth.Require(h.auth))
 	write.PUT("/assistant-profile", h.replace)
 	write.DELETE("/assistant-profile", h.clear)
+	write.DELETE("/assistant-profile/inferred", h.clearInferred)
 }
 
 func (h *ProfileHTTP) get(ctx context.Context, c *app.RequestContext) {
@@ -64,6 +65,15 @@ func (h *ProfileHTTP) clear(ctx context.Context, c *app.RequestContext) {
 	principal, _ := httpauth.Principal(c)
 	if err := h.service.Clear(ctx, principal); err != nil {
 		h.writeError(ctx, c, "clear", err)
+		return
+	}
+	c.Status(consts.StatusNoContent)
+}
+
+func (h *ProfileHTTP) clearInferred(ctx context.Context, c *app.RequestContext) {
+	principal, _ := httpauth.Principal(c)
+	if err := h.service.ClearInferred(ctx, principal); err != nil {
+		h.writeError(ctx, c, "clear_inferred", err)
 		return
 	}
 	c.Status(consts.StatusNoContent)

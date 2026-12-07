@@ -24,6 +24,7 @@ type RouteDecision struct {
 }
 
 type Evidence struct {
+	ID                          string
 	Source, Title, Content, URL string
 	Score                       float64
 }

@@ -29,9 +29,29 @@ const replaceAssistantProfileSQL = `
 	values (?, nullif(?, ''), json_object('assistant', cast(? as json))) as new
 	on duplicate key update
 		default_region = new.default_region,
-		preferences = json_set(coalesce(player_profile.preferences, json_object()), '$.assistant',
-			json_extract(new.preferences, '$.assistant')),
+		preferences = json_set(
+			coalesce(player_profile.preferences, json_object()),
+			'$.assistant',
+			case
+				when json_contains_path(player_profile.preferences, 'one', '$.assistant.inferred')
+					then json_set(json_extract(new.preferences, '$.assistant'), '$.inferred', json_extract(player_profile.preferences, '$.assistant.inferred'))
+				else json_extract(new.preferences, '$.assistant')
+			end
+		),
 		updated_at = utc_timestamp(6)`
+
+const clearInferredPreferencesSQL = `
+	update player_profile
+	set preferences = json_remove(preferences, '$.assistant.inferred'),
+	    updated_at = utc_timestamp(6)
+	where id = ?`
+
+const saveInferredPreferencesSQL = `
+	update player_profile
+	set preferences = json_set(preferences, '$.assistant.inferred', cast(? as json)),
+	    updated_at = utc_timestamp(6)
+	where id = ?
+	  and json_extract(preferences, '$.assistant.autoMemoryEnabled') = true`
 
 const readStoredAssistantProfileSQL = `
 	select coalesce(default_region, ''),
@@ -72,11 +92,13 @@ type ProfileStore struct{ db *sql.DB }
 func NewProfileStore(db *sql.DB) *ProfileStore { return &ProfileStore{db: db} }
 
 type assistantPreferences struct {
-	FavoriteGenres     []string `json:"favoriteGenres"`
-	PreferredPlatforms []string `json:"preferredPlatforms"`
-	PreferredLanguages []string `json:"preferredLanguages"`
-	MaxPriceMinor      *int64   `json:"maxPriceMinor,omitempty"`
-	Currency           string   `json:"currency,omitempty"`
+	FavoriteGenres     []string                    `json:"favoriteGenres"`
+	PreferredPlatforms []string                    `json:"preferredPlatforms"`
+	PreferredLanguages []string                    `json:"preferredLanguages"`
+	MaxPriceMinor      *int64                      `json:"maxPriceMinor,omitempty"`
+	Currency           string                      `json:"currency,omitempty"`
+	AutoMemoryEnabled  bool                        `json:"autoMemoryEnabled,omitempty"`
+	Inferred           *entity.InferredPreferences `json:"inferred,omitempty"`
 }
 
 func (s *ProfileStore) LoadAssistantProfile(ctx context.Context, userID int64) (entity.Profile, bool, error) {
@@ -118,6 +140,7 @@ func (s *ProfileStore) ReplaceAssistantProfile(ctx context.Context, userID int64
 	raw, err := json.Marshal(assistantPreferences{
 		FavoriteGenres: profile.FavoriteGenres, PreferredPlatforms: profile.PreferredPlatforms,
 		PreferredLanguages: profile.PreferredLanguages, MaxPriceMinor: profile.MaxPriceMinor, Currency: profile.Currency,
+		AutoMemoryEnabled: profile.AutoMemoryEnabled,
 	})
 	if err != nil {
 		return entity.Profile{}, fmt.Errorf("encode assistant profile: %w", err)
@@ -186,6 +209,58 @@ func (s *ProfileStore) ClearAssistantProfile(ctx context.Context, userID int64) 
 	return s.reconcileClearedAssistantProfile(reconcileCtx, userID, err)
 }
 
+func (s *ProfileStore) ClearInferredPreferences(ctx context.Context, userID int64) error {
+	_, err := mysqltx.Run(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		if err := lockAssistantProfileUser(ctx, tx, userID); err != nil {
+			return struct{}{}, err
+		}
+		var id int64
+		err := tx.QueryRowContext(ctx, lockAssistantProfileSQL, userID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return struct{}{}, nil
+		}
+		if err != nil {
+			return struct{}{}, fmt.Errorf("lock assistant profile: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, clearInferredPreferencesSQL, id); err != nil {
+			return struct{}{}, fmt.Errorf("clear inferred preferences: %w", err)
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func (s *ProfileStore) SaveInferredPreferences(ctx context.Context, userID int64, inferred entity.InferredPreferences) (bool, error) {
+	now := time.Now().UTC()
+	inferred.UpdatedAt = &now
+	raw, err := json.Marshal(inferred)
+	if err != nil {
+		return false, fmt.Errorf("encode inferred preferences: %w", err)
+	}
+	return mysqltx.Run(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+		if err := lockAssistantProfileUser(ctx, tx, userID); err != nil {
+			return false, err
+		}
+		var id int64
+		err := tx.QueryRowContext(ctx, lockAssistantProfileSQL, userID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("lock assistant profile: %w", err)
+		}
+		result, err := tx.ExecContext(ctx, saveInferredPreferencesSQL, raw, id)
+		if err != nil {
+			return false, fmt.Errorf("save inferred preferences: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		return affected == 1, nil
+	})
+}
+
 func (s *ProfileStore) reconcileReplacedAssistantProfile(ctx context.Context, userID int64, expected entity.Profile, commitErr error) (entity.Profile, error) {
 	tx, err := s.beginProfileReconciliation(ctx, userID)
 	if err != nil {
@@ -237,6 +312,7 @@ func (s *ProfileStore) beginProfileReconciliation(ctx context.Context, userID in
 
 func sameAssistantProfile(left, right entity.Profile) bool {
 	return left.DefaultRegion == right.DefaultRegion && left.Currency == right.Currency &&
+		left.AutoMemoryEnabled == right.AutoMemoryEnabled &&
 		slices.Equal(left.FavoriteGenres, right.FavoriteGenres) &&
 		slices.Equal(left.PreferredPlatforms, right.PreferredPlatforms) &&
 		slices.Equal(left.PreferredLanguages, right.PreferredLanguages) &&
@@ -273,6 +349,13 @@ func decodeAssistantPreferences(raw []byte, profile *entity.Profile) error {
 	profile.PreferredLanguages = nonNil(preferences.PreferredLanguages)
 	profile.MaxPriceMinor = preferences.MaxPriceMinor
 	profile.Currency = preferences.Currency
+	profile.AutoMemoryEnabled = preferences.AutoMemoryEnabled
+	if preferences.Inferred != nil {
+		profile.Inferred = *preferences.Inferred
+		profile.Inferred.FavoriteGenres = nonNil(profile.Inferred.FavoriteGenres)
+		profile.Inferred.PreferredPlatforms = nonNil(profile.Inferred.PreferredPlatforms)
+		profile.Inferred.DislikedTags = nonNil(profile.Inferred.DislikedTags)
+	}
 	return nil
 }
 

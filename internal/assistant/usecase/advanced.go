@@ -201,11 +201,14 @@ type advancedStream struct {
 	legacy.AnswerStream
 	ctx           context.Context
 	route, runID  string
+	tier          string
 	budget        *Budget
 	started       time.Time
+	ttftMS        int64
 	evidenceCount int
 	hasPlan       bool
 	cancel        context.CancelFunc
+	ttftOnce      sync.Once
 	closeOnce     sync.Once
 	finishOnce    sync.Once
 }
@@ -213,6 +216,17 @@ type advancedStream struct {
 func (s *advancedStream) Route() string { return s.route }
 func (s *advancedStream) Recv() (string, error) {
 	chunk, err := s.AnswerStream.Recv()
+	if err == nil && chunk != "" {
+		s.ttftOnce.Do(func() {
+			elapsed := time.Since(s.started)
+			s.ttftMS = elapsed.Milliseconds()
+			metricRoute := s.tier
+			if metricRoute == "" {
+				metricRoute = s.route
+			}
+			RecordAssistantTTFT(metricRoute, elapsed)
+		})
+	}
 	if err != nil {
 		s.closeWithError(err)
 	}
@@ -230,7 +244,7 @@ func (s *advancedStream) closeWithError(err error) {
 		if err != nil && !errors.Is(err, io.EOF) {
 			outcome, stopReason, errorClass = "error", StopReason(err), ErrorClass(err)
 		}
-		LogRunEvent(s.ctx, "assistant.run", s.runID, "game_copilot", "stream_answer", outcome, stopReason, s.started, s.budget.Usage(), slog.String("error_class", errorClass), slog.String("route", s.route), slog.Int("evidence_count", s.evidenceCount), slog.Bool("has_plan", s.hasPlan))
+		LogRunEvent(s.ctx, "assistant.run", s.runID, "game_copilot", "stream_answer", outcome, stopReason, s.started, s.budget.Usage(), slog.String("error_class", errorClass), slog.String("route", s.route), slog.Int64("ttft_ms", s.ttftMS), slog.Int("evidence_count", s.evidenceCount), slog.Bool("has_plan", s.hasPlan))
 		s.cancel()
 	})
 }

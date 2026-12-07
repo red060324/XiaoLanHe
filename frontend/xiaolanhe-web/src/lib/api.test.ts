@@ -4,6 +4,7 @@ import {
   cancelAdminFlashSale,
   claimCoupon,
   clearAssistantProfile,
+  clearInferredPreferences,
   createAdminFlashSale,
   createCommunityPost,
   createKnowledgeDocument,
@@ -137,7 +138,11 @@ describe('assistant profile and LightRAG admin API', () => {
 
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ profile }), { status: 200 }));
     await replaceAssistantProfile(profile);
-    expect(fetchMock).toHaveBeenLastCalledWith('/api/me/assistant-profile', expect.objectContaining({ method: 'PUT', body: JSON.stringify(profile), credentials: 'include' }));
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/me/assistant-profile', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ ...profile, autoMemoryEnabled: false }), credentials: 'include' }));
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await clearInferredPreferences();
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/me/assistant-profile/inferred', expect.objectContaining({ method: 'DELETE', credentials: 'include' }));
 
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await clearAssistantProfile();

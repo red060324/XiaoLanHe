@@ -1590,8 +1590,11 @@ func normalizeEvidence(data queryData) []entity.Evidence {
 		kind, text, source, reference string
 		attributes                    map[string]string
 	}
-	items := make([]candidate, 0, len(data.Chunks)+len(data.Entities)+len(data.Relationships))
-	appendItem := func(kind, text string, raw map[string]any, attributes map[string]string) {
+	chunks := make([]candidate, 0, len(data.Chunks))
+	entities := make([]candidate, 0, len(data.Entities))
+	relationships := make([]candidate, 0, len(data.Relationships))
+	seen := map[string]bool{}
+	appendItem := func(dst *[]candidate, kind, text string, raw map[string]any, attributes map[string]string) {
 		reference := stringValue(raw["reference_id"])
 		source := managedSource(stringValue(raw["file_path"]))
 		if source == "" {
@@ -1605,28 +1608,59 @@ func normalizeEvidence(data queryData) []entity.Evidence {
 		if len(runes) > 2000 {
 			text = string(runes[:1999]) + "…"
 		}
-		items = append(items, candidate{kind, text, source, reference, attributes})
-	}
-	for _, raw := range data.Chunks {
-		appendItem("chunk", stringValue(raw["content"]), raw, nil)
-	}
-	for _, raw := range data.Entities {
-		appendItem("entity", stringValue(raw["description"]), raw, map[string]string{"name": stringValue(raw["entity_name"]), "type": stringValue(raw["entity_type"])})
-	}
-	for _, raw := range data.Relationships {
-		appendItem("relationship", stringValue(raw["description"]), raw, map[string]string{"source": stringValue(raw["src_id"]), "target": stringValue(raw["tgt_id"])})
-	}
-	result := make([]entity.Evidence, 0, len(items))
-	seen := map[string]bool{}
-	for _, item := range items {
-		if len(result) == maxEvidenceItems {
-			break
-		}
-		key := item.kind + "\x00" + item.source + "\x00" + item.text
+		key := kind + "\x00" + source + "\x00" + text
 		if seen[key] {
-			continue
+			return
 		}
 		seen[key] = true
+		if attributes == nil {
+			attributes = map[string]string{}
+		}
+		if pv := stringValue(raw["patch_version"]); pv != "" {
+			attributes["patch_version"] = pv
+		} else if pv := stringValue(raw["patchVersion"]); pv != "" {
+			attributes["patch_version"] = pv
+		}
+		if ps := stringValue(raw["patch_status"]); ps != "" {
+			attributes["patch_status"] = ps
+		}
+		*dst = append(*dst, candidate{kind, text, source, reference, attributes})
+	}
+	for _, raw := range data.Chunks {
+		appendItem(&chunks, "chunk", stringValue(raw["content"]), raw, nil)
+	}
+	for _, raw := range data.Entities {
+		appendItem(&entities, "entity", stringValue(raw["description"]), raw, map[string]string{"name": stringValue(raw["entity_name"]), "type": stringValue(raw["entity_type"])})
+	}
+	for _, raw := range data.Relationships {
+		appendItem(&relationships, "relationship", stringValue(raw["description"]), raw, map[string]string{"source": stringValue(raw["src_id"]), "target": stringValue(raw["tgt_id"])})
+	}
+
+	// Quota-balanced selection: reserve slots for chunks, relationships, and entities so
+	// graph relations/entities are not starved when chunks exceed maxEvidenceItems.
+	selected := make([]candidate, 0, maxEvidenceItems)
+	take := func(src *[]candidate, n int) {
+		if n <= 0 || len(*src) == 0 {
+			return
+		}
+		if n > len(*src) {
+			n = len(*src)
+		}
+		selected = append(selected, (*src)[:n]...)
+		*src = (*src)[n:]
+	}
+	take(&chunks, maxEvidenceItems/2)
+	take(&relationships, maxEvidenceItems/4)
+	take(&entities, maxEvidenceItems/4)
+	for _, bucket := range []*[]candidate{&chunks, &relationships, &entities} {
+		if len(selected) >= maxEvidenceItems {
+			break
+		}
+		take(bucket, maxEvidenceItems-len(selected))
+	}
+
+	result := make([]entity.Evidence, 0, len(selected))
+	for _, item := range selected {
 		result = append(result, entity.Evidence{EvidenceID: fmt.Sprintf("ev_%03d", len(result)+1), Kind: item.kind, Text: item.text, SourceKey: item.source, ReferenceID: boundedOpaque(item.reference), Attributes: boundedAttributes(item.attributes)})
 	}
 	return result

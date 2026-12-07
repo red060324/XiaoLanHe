@@ -121,6 +121,9 @@ func (p QueryPlan) Validate(allowedSources map[QuerySource]bool, allowedModes ma
 			return ErrInvalidAgentContract
 		}
 	}
+	if countUniqueFacets(p.Units) > 8 {
+		return ErrInvalidAgentContract
+	}
 	return nil
 }
 

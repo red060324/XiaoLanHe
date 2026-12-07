@@ -16,6 +16,8 @@ import (
 
 const requestIDKey = "xiaolanhe.request_id"
 
+type requestIDContextKey struct{}
+
 var safeRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 type ErrorBody struct {
@@ -36,7 +38,22 @@ func RequestIDMiddleware(ctx context.Context, c *app.RequestContext) {
 	}
 	c.Set(requestIDKey, requestID)
 	c.Header("X-Request-ID", requestID)
-	c.Next(ctx)
+	c.Next(WithRequestID(ctx, requestID))
+}
+
+func WithRequestID(ctx context.Context, requestID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, requestIDContextKey{}, requestID)
+}
+
+func RequestIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(requestIDContextKey{}).(string)
+	return value
 }
 
 func RequestID(c *app.RequestContext) string {

@@ -119,6 +119,123 @@ func (s *Service) List(ctx context.Context, in ListInput) (ListResult, error) {
 	return result, nil
 }
 
+type DetailedSearchInput struct {
+	Query    string
+	Region   string
+	Currency string
+	Limit    int
+	ViewerID int64
+}
+
+type DetailedSearchResult struct {
+	Disambiguation entity.DisambiguationResult
+	Items          []entity.Game
+	Pricing        Pricing
+}
+
+type detailedCatalogStore interface {
+	ListSearchMetadata(context.Context, int64, int) ([]entity.Game, error)
+	FindDetailedBySlugs(context.Context, []string, Pricing, int64) ([]entity.Game, error)
+}
+
+func (s *Service) SearchDetailed(ctx context.Context, in DetailedSearchInput) (DetailedSearchResult, error) {
+	query := strings.TrimSpace(in.Query)
+	if utf8.RuneCountInString(query) > 100 {
+		return DetailedSearchResult{}, ErrInvalidInput
+	}
+	pricing, err := normalizePricing(in.Region, in.Currency)
+	if err != nil {
+		return DetailedSearchResult{}, err
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 5
+	}
+	if limit > 10 {
+		limit = 10
+	}
+
+	var catalogPool []entity.Game
+	if ds, ok := s.store.(detailedCatalogStore); ok {
+		catalogPool, err = ds.ListSearchMetadata(ctx, in.ViewerID, 200)
+	} else {
+		catalogPool, err = s.store.List(ctx, ListFilter{Query: "", Limit: 200, Pricing: pricing, ViewerID: in.ViewerID})
+	}
+	if err != nil {
+		return DetailedSearchResult{}, err
+	}
+
+	if query == "" {
+		slugs := make([]string, 0, min(limit, len(catalogPool)))
+		for i := 0; i < len(catalogPool) && len(slugs) < limit; i++ {
+			slugs = append(slugs, catalogPool[i].Slug)
+		}
+		items, loadErr := s.loadDetailedGames(ctx, slugs, pricing, in.ViewerID)
+		if loadErr != nil {
+			return DetailedSearchResult{}, loadErr
+		}
+		return DetailedSearchResult{
+			Disambiguation: entity.DisambiguationResult{Status: entity.DisambiguationNone},
+			Items:          items,
+			Pricing:        pricing,
+		}, nil
+	}
+
+	disamb := entity.ResolveDisambiguation(query, catalogPool)
+	slugs := make([]string, 0, min(limit, len(disamb.Candidates)))
+	if disamb.Exact != nil {
+		slugs = append(slugs, disamb.Exact.Slug)
+	} else {
+		for _, candidate := range disamb.Candidates {
+			if len(slugs) >= limit {
+				break
+			}
+			slugs = append(slugs, candidate.Game.Slug)
+		}
+	}
+	items, err := s.loadDetailedGames(ctx, slugs, pricing, in.ViewerID)
+	if err != nil {
+		return DetailedSearchResult{}, err
+	}
+	bySlug := make(map[string]entity.Game, len(items))
+	for _, item := range items {
+		bySlug[item.Slug] = item
+	}
+	if disamb.Exact != nil {
+		if detailed, ok := bySlug[disamb.Exact.Slug]; ok {
+			copyGame := detailed
+			disamb.Exact = &copyGame
+		}
+	}
+	for i := range disamb.Candidates {
+		if detailed, ok := bySlug[disamb.Candidates[i].Game.Slug]; ok {
+			disamb.Candidates[i].Game = detailed
+		}
+	}
+	return DetailedSearchResult{Disambiguation: disamb, Items: items, Pricing: pricing}, nil
+}
+
+func (s *Service) loadDetailedGames(ctx context.Context, slugs []string, pricing Pricing, viewerID int64) ([]entity.Game, error) {
+	if len(slugs) == 0 {
+		return []entity.Game{}, nil
+	}
+	if ds, ok := s.store.(detailedCatalogStore); ok {
+		return ds.FindDetailedBySlugs(ctx, slugs, pricing, viewerID)
+	}
+	items := make([]entity.Game, 0, len(slugs))
+	for _, slug := range slugs {
+		game, err := s.store.FindBySlug(ctx, slug, pricing, viewerID)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, game)
+	}
+	return items, nil
+}
+
 func (s *Service) Get(ctx context.Context, slug, region, currency string, viewerID int64) (entity.Game, error) {
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if !slugPattern.MatchString(slug) {

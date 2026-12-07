@@ -3,9 +3,11 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	drivermysql "github.com/go-sql-driver/mysql"
@@ -53,6 +55,19 @@ const (
 
 	findBySlugSQL = `
 		select g.id,g.slug,g.name,g.summary,g.description,g.developer,g.publisher,g.release_date,g.cover_url,
+			exists(select 1 from game_entitlement ge join game_edition e on e.id=ge.edition_id where ge.user_id=? and ge.status='active' and e.game_id=g.id)
+		from game g where g.slug=? and g.status='active'`
+
+	listSearchMetadataSQL = `
+		select g.id,g.slug,g.name,g.summary,coalesce(g.platforms,json_array()),coalesce(g.aliases,json_array()),
+			exists(select 1 from game_entitlement ge join game_edition e on e.id=ge.edition_id where ge.user_id=? and ge.status='active' and e.game_id=g.id)
+		from game g
+		where g.status='active'
+		order by g.id desc limit ?`
+
+	findDetailedBySlugSQL = `
+		select g.id,g.slug,g.name,g.summary,g.description,g.developer,g.publisher,g.release_date,g.cover_url,
+			coalesce(g.platforms,json_array()),coalesce(g.aliases,json_array()),
 			exists(select 1 from game_entitlement ge join game_edition e on e.id=ge.edition_id where ge.user_id=? and ge.status='active' and e.game_id=g.id)
 		from game g where g.slug=? and g.status='active'`
 
@@ -199,6 +214,78 @@ func (s *Store) FindBySlug(ctx context.Context, slug string, pricing catalog.Pri
 	game.ReleaseDate = nullableDate(releaseDate)
 	game.Editions, err = s.loadEditions(ctx, game.ID, pricing, viewerID)
 	return game, err
+}
+
+func (s *Store) ListSearchMetadata(ctx context.Context, viewerID int64, limit int) ([]entity.Game, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, listSearchMetadataSQL, viewerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]entity.Game, 0, limit)
+	for rows.Next() {
+		var item entity.Game
+		var platformsRaw, aliasesRaw []byte
+		if err := rows.Scan(&item.ID, &item.Slug, &item.Name, &item.Summary, &platformsRaw, &aliasesRaw, &item.Owned); err != nil {
+			return nil, err
+		}
+		item.Platforms = decodeJSONStringSlice(platformsRaw)
+		item.Aliases = decodeJSONStringSlice(aliasesRaw)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (s *Store) FindDetailedBySlugs(ctx context.Context, slugs []string, pricing catalog.Pricing, viewerID int64) ([]entity.Game, error) {
+	items := make([]entity.Game, 0, len(slugs))
+	seen := make(map[string]bool, len(slugs))
+	for _, rawSlug := range slugs {
+		slug := strings.ToLower(strings.TrimSpace(rawSlug))
+		if slug == "" || seen[slug] {
+			continue
+		}
+		seen[slug] = true
+		var game entity.Game
+		var releaseDate sql.NullTime
+		var platformsRaw, aliasesRaw []byte
+		err := s.db.QueryRowContext(ctx, findDetailedBySlugSQL, viewerID, slug).Scan(
+			&game.ID, &game.Slug, &game.Name, &game.Summary, &game.Description, &game.Developer, &game.Publisher,
+			&releaseDate, &game.CoverURL, &platformsRaw, &aliasesRaw, &game.Owned,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		game.ReleaseDate = nullableDate(releaseDate)
+		game.Platforms = decodeJSONStringSlice(platformsRaw)
+		game.Aliases = decodeJSONStringSlice(aliasesRaw)
+		game.Editions, err = s.loadEditions(ctx, game.ID, pricing, viewerID)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, game)
+	}
+	return items, nil
+}
+
+func decodeJSONStringSlice(raw []byte) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func (s *Store) Save(ctx context.Context, id int64, draft entity.Draft) (entity.Game, error) {

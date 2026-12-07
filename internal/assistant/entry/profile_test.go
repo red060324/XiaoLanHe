@@ -52,6 +52,16 @@ func TestProfileHTTP(t *testing.T) {
 		t.Fatalf("status=%d cleared=%v", deleted.Code, store.cleared)
 	}
 
+	inferredDel := ut.PerformRequest(router.Engine, "DELETE", "/api/me/assistant-profile/inferred", nil, cookie, ut.Header{Key: "Origin", Value: "https://play.example"})
+	if inferredDel.Code != 204 {
+		t.Fatalf("status=%d body=%s", inferredDel.Code, inferredDel.Body.String())
+	}
+
+	inferredForeign := ut.PerformRequest(router.Engine, "DELETE", "/api/me/assistant-profile/inferred", nil, cookie, ut.Header{Key: "Origin", Value: "https://evil.example"})
+	if inferredForeign.Code != 403 {
+		t.Fatalf("status=%d body=%s", inferredForeign.Code, inferredForeign.Body.String())
+	}
+
 	unauthenticated := ut.PerformRequest(router.Engine, "GET", "/api/me/assistant-profile", nil)
 	if unauthenticated.Code != 401 {
 		t.Fatalf("status=%d body=%s", unauthenticated.Code, unauthenticated.Body.String())

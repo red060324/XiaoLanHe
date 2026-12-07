@@ -34,9 +34,16 @@ type Config struct {
 	CookieSecure          bool
 	PublicOrigin          string
 	MetricsToken          string
+	Redis                 RedisConfig
 	FlashSale             FlashSaleConfig
 	AdvancedAI            AdvancedAIConfig
 	Database              DatabaseConfig
+}
+
+type RedisConfig struct {
+	URL           string
+	AllowInsecure bool
+	KeyPrefix     string
 }
 
 type DatabaseConfig struct {
@@ -104,7 +111,11 @@ type FlashSaleConfig struct {
 var rocketMQNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,126}$`)
 
 func Load() (Config, error) {
-	flashSale, err := loadFlashSale()
+	redisCfg, err := loadRedis()
+	if err != nil {
+		return Config{}, err
+	}
+	flashSale, err := loadFlashSale(redisCfg)
 	if err != nil {
 		return Config{}, err
 	}
@@ -174,6 +185,7 @@ func Load() (Config, error) {
 		CookieSecure:          !strings.EqualFold(env("XLH_COOKIE_SECURE", "true"), "false"),
 		PublicOrigin:          strings.TrimRight(os.Getenv("XLH_PUBLIC_ORIGIN"), "/"),
 		MetricsToken:          strings.TrimSpace(os.Getenv("XLH_METRICS_TOKEN")),
+		Redis:                 redisCfg,
 		FlashSale:             flashSale,
 	}
 	if cfg.Database, err = loadDatabase(); err != nil {
@@ -192,8 +204,8 @@ func Load() (Config, error) {
 	if cfg.MetricsToken != "" && !validSecret(cfg.MetricsToken) {
 		return Config{}, errors.New("XLH_METRICS_TOKEN must contain 32 to 512 characters without line breaks")
 	}
-	if (cfg.AdvancedAI.Enabled || cfg.FlashSale.Enabled) && cfg.MetricsToken == "" {
-		return Config{}, errors.New("XLH_METRICS_TOKEN is required when advanced AI or flash sale is enabled")
+	if cfg.FlashSale.Enabled && cfg.MetricsToken == "" {
+		return Config{}, errors.New("XLH_METRICS_TOKEN is required when flash sale is enabled")
 	}
 	return cfg, nil
 }
@@ -258,15 +270,11 @@ func loadDatabase() (DatabaseConfig, error) {
 func LoadDatabaseConfig() (DatabaseConfig, error) { return loadDatabase() }
 
 func loadAdvancedAI() (AdvancedAIConfig, error) {
-	enabled, err := strconv.ParseBool(env("XLH_ADVANCED_AI_ENABLED", "false"))
-	if err != nil {
-		return AdvancedAIConfig{}, errors.New("XLH_ADVANCED_AI_ENABLED must be true or false")
-	}
 	allowInsecure, err := strconv.ParseBool(env("XLH_LIGHTRAG_ALLOW_INSECURE", "false"))
 	if err != nil {
 		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_ALLOW_INSECURE must be true or false")
 	}
-	cfg := AdvancedAIConfig{Enabled: enabled}
+	cfg := AdvancedAIConfig{Enabled: true}
 	cfg.LightRAG = LightRAGConfig{
 		BaseURL:             strings.TrimRight(strings.TrimSpace(env("XLH_LIGHTRAG_BASE_URL", "https://127.0.0.1:9621")), "/"),
 		APIKey:              strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY")),
@@ -305,9 +313,6 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	}
 	if cfg.LightRAG.Timeout, err = positiveDuration("XLH_LIGHTRAG_TIMEOUT", "15s"); err != nil {
 		return AdvancedAIConfig{}, err
-	}
-	if !enabled {
-		return cfg, nil
 	}
 	if cfg.OverallTimeout, err = positiveDuration("XLH_ASSISTANT_TOTAL_TIMEOUT", "45s"); err != nil {
 		return AdvancedAIConfig{}, err
@@ -355,7 +360,38 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	return cfg, nil
 }
 
-func loadFlashSale() (FlashSaleConfig, error) {
+func loadRedis() (RedisConfig, error) {
+	allowInsecure, err := strconv.ParseBool(env("XLH_REDIS_ALLOW_INSECURE", "false"))
+	if err != nil {
+		return RedisConfig{}, errors.New("XLH_REDIS_ALLOW_INSECURE must be true or false")
+	}
+	cfg := RedisConfig{
+		URL:           strings.TrimSpace(os.Getenv("XLH_REDIS_URL")),
+		AllowInsecure: allowInsecure,
+		KeyPrefix:     env("XLH_REDIS_KEY_PREFIX", "xlh"),
+	}
+	if cfg.URL == "" {
+		return RedisConfig{}, errors.New("XLH_REDIS_URL is required")
+	}
+	redisURL, parseErr := url.Parse(cfg.URL)
+	redisPassword, hasRedisPassword := "", false
+	if parseErr == nil && redisURL != nil && redisURL.User != nil {
+		redisPassword, hasRedisPassword = redisURL.User.Password()
+	}
+	if parseErr != nil || (redisURL.Scheme != "redis" && redisURL.Scheme != "rediss") || redisURL.Host == "" ||
+		redisURL.Fragment != "" || strings.ContainsAny(cfg.URL, "\r\n") || !hasRedisPassword || redisPassword == "" {
+		return RedisConfig{}, errors.New("XLH_REDIS_URL must be an authenticated redis or rediss URL without a fragment")
+	}
+	if redisURL.Scheme == "redis" && !cfg.AllowInsecure {
+		return RedisConfig{}, errors.New("XLH_REDIS_URL must use rediss unless XLH_REDIS_ALLOW_INSECURE=true")
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`).MatchString(cfg.KeyPrefix) {
+		return RedisConfig{}, errors.New("XLH_REDIS_KEY_PREFIX is invalid")
+	}
+	return cfg, nil
+}
+
+func loadFlashSale(redisCfg RedisConfig) (FlashSaleConfig, error) {
 	enabled, err := strconv.ParseBool(env("XLH_FLASH_SALE_ENABLED", "false"))
 	if err != nil {
 		return FlashSaleConfig{}, errors.New("XLH_FLASH_SALE_ENABLED must be true or false")
@@ -364,34 +400,20 @@ func loadFlashSale() (FlashSaleConfig, error) {
 	if !enabled {
 		return cfg, nil
 	}
-	if cfg.RedisAllowInsecure, err = strconv.ParseBool(env("XLH_REDIS_ALLOW_INSECURE", "false")); err != nil {
-		return FlashSaleConfig{}, errors.New("XLH_REDIS_ALLOW_INSECURE must be true or false")
-	}
+	cfg.RedisURL = redisCfg.URL
+	cfg.RedisAllowInsecure = redisCfg.AllowInsecure
+	cfg.RedisKeyPrefix = redisCfg.KeyPrefix
 	if cfg.RocketMQAllowInsecure, err = strconv.ParseBool(env("XLH_ROCKETMQ_ALLOW_INSECURE", "false")); err != nil {
 		return FlashSaleConfig{}, errors.New("XLH_ROCKETMQ_ALLOW_INSECURE must be true or false")
 	}
-	cfg.RedisURL = strings.TrimSpace(os.Getenv("XLH_REDIS_URL"))
-	cfg.RedisKeyPrefix = env("XLH_REDIS_KEY_PREFIX", "xlh")
 	cfg.RocketMQNameServers = splitNonEmpty(os.Getenv("XLH_ROCKETMQ_NAMESERVERS"))
 	cfg.RocketMQAccessKey = os.Getenv("XLH_ROCKETMQ_ACCESS_KEY")
 	cfg.RocketMQSecretKey = os.Getenv("XLH_ROCKETMQ_SECRET_KEY")
 	cfg.RocketMQTopic = env("XLH_ROCKETMQ_TOPIC", "XLH_FLASH_SALE_V1")
 	cfg.RocketMQProducer = env("XLH_ROCKETMQ_PRODUCER_GROUP", "xlh-flash-sale-producer-v1")
 	cfg.RocketMQConsumer = env("XLH_ROCKETMQ_CONSUMER_GROUP", "xlh-flash-sale-consumer-v1")
-	if cfg.RedisURL == "" || len(cfg.RocketMQNameServers) == 0 {
-		return FlashSaleConfig{}, errors.New("XLH_REDIS_URL and XLH_ROCKETMQ_NAMESERVERS are required when flash sale is enabled")
-	}
-	redisURL, parseErr := url.Parse(cfg.RedisURL)
-	redisPassword, hasRedisPassword := "", false
-	if parseErr == nil && redisURL != nil && redisURL.User != nil {
-		redisPassword, hasRedisPassword = redisURL.User.Password()
-	}
-	if parseErr != nil || (redisURL.Scheme != "redis" && redisURL.Scheme != "rediss") || redisURL.Host == "" ||
-		redisURL.Fragment != "" || strings.ContainsAny(cfg.RedisURL, "\r\n") || !hasRedisPassword || redisPassword == "" {
-		return FlashSaleConfig{}, errors.New("XLH_REDIS_URL must be an authenticated redis or rediss URL without a fragment")
-	}
-	if redisURL.Scheme == "redis" && !cfg.RedisAllowInsecure {
-		return FlashSaleConfig{}, errors.New("XLH_REDIS_URL must use rediss unless XLH_REDIS_ALLOW_INSECURE=true")
+	if len(cfg.RocketMQNameServers) == 0 {
+		return FlashSaleConfig{}, errors.New("XLH_ROCKETMQ_NAMESERVERS is required when flash sale is enabled")
 	}
 	for _, address := range cfg.RocketMQNameServers {
 		host, port, splitErr := net.SplitHostPort(address)
@@ -408,9 +430,6 @@ func loadFlashSale() (FlashSaleConfig, error) {
 	}
 	if cfg.RocketMQAccessKey != "" && (!rocketMQNamePattern.MatchString(cfg.RocketMQAccessKey) || strings.TrimSpace(cfg.RocketMQSecretKey) == "" || len(cfg.RocketMQSecretKey) > 512 || strings.ContainsAny(cfg.RocketMQSecretKey, "\r\n")) {
 		return FlashSaleConfig{}, errors.New("RocketMQ credentials are invalid")
-	}
-	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`).MatchString(cfg.RedisKeyPrefix) {
-		return FlashSaleConfig{}, errors.New("XLH_REDIS_KEY_PREFIX is invalid")
 	}
 	if !rocketMQNamePattern.MatchString(cfg.RocketMQTopic) || !rocketMQNamePattern.MatchString(cfg.RocketMQProducer) ||
 		!rocketMQNamePattern.MatchString(cfg.RocketMQConsumer) {

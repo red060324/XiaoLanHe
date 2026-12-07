@@ -23,6 +23,12 @@ import {
 
 const ChatMessageList = lazy(() => import('./components/ChatMessageList'));
 
+const suggestedQuestions = [
+  ['新手攻略', '我刚开始玩《游戏名》，前几小时应该做什么？'],
+  ['版本怎么选', '《游戏名》的标准版和豪华版有什么区别？'],
+  ['找同类游戏', '我喜欢《游戏名》，有哪些玩法相近的游戏？']
+] as const;
+
 type View = 'assistant' | 'discover' | 'community' | 'commerce' | 'orders' | 'account';
 type AuthMode = 'login' | 'register';
 type ActiveStream = {
@@ -65,13 +71,14 @@ function NewChatIcon() {
 }
 
 export default function App() {
-	const [view, setView] = useState<View>('assistant');
+	const [view, setView] = useState<View>('discover');
 	const [user, setUser] = useState<User | null>(null);
 	const [games, setGames] = useState<Game[]>([]);
 	const [purchaseGames, setPurchaseGames] = useState<Game[]>([]);
 	const [selectedGame, setSelectedGame] = useState<Game | null>(null);
 	const [catalogQuery, setCatalogQuery] = useState('');
 	const [catalogLoading, setCatalogLoading] = useState(false);
+	const [detailLoading, setDetailLoading] = useState(false);
 	const [authMode, setAuthMode] = useState<AuthMode>('login');
 	const [username, setUsername] = useState('');
 	const [displayName, setDisplayName] = useState('');
@@ -87,17 +94,19 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const conversationStageRef = useRef<HTMLElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 	const activeStreamRef = useRef<ActiveStream | null>(null);
 	const authStateVersionRef = useRef(0);
 	const authRequestPendingRef = useRef<number | null>(null);
 	const catalogRequestRef = useRef(0);
+	const detailRequestRef = useRef(0);
   const commerceKeysRef = useRef(createCommerceIdempotencyKeys());
   const commerceKeysOwnerRef = useRef<User['id'] | null>(null);
 
   function navigate(nextView: View) {
     if (view === 'discover' && nextView !== 'discover') {
-      catalogRequestRef.current += 1;
-      setCatalogLoading(false);
+      detailRequestRef.current += 1;
+      setDetailLoading(false);
     }
     setError(null);
     setView(nextView);
@@ -106,6 +115,7 @@ export default function App() {
   const activeConversation = useMemo(() => {
     return conversations.find((item) => item.id === activeConversationId) ?? conversations[0];
   }, [activeConversationId, conversations]);
+  const hasMessages = !!activeConversation?.messages.length;
   const lastMessageContent = activeConversation?.messages[activeConversation.messages.length - 1]?.content ?? '';
 
   const canSubmit = useMemo(() => input.trim().length > 0 && !loading, [input, loading]);
@@ -177,14 +187,16 @@ export default function App() {
     activeConversationId,
     activeConversation?.messages.length,
     lastMessageContent,
-    loading
+    loading,
+    view
   ]);
 
   function handleNewChat() {
 		cancelActiveStream();
 		navigate('assistant');
-    const next = createConversation();
-    setConversations((current) => [next, ...current]);
+    const draft = conversations.find((conversation) => conversation.messages.length === 0);
+    const next = draft ?? createConversation();
+    if (!draft) setConversations((current) => [next, ...current]);
     setActiveConversationId(next.id);
     setInput('');
     setError(null);
@@ -350,6 +362,8 @@ export default function App() {
   }
 
 	async function loadCatalog(query: string) {
+		detailRequestRef.current += 1;
+		setDetailLoading(false);
 		const request = ++catalogRequestRef.current;
 		setCatalogLoading(true);
 		setError(null);
@@ -367,18 +381,18 @@ export default function App() {
 	}
 
 	async function openGame(slug: string) {
-		const request = ++catalogRequestRef.current;
-		setCatalogLoading(true);
+		const request = ++detailRequestRef.current;
+		setDetailLoading(true);
 		try {
 			const game = await getGame(slug);
-			if (request !== catalogRequestRef.current) return;
+			if (request !== detailRequestRef.current) return;
 			setSelectedGame(game);
 		} catch (requestError) {
-			if (request === catalogRequestRef.current) {
+			if (request === detailRequestRef.current) {
 				setError(requestError instanceof Error ? requestError.message : '游戏详情加载失败');
 			}
 		} finally {
-			if (request === catalogRequestRef.current) setCatalogLoading(false);
+			if (request === detailRequestRef.current) setDetailLoading(false);
 		}
 	}
 
@@ -438,48 +452,58 @@ export default function App() {
   }
 
   async function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       await submitMessage();
     }
   }
 
   return (
-    <div className={`gpt-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
-      <aside className="sidebar">
-        <div className="sidebar-top">
-          <div className="brand-row">
-            {!sidebarCollapsed ? <div className="brand-title">小蓝盒</div> : <div className="brand-placeholder" />}
-            <button className="collapse-button" type="button" aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} onClick={() => setSidebarCollapsed((current) => !current)}>
-              <SidebarToggleIcon collapsed={sidebarCollapsed} />
-            </button>
-          </div>
+    <div className={`gpt-shell ${view === 'assistant' ? 'assistant-view' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      <header className="topbar">
+        <button className="portal-brand" type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
+          <span className="portal-mark" aria-hidden="true" />小蓝盒
+        </button>
           <nav className="primary-navigation" aria-label="主要导航">
-            <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} type="button" aria-label="发现游戏" onClick={() => navigate('discover')}>
+            <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="发现游戏" onClick={() => navigate('discover')}>
               <span className="nav-icon">⌕</span><span className="nav-label">发现游戏</span>
             </button>
-            <button className={`nav-item ${view === 'community' ? 'active' : ''}`} type="button" aria-label="游戏社区" onClick={() => navigate('community')}>
+            <button className={`nav-item ${view === 'community' ? 'active' : ''}`} aria-current={view === 'community' ? "page" : undefined} type="button" aria-label="游戏社区" onClick={() => navigate('community')}>
               <span className="nav-icon">◎</span><span className="nav-label">游戏社区</span>
             </button>
-            <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
+            <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
               <span className="nav-icon">%</span><span className="nav-label">优惠商店</span>
             </button>
-            <button className={`nav-item primary ${view === 'assistant' ? 'active' : ''}`} type="button" aria-label="游戏助手" onClick={handleNewChat}>
+            <button className={`nav-item primary ${view === 'assistant' ? 'active' : ''}`} aria-current={view === 'assistant' ? "page" : undefined} type="button" aria-label="游戏助手" onClick={() => navigate('assistant')}>
               <span className="nav-icon"><NewChatIcon /></span><span className="nav-label">游戏助手</span>
             </button>
-            <button className={`nav-item ${view === 'orders' ? 'active' : ''}`} type="button" aria-label="我的订单" onClick={() => navigate('orders')}>
+            <button className={`nav-item ${view === 'orders' ? 'active' : ''}`} aria-current={view === 'orders' ? "page" : undefined} type="button" aria-label="我的订单" onClick={() => navigate('orders')}>
               <span className="nav-icon">▤</span><span className="nav-label">我的订单</span>
             </button>
-            <button className={`nav-item ${view === 'account' ? 'active' : ''}`} type="button" aria-label="账号" onClick={() => navigate('account')}>
+            <button className={`nav-item ${view === 'account' ? 'active' : ''}`} aria-current={view === 'account' ? "page" : undefined} type="button" aria-label="账号" onClick={() => navigate('account')}>
               <span className="nav-icon">○</span><span className="nav-label">账号</span>
             </button>
           </nav>
-          {!sidebarCollapsed && view === 'assistant' ? (
+        <div className="topbar-actions">
+          <button className="account-entry" type="button" onClick={() => navigate('account')}>{user?.displayName ?? '登录 / 注册'}</button>
+          {user && view !== 'account' ? <button className="signout-entry" type="button" disabled={authBusy} onClick={() => void signOut()}>退出登录</button> : null}
+        </div>
+      </header>
+
+      {view === 'assistant' ? <aside className="sidebar" aria-label="对话">
+        <div className="sidebar-top">
+          <div className="brand-row">
+            <button className="nav-item" type="button" aria-label="新建对话" onClick={handleNewChat}><NewChatIcon />{sidebarCollapsed ? null : '新建对话'}</button>
+            <button className="collapse-button" type="button" aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((current) => !current)}>
+              <SidebarToggleIcon collapsed={sidebarCollapsed} />
+            </button>
+          </div>
+          {!sidebarCollapsed ? (
             <section className="history-panel">
               <div className="history-title">最近</div>
               <div className="history-list">
                 {conversations.map((conversation) => (
-                  <button key={conversation.id} type="button" className={`history-item ${conversation.id === activeConversation?.id ? 'active' : ''}`} onClick={() => selectConversation(conversation.id)}>
+                  <button key={conversation.id} type="button" className={`history-item ${conversation.id === activeConversation?.id ? 'active' : ''}`} aria-current={conversation.id === activeConversation?.id ? true : undefined} onClick={() => selectConversation(conversation.id)}>
                     <span className="history-item-title">{conversation.title}</span>
                   </button>
                 ))}
@@ -487,52 +511,64 @@ export default function App() {
             </section>
           ) : null}
         </div>
-        {!sidebarCollapsed ? (
-          <div className="sidebar-footer">
-            <div className="login-card">
-              <p className="login-title">{user ? user.displayName : '游客模式'}</p>
-              <p className="login-copy">{user ? `@${user.username} · ${user.role}` : '登录后可以领取优惠、购买游戏并查看已拥有内容。'}</p>
-              <button className="login-primary" type="button" disabled={authBusy} onClick={() => user ? void signOut() : navigate('account')}>{user ? '退出登录' : '登录 / 注册'}</button>
-            </div>
-          </div>
-        ) : null}
-      </aside>
+      </aside> : null}
 
-      <main className="main-stage">
-        <header className="topbar">
-          <div className="topbar-title">{view === 'discover' ? '发现游戏' : view === 'community' ? '游戏社区' : view === 'commerce' ? '优惠商店' : view === 'orders' ? '我的订单' : view === 'account' ? '账号' : '游戏助手'}</div>
-          <div className="topbar-actions">
-            <button className="outline-button" type="button" onClick={() => navigate('discover')}>游戏库</button>
-            <button className="ghost-button" type="button" aria-label={user?.displayName ?? '打开账号'} onClick={() => navigate('account')}>{user?.displayName ?? '登录'}</button>
-          </div>
-        </header>
-
+      <main className={`main-stage ${view === 'assistant' && !hasMessages ? 'chat-empty' : ''}`}>
         {view === 'assistant' ? (
           <>
-            <section className="conversation-stage" ref={conversationStageRef}>
-              {activeConversation?.messages.length ? (
-                <Suspense fallback={<div className="message-render-loading" role="status">正在加载消息渲染器...</div>}>
+            {hasMessages && activeConversation ? (
+              <section className="conversation-stage" aria-label="聊天消息" ref={conversationStageRef}>
+                <Suspense fallback={<div className="message-render-loading" role="status">正在加载对话…</div>}>
                   <ChatMessageList messages={activeConversation.messages} loading={loading} />
                 </Suspense>
-              ) : <div className="welcome-block"><h1>想查哪款游戏？</h1><p>攻略、版本信息和社区内容都可以问我。</p></div>}
-            </section>
-            <section className="composer-shell">
+              </section>
+            ) : null}
+            <section className="composer-shell" aria-label="提问">
+              {!hasMessages ? (
+                <div className="welcome-block">
+                  <span className="portal-mark" aria-hidden="true" />
+                  <h1>今天想聊哪款游戏？</h1>
+                  <p>查攻略、比较版本，或者找下一款想玩的游戏。</p>
+                </div>
+              ) : null}
               <form className="composer-card" onSubmit={handleSubmit}>
-                <button className="composer-add" type="button" aria-label="打开游戏目录" onClick={() => navigate('discover')}>+</button>
-                <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleComposerKeyDown} placeholder="问攻略、版本或社区内容" rows={1} />
+                <textarea ref={composerRef} aria-label="向游戏助手提问" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleComposerKeyDown} placeholder="问攻略、版本或社区内容" rows={2} />
                 {loading ? <button className="composer-send" type="button" onClick={cancelActiveStream}>停止</button> : <button className="composer-send" type="submit" disabled={!canSubmit}>发送</button>}
               </form>
+              {!hasMessages ? (
+                <div className="chat-suggestions" aria-label="示例问题">
+                  {suggestedQuestions.map(([label, question]) => (
+                    <button key={label} type="button" onClick={() => { setInput(question); composerRef.current?.focus(); }}>{label}</button>
+                  ))}
+                </div>
+              ) : null}
               {error ? <div className="error-banner" role="alert">请求失败：{error}</div> : null}
             </section>
           </>
         ) : null}
 
         {view === 'discover' ? (
-          <section className="page-stage">
-            <form className="catalog-search" onSubmit={(event) => { event.preventDefault(); void loadCatalog(catalogQuery); }}>
-              <label htmlFor="catalog-query">搜索游戏</label>
-              <div><input id="catalog-query" value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="游戏名称或标识" /><button type="submit">搜索</button></div>
-            </form>
+          <section className="page-stage discovery-stage">
+            {!selectedGame ? <div className="discovery-hero">
+              <div>
+                <h1>发现游戏</h1>
+                <p>找一款想玩的游戏，去社区看玩家怎么说。</p>
+                <form className="catalog-search" onSubmit={(event) => { event.preventDefault(); void loadCatalog(catalogQuery); }}>
+                  <label htmlFor="catalog-query">搜索游戏</label>
+                  <div>
+                    <input id="catalog-query" type="search" value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="游戏名称或标识" />
+                    <button type="submit">搜索</button>
+                  </div>
+                </form>
+              </div>
+              <div className="hero-art" aria-hidden="true"><i /><i /><i /></div>
+            </div> : null}
+            {!selectedGame ? <div className="discovery-links" aria-label="快捷入口">
+              <button type="button" onClick={() => navigate('community')}><strong>玩家讨论</strong><span>看攻略、心得和版本讨论</span></button>
+              <button type="button" onClick={() => navigate('commerce')}><strong>找优惠</strong><span>查看活动与可用优惠券</span></button>
+              <button type="button" onClick={() => navigate('assistant')}><strong>问攻略</strong><span>向游戏助手提问</span></button>
+            </div> : null}
+            {!selectedGame ? <h2 className="catalog-heading">游戏目录</h2> : null}
             {error ? <div className="error-banner" role="alert">{error}</div> : null}
             {selectedGame ? (
               <article className="game-detail">
@@ -541,7 +577,7 @@ export default function App() {
                 <p>{selectedGame.developer || '未知开发商'} · {selectedGame.releaseDate || '待定'}</p>
                 <div className="edition-list">{selectedGame.editions?.map((edition) => <div key={edition.id}><strong>{edition.name}</strong><span>{edition.price ? `${edition.price.currency} ${(edition.price.amountMinor / 100).toFixed(2)}` : '暂未定价'}</span></div>)}</div>
               </article>
-            ) : catalogLoading ? <p className="empty-state">正在加载游戏目录…</p> : games.length === 0 ? <p className="empty-state">没有找到游戏。</p> : (
+            ) : catalogLoading || detailLoading ? <p className="empty-state">正在加载游戏目录…</p> : games.length === 0 ? <p className="empty-state">没有找到游戏。</p> : (
               <div className="game-grid">{games.map((game) => <button className="game-card" type="button" key={game.id} onClick={() => void openGame(game.slug)}><span className="game-cover">{game.name.slice(0, 1)}</span><strong>{game.name}</strong><span>{game.summary || '查看游戏详情'}</span><small>{game.owned ? '已拥有' : formatPrice(game)}</small></button>)}</div>
             )}
           </section>

@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   activateAdminFlashSale: vi.fn(),
   cancelAdminFlashSale: vi.fn(),
   clearAssistantProfile: vi.fn(),
+  clearInferredPreferences: vi.fn(),
   createAdminFlashSale: vi.fn(),
   createKnowledgeDocument: vi.fn(),
   deleteKnowledgeDocument: vi.fn(),
@@ -46,6 +47,34 @@ describe('AccountSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空偏好' }));
     await waitFor(() => expect(api.clearAssistantProfile).toHaveBeenCalledOnce());
     expect(screen.getByLabelText('喜欢的类型')).toHaveValue('');
+  });
+
+  it('defaults auto-memory off, shows frozen inferred preferences, and clears inferred independently', async () => {
+    api.getAssistantProfile.mockResolvedValueOnce({
+      favoriteGenres: ['rpg'],
+      preferredPlatforms: ['pc'],
+      defaultRegion: 'CN',
+      preferredLanguages: ['zh-CN'],
+      autoMemoryEnabled: false,
+      inferredPreferences: { favoriteGenres: ['roguelike'], preferredPlatforms: ['switch'], dislikedTags: ['horror'] }
+    });
+    api.replaceAssistantProfile.mockImplementation(async (profile) => profile);
+    api.clearInferredPreferences.mockResolvedValue(undefined);
+
+    render(<AccountSettings user={{ id: '7', username: 'player', displayName: 'Player', role: 'user' }} authBusy={false} onSignOut={vi.fn()} />);
+    const toggle = await screen.findByLabelText('允许从历史对话自动学习偏好');
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText(/自动记忆已暂停/)).toBeInTheDocument();
+    expect(screen.getByText(/roguelike/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '清空自动记忆' }));
+    await waitFor(() => expect(api.clearInferredPreferences).toHaveBeenCalledOnce());
+    expect(await screen.findByText('自动记忆已清空。')).toBeInTheDocument();
+    expect(screen.getByLabelText('喜欢的类型')).toHaveValue('rpg');
+
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: '保存偏好' }));
+    await waitFor(() => expect(api.replaceAssistantProfile).toHaveBeenCalledWith(expect.objectContaining({ autoMemoryEnabled: true })));
   });
 
   it('shows async knowledge management only to admins', async () => {

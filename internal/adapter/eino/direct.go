@@ -3,6 +3,7 @@ package einoadapter
 import (
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -10,28 +11,37 @@ import (
 const emptyReply = "您好，请再说具体一点，我好帮您。"
 
 type directStream struct {
-	stream *schema.StreamReader[*schema.Message]
-	model  string
-	suffix string
-	emit   bool
-	wrote  bool
+	stream   *schema.StreamReader[*schema.Message]
+	model    string
+	suffix   string
+	suffixFn func(string) string
+	full     strings.Builder
+	emit     bool
+	wrote    bool
 }
 
 func (s *directStream) Recv() (string, error) {
 	for {
 		message, err := s.stream.Recv()
 		if err != nil {
-			if errors.Is(err, io.EOF) && !s.emit && (!s.wrote || s.suffix != "") {
-				s.emit = true
-				if !s.wrote {
-					return emptyReply + s.suffix, nil
+			if errors.Is(err, io.EOF) && !s.emit {
+				suffix := s.suffix
+				if s.suffixFn != nil {
+					suffix = s.suffixFn(s.full.String())
 				}
-				return s.suffix, nil
+				if !s.wrote || suffix != "" {
+					s.emit = true
+					if !s.wrote {
+						return emptyReply + suffix, nil
+					}
+					return suffix, nil
+				}
 			}
 			return "", err
 		}
 		if message.Content != "" {
 			s.wrote = true
+			s.full.WriteString(message.Content)
 			return message.Content, nil
 		}
 	}

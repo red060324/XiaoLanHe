@@ -1,0 +1,532 @@
+package usecase
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
+	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
+	catalogentity "github.com/red060324/XiaoLanHe/internal/catalog/entity"
+	catalog "github.com/red060324/XiaoLanHe/internal/catalog/usecase"
+	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
+)
+
+type TriageAndPlanNode interface {
+	Triage(
+		ctx context.Context,
+		message string,
+		contextText string,
+		workingState entity.WorkingState,
+		allowedSources map[entity.QuerySource]bool,
+		allowedModes map[entity.LightRAGMode]bool,
+		webEnabled bool,
+		budget *Budget,
+	) (entity.TriageDecision, string, error)
+}
+
+type CorrectiveReplanNode interface {
+	Replan(
+		ctx context.Context,
+		query string,
+		missingFacets []string,
+		failedSources map[entity.QuerySource]string,
+		allowedSources map[entity.QuerySource]bool,
+		allowedModes map[entity.LightRAGMode]bool,
+		webEnabled bool,
+		budget *Budget,
+	) ([]entity.QueryUnit, string, error)
+}
+
+type WorkingStateStore interface {
+	LoadWorkingState(ctx context.Context, sessionKey string) (entity.WorkingState, error)
+	SaveWorkingState(ctx context.Context, sessionKey string, state entity.WorkingState) error
+}
+
+type UnifiedConfig struct {
+	Limit      entity.BudgetLimit
+	WebEnabled bool
+}
+
+type UnifiedAssistant struct {
+	triage       TriageAndPlanNode
+	replan       CorrectiveReplanNode
+	retriever    *ParallelRetriever
+	catalog      CatalogRetriever
+	answerer     legacy.AnswerNode
+	skills       *skill.Registry
+	profiles     ProfileStore
+	workingState WorkingStateStore
+	config       UnifiedConfig
+	newRunID     func() (string, error)
+}
+
+func NewUnifiedAssistant(
+	triage TriageAndPlanNode,
+	retriever *ParallelRetriever,
+	catalogRetriever CatalogRetriever,
+	answerer legacy.AnswerNode,
+	skills *skill.Registry,
+	profiles ProfileStore,
+	cfg UnifiedConfig,
+) (*UnifiedAssistant, error) {
+	if triage == nil || retriever == nil || catalogRetriever == nil || answerer == nil || skills == nil || profiles == nil {
+		return nil, entity.ErrInvalidAgentContract
+	}
+	if _, err := NewBudget(cfg.Limit); err != nil {
+		return nil, err
+	}
+	return &UnifiedAssistant{
+		triage:    triage,
+		retriever: retriever,
+		catalog:   catalogRetriever,
+		answerer:  answerer,
+		skills:    skills,
+		profiles:  profiles,
+		config:    cfg,
+		newRunID:  newAgentRunID,
+	}, nil
+}
+
+func (a *UnifiedAssistant) WithWorkingState(store WorkingStateStore) *UnifiedAssistant {
+	a.workingState = store
+	return a
+}
+
+func (a *UnifiedAssistant) WithCorrectiveReplan(node CorrectiveReplanNode) *UnifiedAssistant {
+	a.replan = node
+	return a
+}
+
+func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantInput) (legacy.Answer, error) {
+	started := time.Now()
+	request, budget, runCtx, cancel, tier, err := a.prepare(ctx, input)
+	if cancel != nil {
+		defer cancel()
+	}
+	if err != nil {
+		LogRunEvent(ctx, "assistant.run", "unavailable", "unified_assistant", "prepare", "error", StopReason(err), started, entity.BudgetUsage{}, slog.String("error_class", ErrorClass(err)))
+		return legacy.Answer{}, err
+	}
+	if err := budget.TakeModel(runCtx); err != nil {
+		LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "answer", "bounded", StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)))
+		return legacy.Answer{}, err
+	}
+	answer, err := a.answerer.GenerateAnswer(runCtx, request)
+	answer.Route = string(request.Route)
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "answer", outcome, StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)), slog.String("route", string(request.Route)), slog.Int("evidence_count", len(request.Evidence)))
+	return answer, err
+}
+
+func (a *UnifiedAssistant) Stream(ctx context.Context, input legacy.AssistantInput) (legacy.AnswerStream, error) {
+	started := time.Now()
+	request, budget, runCtx, cancel, tier, err := a.prepare(ctx, input)
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		LogRunEvent(ctx, "assistant.run", "unavailable", "unified_assistant", "stream_prepare", "error", StopReason(err), started, entity.BudgetUsage{}, slog.String("error_class", ErrorClass(err)))
+		return nil, err
+	}
+	if err := budget.TakeModel(runCtx); err != nil {
+		LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "stream_answer", "bounded", StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)))
+		cancel()
+		return nil, err
+	}
+	stream, err := a.answerer.StreamAnswer(runCtx, request)
+	if err != nil {
+		LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "stream_answer", "error", StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)))
+		cancel()
+		return nil, err
+	}
+	return &advancedStream{
+		AnswerStream:  stream,
+		ctx:           ctx,
+		route:         string(request.Route),
+		tier:          string(tier),
+		runID:         runIDFromContext(runCtx),
+		budget:        budget,
+		started:       started,
+		evidenceCount: len(request.Evidence),
+		hasPlan:       request.Plan != "",
+		cancel:        cancel,
+	}, nil
+}
+
+func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput) (legacy.AnswerRequest, *Budget, context.Context, context.CancelFunc, entity.Tier, error) {
+	runID, err := a.newRunID()
+	if err != nil {
+		return legacy.AnswerRequest{}, nil, nil, nil, "", err
+	}
+	budget, err := NewBudget(a.config.Limit)
+	if err != nil {
+		return legacy.AnswerRequest{}, nil, nil, nil, "", err
+	}
+	runCtx, cancel := budget.Context(parent)
+	runCtx = context.WithValue(runCtx, runIDContextKey{}, runID)
+
+	// Load explicit user profile before triage so constraints & region are available.
+	profile := entity.EmptyProfile()
+	if input.UserID > 0 {
+		if loaded, found, profileErr := a.profiles.LoadAssistantProfile(runCtx, input.UserID); profileErr != nil {
+			cancel()
+			return legacy.AnswerRequest{}, nil, nil, nil, "", fmt.Errorf("load assistant profile: %w", profileErr)
+		} else if found {
+			profile = loaded
+		}
+	}
+
+	var working entity.WorkingState
+	if a.workingState != nil && input.SessionKey != "" {
+		if loadedState, stateErr := a.workingState.LoadWorkingState(runCtx, input.SessionKey); stateErr == nil {
+			working = loadedState
+		}
+	}
+
+	allSources := map[entity.QuerySource]bool{
+		entity.SourceCatalog:  true,
+		entity.SourceLightRAG: true,
+		entity.SourceForum:    true,
+		entity.SourceWeb:      a.config.WebEnabled,
+	}
+	allModes := map[entity.LightRAGMode]bool{
+		entity.LightRAGLocal:  true,
+		entity.LightRAGGlobal: true,
+		entity.LightRAGHybrid: true,
+		entity.LightRAGMix:    true,
+	}
+
+	triageStarted := time.Now()
+	decision, fallbackReason, err := a.triage.Triage(runCtx, input.Message, input.Context, working, allSources, allModes, a.config.WebEnabled, budget)
+	if err != nil {
+		cancel()
+		return legacy.AnswerRequest{}, nil, nil, nil, "", fmt.Errorf("triage: %w", err)
+	}
+	slog.InfoContext(runCtx, "assistant triage completed",
+		"event", "assistant.triage",
+		"run_id", runID,
+		"tier", decision.Tier,
+		"skill_id", decision.SkillID,
+		"fallback_reason", fallbackReason,
+		"outcome", "ok",
+	)
+	if fallbackReason != "" {
+		RecordAssistantFallback("triage", fallbackReason)
+	}
+	RecordAssistantEvent("assistant.triage", "triage", "route", "ok", "complete", string(decision.Tier), decision.SkillID, triageStarted)
+
+	eff := entity.MergeEffectiveConstraints(
+		decision.ConstraintOverrides,
+		working.ConstraintOverrides,
+		profile,
+		profile.Inferred,
+		profile.AutoMemoryEnabled,
+	)
+
+	request := legacy.AnswerRequest{
+		Message:      input.Message,
+		Context:      input.Context,
+		ResponseMode: decision.ResponseMode,
+		Route:        tierToLegacyRoute(decision.Tier),
+		Profile: legacy.AssistantProfile{
+			FavoriteGenres:     append([]string(nil), eff.SoftGenres...),
+			PreferredPlatforms: append([]string(nil), eff.Platforms...),
+			DefaultRegion:      eff.Region,
+			PreferredLanguages: append([]string(nil), profile.PreferredLanguages...),
+			MaxPriceMinor:      eff.MaxPriceMinor,
+			Currency:           eff.Currency,
+		},
+	}
+
+	// Tier 0: Direct chat or clarification.
+	if decision.Tier == entity.TierDirect {
+		return request, budget, runCtx, cancel, decision.Tier, nil
+	}
+
+	evidenceStore := NewEvidenceStore()
+
+	// Tier 1: Authoritative catalog fact & fuzzy disambiguation (short-circuits LightRAG).
+	if decision.Tier == entity.TierCatalogFact {
+		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, eff, input.UserID, working, evidenceStore)
+		if catErr != nil {
+			cancel()
+			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, catErr
+		}
+		if a.workingState != nil && input.SessionKey != "" {
+			_ = a.workingState.SaveWorkingState(runCtx, input.SessionKey, updatedWorking)
+		}
+		request.Notes = append(request.Notes, catNotes...)
+		request.Evidence = append(request.Evidence, catEvidence...)
+		return request, budget, runCtx, cancel, decision.Tier, nil
+	}
+
+	// Tier 2 & Tier 3: Parallel multi-source retrieval.
+	outcome, err := a.retriever.Execute(runCtx, decision.Units, eff, input.UserID, budget, evidenceStore)
+	if err != nil {
+		cancel()
+		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, err
+	}
+	if outcome.AllSourcesFailed {
+		RecordAssistantFallback("retrieval", "all_sources_failed")
+		request.Notes = append(request.Notes, ResearchEvidenceUnavailableNote)
+		return request, budget, runCtx, cancel, decision.Tier, nil
+	}
+	if len(outcome.MissingFacets) > 0 && a.replan != nil {
+		replanStarted := time.Now()
+		failedSources := make(map[entity.QuerySource]string, len(outcome.SourceErrors))
+		for src, msg := range outcome.SourceErrors {
+			failedSources[entity.QuerySource(src)] = msg
+		}
+		replanUnits, replanReason, replanErr := a.replan.Replan(
+			runCtx,
+			firstNonEmpty(decision.ResolvedQuery, input.Message),
+			outcome.MissingFacets,
+			failedSources,
+			allSources,
+			allModes,
+			a.config.WebEnabled,
+			budget,
+		)
+		if replanErr == nil && len(replanUnits) > 0 {
+			retryOutcome, retryErr := a.retriever.Execute(runCtx, replanUnits, eff, input.UserID, budget, evidenceStore)
+			if retryErr == nil {
+				outcome = mergeRetrievalOutcomes(outcome, retryOutcome, collectRequiredFacets(decision.Units))
+			}
+			slog.InfoContext(runCtx, "assistant corrective replan completed",
+				"event", "assistant.replan",
+				"run_id", runID,
+				"tier", decision.Tier,
+				"fallback_reason", replanReason,
+				"remaining_missing_facets", len(outcome.MissingFacets),
+				"outcome", "ok",
+			)
+			if replanReason != "" {
+				RecordAssistantFallback("replan", replanReason)
+			}
+			RecordAssistantEvent("assistant.replan", "replan", "corrective", "ok", "complete", string(decision.Tier), decision.SkillID, replanStarted)
+		}
+	}
+	if outcome.Partial {
+		RecordAssistantFallback("retrieval", "partial_source")
+		request.Notes = append(request.Notes, FormatSourceDegradationNotes(outcome.SourceErrors)...)
+	}
+	if len(outcome.MissingFacets) > 0 {
+		request.Notes = append(request.Notes, fmt.Sprintf("以下方面在本次检索中缺少可靠证据，请在回答中如实说明缺口，不得编造：%s。", strings.Join(outcome.MissingFacets, "、")))
+	}
+	for _, ev := range outcome.Evidence {
+		request.Evidence = append(request.Evidence, legacy.Evidence{
+			ID:      ev.ID,
+			Source:  ev.Source,
+			Title:   ev.Title,
+			Content: ev.Content,
+			URL:     ev.URL,
+			Score:   ev.Score,
+		})
+	}
+
+	// Tier 3: Deterministic hard-constraint filtering for game recommendations.
+	if decision.Tier == entity.TierPlanning && decision.SkillID == "recommend_games" {
+		evalResult := EvaluateCatalogCandidates(outcome.CatalogGames, eff, outcome.EvidenceBySlug)
+		encoded, _ := json.Marshal(evalResult)
+		request.Plan = string(encoded)
+		if len(evalResult.Eligible) == 0 {
+			request.Notes = append(request.Notes, "经确定性硬约束校验（已拥有/预算上限/支持平台），当前站内候选无完全满足全部硬条件的游戏；请诚实说明暂无完全符合项，可附带解释被排除原因或建议放宽条件。")
+		}
+	}
+
+	return request, budget, runCtx, cancel, decision.Tier, nil
+}
+
+func (a *UnifiedAssistant) handleCatalogFact(
+	ctx context.Context,
+	decision entity.TriageDecision,
+	eff entity.EffectiveConstraints,
+	userID int64,
+	working entity.WorkingState,
+	store *EvidenceStore,
+) (entity.WorkingState, []string, []legacy.Evidence, error) {
+	updated := working
+	updated.SchemaVersion = 1
+	updated.UpdatedAt = time.Now().UTC()
+
+	// Case A: Confirmed slug from pending disambiguation or active game.
+	if slug := strings.TrimSpace(decision.ConfirmCandidateSlug); slug != "" {
+		game, err := a.catalog.Get(ctx, slug, eff.Region, eff.Currency, userID)
+		if err != nil {
+			if errors.Is(err, catalog.ErrNotFound) {
+				updated.PendingDisambiguation = nil
+				return updated, []string{"站内目录未找到该游戏条目，请直接告知用户站内暂未收录。"}, nil, nil
+			}
+			return updated, nil, nil, err
+		}
+		updated.ActiveGameSlug = game.Slug
+		updated.ActiveGameName = game.Name
+		updated.PendingDisambiguation = nil
+		stored := store.Add(entity.Evidence{
+			Source:  "catalog",
+			Title:   game.Name,
+			Content: FormatCatalogEvidenceContent(game),
+			URL:     "/api/games/" + url.PathEscape(game.Slug),
+			Score:   1.0,
+		})
+		return updated, nil, []legacy.Evidence{{
+			ID:      stored.ID,
+			Source:  stored.Source,
+			Title:   stored.Title,
+			Content: stored.Content,
+			URL:     stored.URL,
+			Score:   stored.Score,
+		}}, nil
+	}
+
+	// Case B: Search detailed with exact -> alias -> fuzzy disambiguation.
+	res, err := a.catalog.SearchDetailed(ctx, catalog.DetailedSearchInput{
+		Query:    decision.TargetGameQuery,
+		Region:   eff.Region,
+		Currency: eff.Currency,
+		Limit:    3,
+		ViewerID: userID,
+	})
+	if err != nil {
+		return updated, nil, nil, err
+	}
+
+	switch res.Disambiguation.Status {
+	case catalogentity.DisambiguationExact:
+		game := *res.Disambiguation.Exact
+		updated.ActiveGameSlug = game.Slug
+		updated.ActiveGameName = game.Name
+		updated.PendingDisambiguation = nil
+		stored := store.Add(entity.Evidence{
+			Source:  "catalog",
+			Title:   game.Name,
+			Content: FormatCatalogEvidenceContent(game),
+			URL:     "/api/games/" + url.PathEscape(game.Slug),
+			Score:   1.0,
+		})
+		return updated, nil, []legacy.Evidence{{
+			ID:      stored.ID,
+			Source:  stored.Source,
+			Title:   stored.Title,
+			Content: stored.Content,
+			URL:     stored.URL,
+			Score:   stored.Score,
+		}}, nil
+
+	case catalogentity.DisambiguationConfirmSingle:
+		cand := res.Disambiguation.Candidates[0]
+		updated.PendingDisambiguation = &entity.PendingDisambiguation{
+			OriginalQuery: decision.TargetGameQuery,
+			Intent:        decision.Intent,
+			Region:        eff.Region,
+			Currency:      eff.Currency,
+			Candidates:    []entity.DisambiguationCandidate{{Slug: cand.Game.Slug, Name: cand.Game.Name, Score: cand.Score}},
+		}
+		note := fmt.Sprintf("站内未精确命中 %q，但找到高相似候选《%s》。请向用户确认“你指的是《%s》吗？”，不要直接假定并报错。", decision.TargetGameQuery, cand.Game.Name, cand.Game.Name)
+		return updated, []string{note}, nil, nil
+
+	case catalogentity.DisambiguationChooseMultiple:
+		cands := make([]entity.DisambiguationCandidate, 0, len(res.Disambiguation.Candidates))
+		names := make([]string, 0, len(res.Disambiguation.Candidates))
+		for _, c := range res.Disambiguation.Candidates {
+			cands = append(cands, entity.DisambiguationCandidate{Slug: c.Game.Slug, Name: c.Game.Name, Score: c.Score})
+			names = append(names, "《"+c.Game.Name+"》")
+		}
+		updated.PendingDisambiguation = &entity.PendingDisambiguation{
+			OriginalQuery: decision.TargetGameQuery,
+			Intent:        decision.Intent,
+			Region:        eff.Region,
+			Currency:      eff.Currency,
+			Candidates:    cands,
+		}
+		note := fmt.Sprintf("站内找到多个相近候选：%s。请列出这些候选让用户选择确认。", strings.Join(names, "、"))
+		return updated, []string{note}, nil, nil
+
+	default:
+		updated.PendingDisambiguation = nil
+		note := fmt.Sprintf("经站内游戏目录核查，未找到与 %q 匹配的在售条目。请明确告知用户“站内暂未找到该游戏的匹配条目或报价”，不要编造价格。", decision.TargetGameQuery)
+		return updated, []string{note}, nil, nil
+	}
+}
+
+func tierToLegacyRoute(tier entity.Tier) legacy.Route {
+	if tier == entity.TierDirect {
+		return legacy.RouteDirect
+	}
+	return legacy.RouteEvidence
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func collectRequiredFacets(units []entity.QueryUnit) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, u := range units {
+		for _, f := range u.RequiredFacets {
+			trimmed := strings.TrimSpace(f)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func mergeRetrievalOutcomes(base, retry RetrievalOutcome, requiredFacets []string) RetrievalOutcome {
+	merged := base
+	merged.Evidence = append(append([]entity.Evidence(nil), base.Evidence...), retry.Evidence...)
+	if len(retry.CatalogGames) > 0 {
+		seenSlug := make(map[string]bool, len(base.CatalogGames))
+		merged.CatalogGames = append([]catalogentity.Game(nil), base.CatalogGames...)
+		for _, g := range base.CatalogGames {
+			seenSlug[g.Slug] = true
+		}
+		for _, g := range retry.CatalogGames {
+			if !seenSlug[g.Slug] {
+				seenSlug[g.Slug] = true
+				merged.CatalogGames = append(merged.CatalogGames, g)
+			}
+		}
+	}
+	if len(retry.EvidenceBySlug) > 0 {
+		if merged.EvidenceBySlug == nil {
+			merged.EvidenceBySlug = make(map[string]string, len(retry.EvidenceBySlug))
+		}
+		for slug, id := range retry.EvidenceBySlug {
+			if _, exists := merged.EvidenceBySlug[slug]; !exists {
+				merged.EvidenceBySlug[slug] = id
+			}
+		}
+	}
+	if len(retry.SourceErrors) > 0 {
+		if merged.SourceErrors == nil {
+			merged.SourceErrors = make(map[string]string, len(retry.SourceErrors))
+		}
+		for src, msg := range retry.SourceErrors {
+			merged.SourceErrors[src] = msg
+		}
+		merged.Partial = true
+	}
+	_, merged.MissingFacets = EvaluateFacetCoverage(requiredFacets, merged.Evidence)
+	return merged
+}
+
+var _ legacy.Assistant = (*UnifiedAssistant)(nil)

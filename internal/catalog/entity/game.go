@@ -12,6 +12,8 @@ type Game struct {
 	Publisher   string
 	ReleaseDate *time.Time
 	CoverURL    string
+	Platforms   []string
+	Aliases     []string
 	Owned       bool
 	Editions    []Edition
 }
@@ -52,6 +54,8 @@ type Draft struct {
 	Publisher   string
 	ReleaseDate *time.Time
 	CoverURL    string
+	Platforms   []string
+	Aliases     []string
 	Editions    []EditionDraft
 }
 

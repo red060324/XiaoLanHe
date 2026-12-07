@@ -48,7 +48,19 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function renderAssistant() {
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '游戏助手' }));
+}
+
 describe('App', () => {
+  it('opens on game discovery with shortcuts to the main sections', async () => {
+    render(<App />);
+    expect(screen.getByRole('heading', { name: '发现游戏' })).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: '搜索游戏' })).toBeInTheDocument();
+    expect(await screen.findByText('没有找到游戏。')).toBeInTheDocument();
+  });
+
   it('exposes every approved destination in responsive navigation', () => {
     render(<App />);
 
@@ -180,17 +192,32 @@ describe('App', () => {
     expect(api.createOrder.mock.calls[1][1]).toBe(firstKey);
   });
 
+  it('puts an editable suggested question in the composer without sending it', () => {
+    renderAssistant();
+    fireEvent.click(screen.getByRole('button', { name: '新手攻略' }));
+    const composer = screen.getByRole('textbox', { name: '向游戏助手提问' });
+    expect(composer).toHaveValue('我刚开始玩《游戏名》，前几小时应该做什么？');
+    expect(composer).toHaveFocus();
+    expect(api.streamChatMessage).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(composer, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: true });
+    expect(api.streamChatMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    expect(api.streamChatMessage).toHaveBeenCalledOnce();
+  });
+
   it('cancels the active stream before starting a new chat', async () => {
     let signal: AbortSignal | undefined;
     api.streamChatMessage.mockImplementation((_payload, _onChunk, requestSignal: AbortSignal) => {
       signal = requestSignal;
       return new Promise<void>((_resolve, reject) => requestSignal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
     });
-    render(<App />);
+    renderAssistant();
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '攻略' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(api.streamChatMessage).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '游戏助手' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建对话' }));
     expect(signal?.aborted).toBe(true);
   });
 
@@ -203,12 +230,12 @@ describe('App', () => {
         secondSignal = requestSignal;
         return new Promise<void>((_resolve, reject) => requestSignal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
       });
-    render(<App />);
+    renderAssistant();
 
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '第一个问题' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(api.streamChatMessage).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '游戏助手' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建对话' }));
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '第二个问题' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(api.streamChatMessage).toHaveBeenCalledTimes(2));
@@ -236,7 +263,7 @@ describe('App', () => {
       });
     });
 
-    render(<App />);
+    renderAssistant();
     await act(async () => resolveMe(null));
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '仍在生成的问题' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -251,7 +278,7 @@ describe('App', () => {
 
   it('shows a failure message when the stream fails before replying', async () => {
     api.streamChatMessage.mockRejectedValue(new Error('assistant unavailable'));
-    render(<App />);
+    renderAssistant();
 
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '攻略' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -265,7 +292,7 @@ describe('App', () => {
       onChunk('data: value');
       return {};
     });
-    render(<App />);
+    renderAssistant();
 
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: 'show a data example' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -276,7 +303,7 @@ describe('App', () => {
 
   it('clears an assistant failure when navigating to the catalog', async () => {
     api.streamChatMessage.mockRejectedValue(new Error('assistant unavailable'));
-    render(<App />);
+    renderAssistant();
 
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '攻略' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -292,7 +319,7 @@ describe('App', () => {
     api.getMe.mockResolvedValue({ id: '1', username: 'alice', displayName: 'Alice', role: 'user' });
     api.login.mockResolvedValue({ id: '2', username: 'bob', displayName: 'Bob', role: 'user' });
     api.logout.mockResolvedValue(undefined);
-    render(<App />);
+    renderAssistant();
 
     expect(await screen.findByRole('button', { name: 'Alice' })).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: 'Alice 的私人攻略' } });
@@ -319,7 +346,7 @@ describe('App', () => {
     let resolveMe!: (value: null) => void;
     api.getMe.mockReturnValue(new Promise<null>((resolve) => { resolveMe = resolve; }));
     api.login.mockResolvedValue({ id: '2', username: 'bob', displayName: 'Bob', role: 'user' });
-    render(<App />);
+    renderAssistant();
 
     fireEvent.click(screen.getByRole('button', { name: '登录 / 注册' }));
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'bob' } });
@@ -337,7 +364,7 @@ describe('App', () => {
     const pendingLogout = new Promise<void>((resolve) => { resolveLogout = resolve; });
     api.getMe.mockResolvedValue({ id: '7', username: 'player', displayName: 'Player', role: 'user' });
     api.logout.mockReturnValue(pendingLogout);
-    render(<App />);
+    renderAssistant();
 
     await screen.findByRole('button', { name: 'Player' });
     const logoutButton = screen.getByRole('button', { name: '退出登录' });
@@ -353,7 +380,7 @@ describe('App', () => {
   it('serializes cookie-mutating authentication requests', async () => {
     let resolveLogin!: (value: { id: string; username: string; displayName: string; role: string }) => void;
     api.login.mockReturnValue(new Promise((resolve) => { resolveLogin = resolve; }));
-    render(<App />);
+    renderAssistant();
 
     fireEvent.click(screen.getByRole('button', { name: '登录 / 注册' }));
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'alice' } });

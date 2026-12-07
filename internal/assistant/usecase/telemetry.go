@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
+	"github.com/red060324/XiaoLanHe/internal/platform/httpx"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 )
 
@@ -25,6 +26,9 @@ func LogRunEvent(ctx context.Context, event, runID, role, operation, outcome, st
 		"model_calls", usage.ModelCalls,
 		"tool_calls", usage.ToolCalls,
 		"delegations", usage.Delegations,
+	}
+	if reqID := httpx.RequestIDFromContext(ctx); reqID != "" {
+		attributes = append(attributes, "request_id", reqID)
 	}
 	for _, field := range fields {
 		attributes = append(attributes, field)
@@ -49,6 +53,18 @@ func RecordAssistantEvent(event, role, operation, outcome, stopReason, route, sk
 	platformmetrics.Default().ObserveAssistant(platformmetrics.AssistantObservation{
 		Event: event, Role: role, Operation: operation, Outcome: outcome, StopReason: stopReason, Route: route, Skill: skillID, Duration: time.Since(started),
 	})
+}
+
+func RecordAssistantTTFT(route string, duration time.Duration) {
+	platformmetrics.Default().ObserveAssistantTTFT(route, duration)
+}
+
+func RecordAssistantFallback(stage, reason string) {
+	platformmetrics.Default().ObserveAssistantFallback(stage, reason)
+}
+
+func RecordL3Extraction(outcome string) {
+	platformmetrics.Default().ObserveL3Extraction(outcome)
 }
 
 // ErrorClass maps internal failures to a small, stable vocabulary suitable for

@@ -88,6 +88,25 @@ func (s *ConversationStore) LoadContext(ctx context.Context, sessionID int64, li
 }
 
 func (s *ConversationStore) FindOrCreateSession(ctx context.Context, sessionKey string, userID int64) (int64, error) {
+	// Lock-free fast path for existing sessions whose ownership already matches,
+	// avoiding SELECT ... FOR UPDATE row-lock contention on every chat turn.
+	var fastID int64
+	var fastOwner sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT id, user_id
+		FROM conversation_session
+		WHERE session_key = ?`, sessionKey).Scan(&fastID, &fastOwner); err == nil {
+		if fastOwner.Valid {
+			if userID == 0 || fastOwner.Int64 != userID {
+				return 0, usecase.ErrConversationForbidden
+			}
+			return fastID, nil
+		}
+		if userID == 0 {
+			return fastID, nil
+		}
+	}
+
 	for attempt := 0; attempt < maxConversationInsertAttempts; attempt++ {
 		id, duplicate, err := s.findOrCreateSessionAttempt(ctx, sessionKey, userID)
 		if err != nil {
