@@ -359,6 +359,21 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		cancel()
 		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, err
 	}
+	// If local sources yielded zero evidence on a research query and web search is enabled
+	// but was not queried yet, automatically broaden once to web search so valid questions
+	// about games outside the local catalog/KB still get grounded answers.
+	if decision.Tier == entity.TierResearch && len(outcome.Evidence) == 0 && a.config.WebEnabled && !unitsIncludeSource(decision.Units, entity.SourceWeb) && budget.Remaining().ToolCalls > 0 {
+		webUnit := entity.QueryUnit{
+			ID:        "q_web_fallback",
+			Text:      firstNonEmpty(decision.ResolvedQuery, input.Message),
+			Sources:   []entity.QuerySource{entity.SourceWeb},
+			Freshness: "recent",
+		}
+		if webOut, webErr := a.retriever.Execute(runCtx, []entity.QueryUnit{webUnit}, eff, input.UserID, budget, evidenceStore); webErr == nil && len(webOut.Evidence) > 0 {
+			outcome = mergeRetrievalOutcomes(outcome, webOut, collectRequiredFacets(decision.Units))
+			outcome.AllSourcesFailed = false
+		}
+	}
 	if outcome.AllSourcesFailed {
 		RecordAssistantFallback("retrieval", "all_sources_failed")
 		request.Notes = append(request.Notes, ResearchEvidenceUnavailableNote)
@@ -556,6 +571,17 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func unitsIncludeSource(units []entity.QueryUnit, target entity.QuerySource) bool {
+	for _, u := range units {
+		for _, s := range u.Sources {
+			if s == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func collectRequiredFacets(units []entity.QueryUnit) []string {

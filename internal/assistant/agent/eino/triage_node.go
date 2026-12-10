@@ -1,9 +1,12 @@
 package eino
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/cloudwego/eino/components/model"
@@ -13,14 +16,34 @@ import (
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
 )
 
-const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Return exactly one strict JSON object matching TriageDecision v2 (no markdown, no prose, no unknown fields).
-Tiers:
-- T0_DIRECT: greeting, small talk, or clarification when no lookup is needed (units must be empty).
-- T1_CATALOG_FACT: exact store price, edition, availability, or ownership query for a game (set targetGameQuery or confirmCandidateSlug; do not include LightRAG units).
-- T2_RESEARCH: game guide, mechanics, patch notes, lore, or community discussion (1-4 units, total unique requiredFacets <= 8).
-- T3_PLANNING: ranked game recommendation, comparison, or team build (1-4 units, total unique requiredFacets <= 8).
-Skills: generic_qa(1.0.0), research_guide(1.0.0), recommend_games(1.0.0), build_team(1.0.0).
-Resolve pronouns using session context and working state into resolvedQuery. Extract any turn-level budget/platform/region overrides into constraintOverrides.`
+const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Return ONLY one raw JSON object (no markdown fences, no prose, no unknown fields) matching this exact schema:
+{
+  "schemaVersion": 2,
+  "tier": "T0_DIRECT" | "T1_CATALOG_FACT" | "T2_RESEARCH" | "T3_PLANNING",
+  "intent": "greeting" | "generic_qa" | "catalog_price" | "game_guide" | "game_recommendation" | "team_build",
+  "skillId": "generic_qa" | "research_guide" | "recommend_games" | "build_team",
+  "skillVersion": "1.0.0",
+  "responseMode": "chat" | "qa" | "guide" | "ranked_recommendation" | "team_plan",
+  "resolvedQuery": "resolved user query in 1-500 chars",
+  "targetGameQuery": "game name (only for T1_CATALOG_FACT)",
+  "confirmCandidateSlug": "slug (only when confirming pending disambiguation)",
+  "units": [
+    {
+      "id": "q1",
+      "text": "search query <= 100 chars",
+      "sources": ["catalog", "lightrag", "forum", "web"],
+      "lightragMode": "mix",
+      "freshness": "stable" | "recent",
+      "requiredFacets": []
+    }
+  ]
+}
+Tier rules:
+- T0_DIRECT: greeting, test/ping ("test", "你好", "hi"), small talk, clarification, OR general well-known gaming concept/intro questions (e.g. "Apex Legends 是什么", "肉鸽是什么类型") that do not require store price, live patch notes, or detailed walkthrough lookup. MUST set "units": [] and skillId "generic_qa".
+- T1_CATALOG_FACT: exact store price, edition, availability, or ownership query for a game. Set targetGameQuery (or confirmCandidateSlug) and "units": [].
+- T2_RESEARCH: detailed game guide, boss/mechanics, patch notes, latest news, or community discussion. Provide 1-4 units (total unique requiredFacets <= 8). Include "web" in sources when webEnabled is true and external/latest info helps. Only set lightragMode ("mix"|"hybrid"|"local"|"global") when "lightrag" is in sources.
+- T3_PLANNING: ranked game recommendation, comparison, or team build. Provide 1-4 units.
+Resolve pronouns using session context and working state into resolvedQuery.`
 
 type TriageNode struct {
 	model model.BaseChatModel
@@ -64,13 +87,38 @@ func (n *TriageNode) Triage(
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "model_error", nil
 	}
 	var decision entity.TriageDecision
-	if decodeErr := decodeStrict(response.Content, &decision); decodeErr != nil {
+	if decodeErr := decodeTriageJSON(response.Content, &decision); decodeErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_json", nil
 	}
 	if validateErr := decision.Validate(allowedSources, allowedModes, webEnabled); validateErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_contract", nil
 	}
 	return decision, "", nil
+}
+
+func decodeTriageJSON(raw string, destination any) error {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" || len(cleaned) > maxStructuredOutputBytes {
+		return entity.ErrInvalidAgentContract
+	}
+	if strings.HasPrefix(cleaned, "```") {
+		cleaned = strings.TrimPrefix(cleaned, "```json")
+		cleaned = strings.TrimPrefix(cleaned, "```JSON")
+		cleaned = strings.TrimPrefix(cleaned, "```")
+		if end := strings.LastIndex(cleaned, "```"); end >= 0 {
+			cleaned = cleaned[:end]
+		}
+		cleaned = strings.TrimSpace(cleaned)
+	}
+	decoder := json.NewDecoder(bytes.NewReader([]byte(cleaned)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return fmt.Errorf("%w: %v", entity.ErrInvalidAgentContract, err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return entity.ErrInvalidAgentContract
+	}
+	return nil
 }
 
 func fallbackTriage(
@@ -100,7 +148,7 @@ func fallbackTriage(
 	}
 
 	switch {
-	case lower == "hi" || lower == "hello" || lower == "你好" || lower == "嗨" || lower == "在吗":
+	case lower == "hi" || lower == "hello" || lower == "你好" || lower == "嗨" || lower == "在吗" || lower == "test" || lower == "测试" || lower == "ping":
 		return entity.TriageDecision{
 			SchemaVersion: 2,
 			Tier:          entity.TierDirect,
