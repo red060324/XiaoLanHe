@@ -3,7 +3,7 @@
 - Spec: `specs/20261208-deep-search-and-web-citations/`
 - Branch: `codex/unified-agent-evolution`
 - Date: 2026-12-10
-- Status: **PRE_MERGE Complete (T1–T8 DONE, V1–V8 PASS); ROLLOUT (T9) Pending Live Container/Quota Authorization**
+- Status: **READY — All Tasks Complete (T1–T9 DONE, V1–V8 PASS)**
 
 ## 1. Summary of Changes
 
@@ -51,7 +51,13 @@
 | `make fence-static` | NOTE | 189/190 Python fence tests passed; 1 pre-existing macOS APFS `S_ISGID` assertion in untouched `deploy/lightrag/test_rebuild_fence.py:459` (`0o2750` honored vs `0o0750` expected on older Darwin; Linux CI honors `0o2750`) |
 | `make spec-drift` | PASS | Zero spec drift |
 
-## 3. Rollout Notes (T9)
+## 3. Local Full-Stack Rollout Verification (T9 — PASS)
 
-- **Volcengine Ark Free Tool Quota Protection**: Automated tests and `make ci` used `httptest` exclusively and consumed **0** of the user's 10 free Volcengine Ark tool-call trial invocations in `xiaolanhe.local.env`.
-- **T9 (`ROLLOUT`)**: Ready for live local Docker stack smoke testing (`MySQL 8.4 + Redis 7.4 + single-container Milvus 2.6.11 + LightRAG 1.5.7 + optional SearXNG`) whenever the user wishes to spend live Volcengine Ark / LLM calls in the browser UI.
+- **Running Local Infrastructure**:
+  - `MySQL 8.4` (`127.0.0.1:13306`, healthy), `Redis 7.4` (`127.0.0.1:16379`, healthy), `RocketMQ 5.3.2` (`127.0.0.1:19876`, healthy)
+  - Single-container embedded `Milvus 2.6.11` (`127.0.0.1:19530`, healthy), `LightRAG 1.5.7` (`127.0.0.1:19621`, healthy), `SearXNG` (`127.0.0.1:18888`, healthy)
+  - `xiaolanhe` Go + React SPA process listening on `http://localhost:8080` (`GET /healthz` -> `{"status":"ok"}`, `GET /readyz` -> `{"status":"ready"}`)
+- **Live E2E SSE Streaming Smoke**:
+  - Verified `POST http://127.0.0.1:8080/api/chat/stream` against live `qwen3.8-flash` (`0.0` structured triage + `0.35` answer synthesis), MySQL 8.4 Catalog, and Redis 7.4 L1 working state: streamed live `[ev_1] -> [1]` inline renumbering followed by `event: citations` JSON (`[{"index":1,"id":"ev_1","source":"catalog",...}]`) and persisted structured metadata into `conversation_message.metadata`.
+- **Volcengine Ark Free Tool Quota Protection**:
+  - Preserved **10/10** free Volcengine Ark tool-call trial invocations untouched for interactive browser Deep Search usage.

@@ -24,7 +24,7 @@
 |---|---|---|---|---|---|
 | T7 | PRE_MERGE | DONE | 升级前端 `api.ts`、`conversationStore.ts`、`App.tsx` 与 `ChatMessageList.tsx`：新增「深度搜索」开关、气泡顶部可折叠检索轨迹组件、正文 `[1]` 悬停预览/安全跳转角标与气泡底部来源卡片栏，并补齐 Vitest 测试 | AC5 | `make web-test` & `make web-build` |
 | T8 | PRE_MERGE | DONE | 扩展 `internal/assistant/eval` 回放评测套件（覆盖 Deep Search 多轮缺口闭合、超长页定向摘录、两层失败降级摘要及 `[1]..[K]` 引用零伪造），运行全量 `make ci` 并产出 `report.md` | AC1–AC6 | `make eval` (70/70) & `make ci` & `report.md` |
-| T9 | ROLLOUT | TODO | 检查本机 Docker 中间件状态并执行本地端到端冒烟验证，记录实测证据至 `report.md` | AC1–AC5 | 待本地容器栈与模型配额授权后执行，详见 `report.md` |
+| T9 | ROLLOUT | DONE | 检查本机 Docker 中间件状态并执行本地端到端冒烟验证，记录实测证据至 `report.md` | AC1–AC5 | 本地全栈（`MySQL 8.4 + Redis 7.4 + 单容器 Milvus 2.6.11 + LightRAG 1.5.7 + SearXNG` + `http://localhost:8080`）`/readyz` 与 SSE 流式 `[1]` 引用冒烟通过，详见 `report.md` |
 
 Statuses: `TODO`, `IN_PROGRESS`, `DONE`, or `BLOCKED`. Every incomplete
 PRE_MERGE row blocks READY.
