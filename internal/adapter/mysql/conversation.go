@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -212,6 +213,83 @@ func (s *ConversationStore) SaveMessage(ctx context.Context, sessionID int64, ro
 		return fmt.Errorf("create conversation message key: %w", err)
 	}
 	return s.SaveMessageWithKey(ctx, sessionID, messageKey, role, content, model)
+}
+
+func (s *ConversationStore) SaveMessageWithMetadata(
+	ctx context.Context,
+	sessionID int64,
+	messageKey, role, content, model string,
+	metadata usecase.MessageMetadata,
+) error {
+	if !metadata.DeepSearch && len(metadata.Citations) == 0 && len(metadata.Progress) == 0 {
+		return s.SaveMessageWithKey(ctx, sessionID, messageKey, role, content, model)
+	}
+	if !conversationMessageKeyPattern.MatchString(messageKey) {
+		return errors.New("conversation message key must be a lowercase UUIDv4")
+	}
+	encodedMeta, err := json.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("encode conversation message metadata: %w", err)
+	}
+	const query = `
+		INSERT INTO conversation_message(session_id, message_key, role, content, model_name, metadata, created_at)
+		VALUES (?, ?, ?, ?, NULLIF(?, ''), CAST(? AS JSON), UTC_TIMESTAMP(6))`
+	_, err = mysqltx.Run(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		result, execErr := tx.ExecContext(ctx, query, sessionID, messageKey, role, content, model, string(encodedMeta))
+		if execErr != nil {
+			return struct{}{}, execErr
+		}
+		return struct{}{}, requireConversationOneAffected(result, "insert conversation message")
+	})
+	if err == nil {
+		return nil
+	}
+	if !mysqltx.IsCommitOutcomeUnknown(err) && !isConversationDuplicateKey(err) {
+		return fmt.Errorf("insert conversation message: %w", err)
+	}
+
+	reconcileCtx, cancel := conversationReconciliationContext(ctx)
+	defer cancel()
+	return s.reconcileMessage(reconcileCtx, sessionID, messageKey, role, content, model, err)
+}
+
+type StoredConversationMessage struct {
+	MessageKey string
+	Role       string
+	Content    string
+	ModelName  string
+	Metadata   usecase.MessageMetadata
+	CreatedAt  time.Time
+}
+
+func (s *ConversationStore) ListMessages(ctx context.Context, sessionID int64, limit int) ([]StoredConversationMessage, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT message_key, role, content, COALESCE(model_name, ''), COALESCE(CAST(metadata AS CHAR), '{}'), created_at
+		FROM conversation_message
+		WHERE session_id = ?
+		ORDER BY id ASC
+		LIMIT ?`, sessionID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation messages: %w", err)
+	}
+	defer rows.Close()
+
+	var items []StoredConversationMessage
+	for rows.Next() {
+		var item StoredConversationMessage
+		var rawMeta string
+		if err := rows.Scan(&item.MessageKey, &item.Role, &item.Content, &item.ModelName, &rawMeta, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		if rawMeta != "" && rawMeta != "{}" {
+			_ = json.Unmarshal([]byte(rawMeta), &item.Metadata)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (s *ConversationStore) SaveMessageWithKey(ctx context.Context, sessionID int64, messageKey, role, content, model string) error {

@@ -14,6 +14,7 @@ const (
 	TierCatalogFact Tier = "T1_CATALOG_FACT"
 	TierResearch    Tier = "T2_RESEARCH"
 	TierPlanning    Tier = "T3_PLANNING"
+	TierDeepSearch  Tier = "T4_DEEP_SEARCH"
 )
 
 func (t Tier) Valid() bool {

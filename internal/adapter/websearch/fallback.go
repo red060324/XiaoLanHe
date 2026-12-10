@@ -1,0 +1,79 @@
+package websearch
+
+import (
+	"context"
+	"log/slog"
+
+	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	"github.com/red060324/XiaoLanHe/internal/usecase"
+)
+
+type FallbackSearch struct {
+	enabled  bool
+	mode     string
+	primary  usecase.WebSearchClient
+	fallback usecase.WebSearchClient
+}
+
+func NewFallbackSearch(enabled bool, mode string, primary, fallback usecase.WebSearchClient) *FallbackSearch {
+	return &FallbackSearch{
+		enabled:  enabled,
+		mode:     mode,
+		primary:  primary,
+		fallback: fallback,
+	}
+}
+
+func (f *FallbackSearch) Search(ctx context.Context, query string) (usecase.WebSearchResult, error) {
+	return f.SearchWithLimit(ctx, query, 0)
+}
+
+func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limit int) (usecase.WebSearchResult, error) {
+	if !f.enabled {
+		return usecase.WebSearchResult{Provider: f.mode, Query: query, Note: "Web search is disabled in the current profile."}, nil
+	}
+	if f.primary == nil && f.fallback != nil {
+		return runClientWithLimit(ctx, f.fallback, query, limit)
+	}
+	if f.primary == nil {
+		return usecase.WebSearchResult{Enabled: true, Provider: f.mode, Query: query, Note: "No web search provider is configured."}, nil
+	}
+
+	res, err := runClientWithLimit(ctx, f.primary, query, limit)
+	if err == nil {
+		platformmetrics.Default().RecordWebSearch(res.Provider, "ok")
+		return res, nil
+	}
+	platformmetrics.Default().RecordWebSearch(f.mode, "primary_error")
+
+	if f.mode != "auto" || f.fallback == nil || ctx.Err() != nil {
+		return usecase.WebSearchResult{}, err
+	}
+
+	slog.WarnContext(ctx, "primary web search failed; falling back to secondary provider",
+		"event", "assistant.web_search",
+		"mode", f.mode,
+		"outcome", "fallback",
+	)
+	fbRes, fbErr := runClientWithLimit(ctx, f.fallback, query, limit)
+	if fbErr != nil {
+		platformmetrics.Default().RecordWebSearch("searxng", "fallback_error")
+		return usecase.WebSearchResult{}, err
+	}
+	fbRes.Degraded = true
+	platformmetrics.Default().RecordWebSearch(fbRes.Provider, "fallback_ok")
+	return fbRes, nil
+}
+
+func runClientWithLimit(ctx context.Context, client usecase.WebSearchClient, query string, limit int) (usecase.WebSearchResult, error) {
+	if limit > 0 {
+		if lc, ok := client.(usecase.WebSearchLimitClient); ok {
+			return lc.SearchWithLimit(ctx, query, limit)
+		}
+	}
+	res, err := client.Search(ctx, query)
+	if err == nil && limit > 0 && len(res.Items) > limit {
+		res.Items = res.Items[:limit]
+	}
+	return res, err
+}

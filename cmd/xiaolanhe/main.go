@@ -16,6 +16,7 @@ import (
 	account "github.com/red060324/XiaoLanHe/internal/account/usecase"
 	einoadapter "github.com/red060324/XiaoLanHe/internal/adapter/eino"
 	mysqladapter "github.com/red060324/XiaoLanHe/internal/adapter/mysql"
+	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	"github.com/red060324/XiaoLanHe/internal/adapter/websearch"
 	assistantagent "github.com/red060324/XiaoLanHe/internal/assistant/agent/eino"
 	assistantentity "github.com/red060324/XiaoLanHe/internal/assistant/entity"
@@ -105,16 +106,33 @@ func main() {
 		os.Exit(1)
 	}
 
-	temperature := float32(0.4)
-	var providerChatModel *openai.ChatModel
+	answerTemperature := float32(cfg.AITemperature)
+	structuredTemperature := float32(cfg.AIStructuredTemperature)
+	structuredModelName := cfg.AIFastModel
+	if structuredModelName == "" {
+		structuredModelName = cfg.AIModel
+	}
+	var providerAnswerModel *openai.ChatModel
+	var providerStructuredModel *openai.ChatModel
 	err = runStartupPhase(componentConstructionTimeout, func(ctx context.Context) error {
 		var modelErr error
-		providerChatModel, modelErr = openai.NewChatModel(ctx, &openai.ChatModelConfig{
+		providerAnswerModel, modelErr = openai.NewChatModel(ctx, &openai.ChatModelConfig{
 			APIKey:      cfg.AIAPIKey,
 			BaseURL:     cfg.AIBaseURL,
 			Model:       cfg.AIModel,
 			Timeout:     cfg.AITimeout,
-			Temperature: &temperature,
+			Temperature: &answerTemperature,
+			ExtraFields: map[string]any{"enable_thinking": false},
+		})
+		if modelErr != nil {
+			return modelErr
+		}
+		providerStructuredModel, modelErr = openai.NewChatModel(ctx, &openai.ChatModelConfig{
+			APIKey:      cfg.AIAPIKey,
+			BaseURL:     cfg.AIBaseURL,
+			Model:       structuredModelName,
+			Timeout:     cfg.AITimeout,
+			Temperature: &structuredTemperature,
 			ExtraFields: map[string]any{"enable_thinking": false},
 		})
 		return modelErr
@@ -123,7 +141,8 @@ func main() {
 		slog.Error("create chat model", "error", err)
 		os.Exit(1)
 	}
-	chatModel := einoadapter.ObserveChatModel(providerChatModel, platformmetrics.Default())
+	answerChatModel := einoadapter.ObserveChatModel(providerAnswerModel, platformmetrics.Default())
+	structuredChatModel := einoadapter.ObserveChatModel(providerStructuredModel, platformmetrics.Default())
 
 	store := mysqladapter.NewConversationStore(db)
 	assistantRedis, redisStoreErr := assistantredis.NewStore(redisConnection, cfg.Redis.KeyPrefix)
@@ -150,11 +169,54 @@ func main() {
 		os.Exit(1)
 	}
 	researchKnowledge := assistantlightrag.NewSearchAdapter(knowledgeService)
-	search := usecase.NewWebSearch(websearch.NewSearXNG(cfg.SearchEnabled, cfg.SearchEndpoint, cfg.SearchTimeout))
+	searxClient := websearch.NewSearXNGWithLimit(cfg.SearchEnabled, cfg.SearchEndpoint, cfg.SearchTimeout, cfg.SearchMaxResults)
+	arkSearchClient := websearch.NewArkSearch(websearch.ArkConfig{
+		Enabled:    cfg.SearchEnabled,
+		BaseURL:    cfg.ArkSearch.BaseURL,
+		APIKey:     cfg.ArkSearch.APIKey,
+		Model:      cfg.ArkSearch.Model,
+		Timeout:    max(cfg.SearchTimeout, cfg.DeepSearch.WebTimeout),
+		MaxResults: cfg.SearchMaxResults,
+	})
+	var searchClient usecase.WebSearchClient
+	switch cfg.SearchProvider {
+	case "searxng":
+		searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "searxng", searxClient, nil)
+	case "ark":
+		searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "ark", arkSearchClient, nil)
+	default:
+		if cfg.ArkSearch.APIKey != "" {
+			searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "auto", arkSearchClient, searxClient)
+		} else {
+			searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "auto", searxClient, nil)
+		}
+	}
+	search := usecase.NewWebSearch(searchClient)
+
+	naiveFetcher := webfetch.NewNaiveFetcher(webfetch.NaiveConfig{
+		Timeout:       cfg.WebFetch.NaiveTimeout,
+		MinValidChars: cfg.WebFetch.MinValidChars,
+	})
+	var arkFetcher webfetch.Fetcher
+	if cfg.ArkSearch.APIKey != "" {
+		arkFetcher = webfetch.NewArkFetcher(webfetch.ArkFetchConfig{
+			BaseURL:       cfg.ArkSearch.BaseURL,
+			APIKey:        cfg.ArkSearch.APIKey,
+			Model:         cfg.ArkSearch.Model,
+			Timeout:       cfg.WebFetch.ArkTimeout,
+			MinValidChars: max(80, cfg.WebFetch.MinValidChars/2),
+		})
+	}
+	chainFetcher := webfetch.NewChainFetcher(webfetch.ChainConfig{
+		Enabled:     cfg.WebFetch.Enabled,
+		Impls:       cfg.WebFetch.CrawlerImpls,
+		RawMaxChars: cfg.WebFetch.RawMaxChars,
+	}, naiveFetcher, arkFetcher)
+
 	accountService := account.NewService(accountmysql.NewStore(db), password.Bcrypt{}, 7*24*time.Hour)
 	catalogService := catalog.NewService(catalogmysql.NewStore(db))
 	communityService := community.NewService(communitymysql.NewStore(db), catalogService)
-	nodes := einoadapter.NewModelNodes(chatModel, cfg.AIModel, cfg.PlanningPrompt, cfg.DirectPrompt, cfg.SynthesisPrompt)
+	nodes := einoadapter.NewModelNodes(answerChatModel, cfg.AIModel, cfg.PlanningPrompt, cfg.DirectPrompt, cfg.SynthesisPrompt)
 	registry, registryErr := assistantskill.Load(assistantentity.BudgetLimit{
 		ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,
 		Delegations: cfg.AdvancedAI.MaxDelegations, TimeoutMilliseconds: cfg.AdvancedAI.OverallTimeout.Milliseconds(),
@@ -163,19 +225,42 @@ func main() {
 		slog.Error("load assistant skills", "outcome", "invalid_configuration")
 		os.Exit(1)
 	}
+	webAdapter := assistantagent.NewWebAdapter(search)
 	parallelRetriever := assistantuc.NewParallelRetriever(
 		catalogService,
 		researchKnowledge,
 		assistantagent.NewForumAdapter(communityService),
-		assistantagent.NewWebAdapter(search),
+		webAdapter,
 		assistantuc.ParallelRetrievalConfig{
-			LightRAGTimeout: cfg.AdvancedAI.LightRAG.Timeout,
+			LightRAGTimeout: cfg.AdvancedAI.LightRAG.QueryTimeout,
 			WebTimeout:      cfg.SearchTimeout,
 			WebEnabled:      cfg.SearchEnabled,
 		},
 	)
+	deepSearchNodes := assistantagent.NewDeepSearchNodes(structuredChatModel)
+	deepSearchExecutor := assistantuc.NewDeepSearchExecutor(
+		deepSearchNodes,
+		deepSearchNodes,
+		parallelRetriever,
+		webAdapter,
+		assistantagent.NewWebPageFetchAdapter(chainFetcher),
+		assistantuc.DeepSearchConfig{
+			OverallTimeout:     cfg.DeepSearch.Timeout,
+			SearchTimeout:      cfg.DeepSearch.WebTimeout,
+			SearchMaxResults:   cfg.DeepSearch.MaxResults,
+			MaxRounds:          cfg.DeepSearch.MaxRounds,
+			PerRoundFetch:      cfg.DeepSearch.PerRoundFetch,
+			MaxFetchedPages:    cfg.DeepSearch.MaxFetchedPages,
+			MaxModelCalls:      cfg.DeepSearch.MaxModelCalls,
+			MaxToolCalls:       cfg.DeepSearch.MaxToolCalls,
+			PassthroughChars:   cfg.WebFetch.PassthroughChars,
+			ExtractTargetChars: cfg.WebFetch.ExtractTargetChars,
+			ExtractTimeout:     cfg.WebFetch.ArkTimeout,
+			WebEnabled:         cfg.SearchEnabled,
+		},
+	)
 	unifiedAssistant, assistantErr := assistantuc.NewUnifiedAssistant(
-		assistantagent.NewTriageNode(chatModel),
+		assistantagent.NewTriageNode(structuredChatModel),
 		parallelRetriever,
 		catalogService,
 		nodes,
@@ -194,12 +279,13 @@ func main() {
 		os.Exit(1)
 	}
 	unifiedAssistant.WithWorkingState(assistantRedis).
-		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(chatModel))
+		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(structuredChatModel)).
+		WithDeepSearch(deepSearchExecutor)
 	chatService := usecase.NewChat(store, unifiedAssistant)
 	memoryStore := assistantmysql.NewMemoryStore(db)
 	memory, memoryErr := assistantuc.NewMemoryService(
 		memoryStore,
-		assistantagent.NewSummaryNode(chatModel),
+		assistantagent.NewSummaryNode(structuredChatModel),
 		assistantuc.MemoryConfig{
 			Threshold: cfg.AdvancedAI.SummaryThreshold, SummaryCap: cfg.AdvancedAI.SummaryCap, RecentWindow: cfg.AdvancedAI.RecentWindow,
 			PromptVersion: cfg.AdvancedAI.SummaryPromptVersion, Timeout: cfg.AdvancedAI.SummaryTimeout,
@@ -212,7 +298,7 @@ func main() {
 	preferenceExtractor := assistantuc.NewPreferenceExtractor(
 		memoryStore,
 		assistantProfileStore,
-		assistantagent.NewPreferenceExtractorNode(chatModel),
+		assistantagent.NewPreferenceExtractorNode(structuredChatModel),
 		assistantuc.PreferenceExtractorConfig{Timeout: cfg.AdvancedAI.SummaryTimeout},
 	)
 	asyncMemory := assistantuc.NewAsyncMemoryQueue(memory, assistantRedis, assistantuc.AsyncMemoryConfig{}).

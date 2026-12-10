@@ -3,7 +3,9 @@ import AccountSettings from './components/AccountSettings';
 import CommercePage, { createCommerceIdempotencyKeys } from './components/CommercePage';
 import CommunityPage from './components/CommunityPage';
 import {
+  CitationItem,
   Game,
+  SearchProgressEvent,
   User,
   getGame,
   getMe,
@@ -91,6 +93,7 @@ export default function App() {
   });
   const [activeConversationId, setActiveConversationId] = useState<string>(() => conversations[0].id);
   const [input, setInput] = useState('');
+  const [deepSearch, setDeepSearch] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const conversationStageRef = useRef<HTMLElement | null>(null);
@@ -278,7 +281,8 @@ export default function App() {
                 {
                   id: assistantId,
                   role: 'assistant',
-                  content: ''
+                  content: '',
+                  ...(deepSearch ? { deepSearch: true } : {})
                 }
               ]
             }
@@ -292,12 +296,25 @@ export default function App() {
 		const controller = new AbortController();
 		activeStreamRef.current = { controller, conversationId: localConversationId, assistantMessageId: assistantId };
 
+    const upsertProgressStep = (steps: SearchProgressEvent[] | undefined, nextStep: SearchProgressEvent): SearchProgressEvent[] => {
+      const list = steps ? [...steps] : [];
+      if (nextStep.stepId) {
+        const idx = list.findIndex((item) => item.stepId === nextStep.stepId);
+        if (idx >= 0) {
+          list[idx] = nextStep;
+          return list;
+        }
+      }
+      list.push(nextStep);
+      return list;
+    };
+
     try {
+      const requestPayload = deepSearch
+        ? { sessionId: resolvedSessionId, message: content, deepSearch: true }
+        : { sessionId: resolvedSessionId, message: content };
       const result = await streamChatMessage(
-        {
-          sessionId: resolvedSessionId,
-          message: content
-        },
+        requestPayload,
         (chunk) => {
           if (controller.signal.aborted || activeStreamRef.current?.controller !== controller) {
             return;
@@ -317,8 +334,50 @@ export default function App() {
                 : conversation
             )
           );
-			},
-			controller.signal
+        },
+        controller.signal,
+        {
+          onProgress: (progressEvent: SearchProgressEvent) => {
+            if (controller.signal.aborted || activeStreamRef.current?.controller !== controller) {
+              return;
+            }
+            setConversations((current) =>
+              current.map((conversation) =>
+                conversation.id === localConversationId
+                  ? {
+                      ...conversation,
+                      updatedAt: new Date().toISOString(),
+                      messages: conversation.messages.map((message) =>
+                        message.id === assistantId
+                          ? { ...message, progress: upsertProgressStep(message.progress, progressEvent) }
+                          : message
+                      )
+                    }
+                  : conversation
+              )
+            );
+          },
+          onCitations: (citations: CitationItem[]) => {
+            if (controller.signal.aborted || activeStreamRef.current?.controller !== controller) {
+              return;
+            }
+            setConversations((current) =>
+              current.map((conversation) =>
+                conversation.id === localConversationId
+                  ? {
+                      ...conversation,
+                      updatedAt: new Date().toISOString(),
+                      messages: conversation.messages.map((message) =>
+                        message.id === assistantId
+                          ? { ...message, citations }
+                          : message
+                      )
+                    }
+                  : conversation
+              )
+            );
+          }
+        }
       );
       const canonicalConversationId = result?.conversationId?.trim();
       if (canonicalConversationId && !controller.signal.aborted && activeStreamRef.current?.controller === controller) {
@@ -532,8 +591,19 @@ export default function App() {
                 </div>
               ) : null}
               <form className="composer-card" onSubmit={handleSubmit}>
-                <textarea ref={composerRef} aria-label="向游戏助手提问" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleComposerKeyDown} placeholder="问攻略、版本或社区内容" rows={2} />
-                {loading ? <button className="composer-send" type="button" onClick={cancelActiveStream}>停止</button> : <button className="composer-send" type="submit" disabled={!canSubmit}>发送</button>}
+                <textarea ref={composerRef} aria-label="向游戏助手提问" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleComposerKeyDown} placeholder={deepSearch ? '输入复杂攻略、隐藏支线或多源对比问题，开启多轮深度检索…' : '问攻略、版本或社区内容'} rows={2} />
+                <div className="composer-actions-bar">
+                  <button
+                    type="button"
+                    className={`deep-search-toggle ${deepSearch ? 'active' : ''}`}
+                    aria-pressed={deepSearch}
+                    onClick={() => setDeepSearch((current) => !current)}
+                  >
+                    <span className="deep-search-icon" aria-hidden="true">✦</span>
+                    <span>深度搜索</span>
+                  </button>
+                  {loading ? <button className="composer-send" type="button" onClick={cancelActiveStream}>停止</button> : <button className="composer-send" type="submit" disabled={!canSubmit}>发送</button>}
+                </div>
               </form>
               {!hasMessages ? (
                 <div className="chat-suggestions" aria-label="示例问题">

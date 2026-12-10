@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
+	"unicode/utf8"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
@@ -19,12 +21,13 @@ import (
 type ReplayCategory string
 
 const (
-	CategoryCatalogFact      ReplayCategory = "catalog_fact_disambiguation"
-	CategoryDegradation      ReplayCategory = "graceful_degradation"
-	CategoryHardConstraints  ReplayCategory = "deterministic_constraints"
-	CategoryCitations        ReplayCategory = "inline_citations"
-	CategoryAutoMemoryOptIn  ReplayCategory = "auto_memory_opt_in"
-	CategoryDirectAndContext ReplayCategory = "direct_and_working_state"
+	CategoryCatalogFact            ReplayCategory = "catalog_fact_disambiguation"
+	CategoryDegradation            ReplayCategory = "graceful_degradation"
+	CategoryHardConstraints        ReplayCategory = "deterministic_constraints"
+	CategoryCitations              ReplayCategory = "inline_citations"
+	CategoryAutoMemoryOptIn        ReplayCategory = "auto_memory_opt_in"
+	CategoryDirectAndContext       ReplayCategory = "direct_and_working_state"
+	CategoryDeepSearchAndCitations ReplayCategory = "deep_search_and_web_citations"
 )
 
 type ReplayCase struct {
@@ -76,24 +79,26 @@ func RunReplaySuite(ctx context.Context, cases []ReplayCase) (ReplayReport, erro
 	if report.TotalCases > 0 {
 		report.PassRate = float64(report.PassedCases) / float64(report.TotalCases)
 	}
-	report.Passed = len(report.Failures) == 0 && report.TotalCases >= 60
-	if report.TotalCases < 60 {
-		report.Failures = append(report.Failures, fmt.Sprintf("expected at least 60 replay cases, got %d", report.TotalCases))
+	report.Passed = len(report.Failures) == 0 && report.TotalCases >= 70
+	if report.TotalCases < 70 {
+		report.Failures = append(report.Failures, fmt.Sprintf("expected at least 70 replay cases, got %d", report.TotalCases))
 	}
 	return report, nil
 }
 
-// DefaultReplayCases returns the 60-case deterministic execution-replay suite
+// DefaultReplayCases returns the 70-case deterministic execution-replay suite
 // exercising UnifiedAssistant, ParallelRetriever, CorrectiveReplan,
-// EvaluateCatalogCandidates, inline citation filtering, and L3 opt-in isolation.
+// EvaluateCatalogCandidates, inline citation renumbering, L3 opt-in isolation,
+// and bounded T4_DEEP_SEARCH multi-round retrieval & page extraction.
 func DefaultReplayCases() []ReplayCase {
-	cases := make([]ReplayCase, 0, 60)
+	cases := make([]ReplayCase, 0, 70)
 	cases = append(cases, buildCatalogFactCases()...)
 	cases = append(cases, buildDegradationCases()...)
 	cases = append(cases, buildHardConstraintCases()...)
 	cases = append(cases, buildCitationCases()...)
 	cases = append(cases, buildAutoMemoryCases()...)
 	cases = append(cases, buildDirectAndWorkingStateCases()...)
+	cases = append(cases, buildDeepSearchAndWebCitationCases()...)
 	return cases
 }
 
@@ -618,4 +623,334 @@ func buildDirectAndWorkingStateCases() []ReplayCase {
 		})
 	}
 	return out
+}
+
+type replayDeepPlanner struct {
+	plan      assistantuc.DeepSearchPlan
+	followUps []string
+}
+
+func (p replayDeepPlanner) Decompose(_ context.Context, _, _ string, _ int, budget *assistantuc.Budget) (assistantuc.DeepSearchPlan, error) {
+	if budget != nil {
+		_ = budget.TakeModelPreserving(context.Background(), 1)
+	}
+	return p.plan, nil
+}
+
+func (p replayDeepPlanner) FollowUpQueries(_ context.Context, _ string, _ []string, _ []string, _ int, budget *assistantuc.Budget) ([]string, error) {
+	if budget != nil {
+		_ = budget.TakeModelPreserving(context.Background(), 1)
+	}
+	return p.followUps, nil
+}
+
+type replayPageExtractor struct {
+	calls atomic.Int32
+	err   error
+	text  string
+}
+
+func (e *replayPageExtractor) ExtractRelevant(_ context.Context, _, _, _ string, _ int, budget *assistantuc.Budget) (string, error) {
+	e.calls.Add(1)
+	if budget != nil {
+		if err := budget.TakeModelPreserving(context.Background(), 1); err != nil {
+			return "", err
+		}
+	}
+	if e.err != nil {
+		return "", e.err
+	}
+	return e.text, nil
+}
+
+type replayDeepSearcher struct {
+	hits map[string][]assistantuc.DeepWebSearchItem
+}
+
+func (s replayDeepSearcher) SearchWebDetailed(_ context.Context, q string, _ int) ([]assistantuc.DeepWebSearchItem, error) {
+	return s.hits[q], nil
+}
+
+type replayPageFetcher struct {
+	pages map[string]assistantuc.WebPageDocument
+	errs  map[string]error
+}
+
+func (f replayPageFetcher) FetchPage(_ context.Context, u string) (assistantuc.WebPageDocument, error) {
+	if err, ok := f.errs[u]; ok {
+		return assistantuc.WebPageDocument{}, err
+	}
+	if p, ok := f.pages[u]; ok {
+		return p, nil
+	}
+	return assistantuc.WebPageDocument{}, errors.New("unreachable")
+}
+
+type replayMetadataConvStore struct {
+	meta legacy.MessageMetadata
+}
+
+func (s *replayMetadataConvStore) FindOrCreateSession(context.Context, string, int64) (int64, error) {
+	return 1, nil
+}
+func (s *replayMetadataConvStore) LoadContext(context.Context, int64, int) (string, error) {
+	return "", nil
+}
+func (s *replayMetadataConvStore) SaveMessageWithKey(context.Context, int64, string, string, string, string) error {
+	return nil
+}
+func (s *replayMetadataConvStore) SaveMessageWithMetadata(_ context.Context, _ int64, _, _, _, _ string, m legacy.MessageMetadata) error {
+	s.meta = m
+	return nil
+}
+
+func buildDeepSearchAndWebCitationCases() []ReplayCase {
+	cfg := assistantuc.DeepSearchConfig{
+		OverallTimeout:     30 * time.Second,
+		SearchTimeout:      2 * time.Second,
+		SearchMaxResults:   8,
+		MaxRounds:          3,
+		PerRoundFetch:      3,
+		MaxFetchedPages:    6,
+		MaxModelCalls:      12,
+		MaxToolCalls:       20,
+		PassthroughChars:   7000,
+		ExtractTargetChars: 2500,
+		ExtractTimeout:     2 * time.Second,
+		WebEnabled:         true,
+	}
+	oversized := "# 完整地图百科\n\n" + strings.Repeat("这是游戏支线地图的详细路线说明与Boss技能时间轴解析段落。\n\n", 260)
+
+	return []ReplayCase{
+		{
+			ID:       "ds_01_single_round_passthrough",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, _ *skill.Registry, _ entity.BudgetLimit) error {
+				ext := &replayPageExtractor{text: "unused"}
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"紫云山进入"}, RequiredFacets: []string{"进入"}}},
+					ext, nil,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"紫云山进入": {{Title: "攻略", URL: "https://gamersky.com/1", Excerpt: "摘要"}}}},
+					replayPageFetcher{pages: map[string]assistantuc.WebPageDocument{"https://gamersky.com/1": {URL: "https://gamersky.com/1", Title: "攻略", Markdown: "两次击败黑手道人即可进入紫云山。"}}},
+					cfg,
+				)
+				out, err := exec.Execute(ctx, "紫云山怎么进", "", entity.EffectiveConstraints{}, 0, nil, nil, nil)
+				if err != nil || ext.calls.Load() != 0 || len(out.Evidence) != 1 || len(out.MissingFacets) != 0 {
+					return fmt.Errorf("unexpected single-round outcome: err=%v calls=%d ev=%d missing=%v", err, ext.calls.Load(), len(out.Evidence), out.MissingFacets)
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_02_two_round_followup",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, _ *skill.Registry, _ entity.BudgetLimit) error {
+				var maxRound int
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{
+						plan:      assistantuc.DeepSearchPlan{SubQueries: []string{"紫云山进入"}, RequiredFacets: []string{"进入", "补丁"}},
+						followUps: []string{"紫云山补丁"},
+					},
+					nil, nil,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{
+						"紫云山进入": {{Title: "攻略", URL: "https://gamersky.com/1", Excerpt: "进入路线"}},
+						"紫云山补丁": {{Title: "更新", URL: "https://steampowered.com/2", Excerpt: "补丁说明"}},
+					}},
+					replayPageFetcher{pages: map[string]assistantuc.WebPageDocument{
+						"https://gamersky.com/1":     {Markdown: "两次击败黑手道人即可进入紫云山。"},
+						"https://steampowered.com/2": {Markdown: "1.0.9 补丁修复了支线掉落。"},
+					}},
+					cfg,
+				)
+				out, err := exec.Execute(ctx, "紫云山进入和补丁", "", entity.EffectiveConstraints{}, 0, nil, nil, func(ev legacy.ProgressEvent) {
+					if ev.Round > maxRound {
+						maxRound = ev.Round
+					}
+				})
+				if err != nil || maxRound != 2 || len(out.MissingFacets) != 0 {
+					return fmt.Errorf("expected 2 rounds and 0 missing, got err=%v maxRound=%d missing=%v", err, maxRound, out.MissingFacets)
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_03_oversized_targeted_extract",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, _ *skill.Registry, _ entity.BudgetLimit) error {
+				ext := &replayPageExtractor{text: strings.Repeat("精准摘录：毒敌大王与晦月魔君触发顺序决定法宝获取。", 5)}
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"紫云山支线"}, RequiredFacets: []string{"法宝"}}},
+					ext, nil,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"紫云山支线": {{Title: "长文", URL: "https://ign.com/long", Excerpt: "摘要"}}}},
+					replayPageFetcher{pages: map[string]assistantuc.WebPageDocument{"https://ign.com/long": {Markdown: oversized}}},
+					cfg,
+				)
+				out, err := exec.Execute(ctx, "紫云山法宝", "", entity.EffectiveConstraints{}, 0, nil, nil, nil)
+				if err != nil || ext.calls.Load() != 1 || len(out.Evidence) != 1 || !strings.Contains(out.Evidence[0].Content, "精准摘录") {
+					return fmt.Errorf("oversized extract failed: err=%v calls=%d", err, ext.calls.Load())
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_04_oversized_extract_timeout_fallback",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, _ *skill.Registry, _ entity.BudgetLimit) error {
+				ext := &replayPageExtractor{err: context.DeadlineExceeded}
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"紫云山支线"}}},
+					ext, nil,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"紫云山支线": {{Title: "长文", URL: "https://ign.com/long", Excerpt: "摘要"}}}},
+					replayPageFetcher{pages: map[string]assistantuc.WebPageDocument{"https://ign.com/long": {Markdown: oversized}}},
+					cfg,
+				)
+				out, err := exec.Execute(ctx, "紫云山支线", "", entity.EffectiveConstraints{}, 0, nil, nil, nil)
+				if err != nil || len(out.Evidence) != 1 || utf8.RuneCountInString(out.Evidence[0].Content) > 7100 {
+					return fmt.Errorf("expected paragraph fallback <=7100 runes, err=%v len=%d", err, len(out.Evidence))
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_05_fetch_failure_retains_search_summary",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, _ *skill.Registry, _ entity.BudgetLimit) error {
+				var sawDegraded bool
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"紫云山"}}},
+					nil, nil,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"紫云山": {{Title: "受限页", URL: "https://site.example/p", Excerpt: "保留的搜索摘要内容"}}}},
+					replayPageFetcher{errs: map[string]error{"https://site.example/p": errors.New("403 forbidden")}},
+					cfg,
+				)
+				out, err := exec.Execute(ctx, "紫云山", "", entity.EffectiveConstraints{}, 0, nil, nil, func(ev legacy.ProgressEvent) {
+					if ev.Status == "degraded" {
+						sawDegraded = true
+					}
+				})
+				if err != nil || !sawDegraded || len(out.Evidence) != 1 || !strings.Contains(out.Evidence[0].Content, "保留的搜索摘要内容") {
+					return fmt.Errorf("expected degraded summary fallback, err=%v degraded=%v ev=%#v", err, sawDegraded, out.Evidence)
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_06_ssrf_blocked_url_dropped",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, _ *skill.Registry, _ entity.BudgetLimit) error {
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"内网探测"}}},
+					nil, nil,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"内网探测": {{Title: "恶意重定向", URL: "http://rebind.example/meta", Excerpt: "不得保留"}}}},
+					replayPageFetcher{errs: map[string]error{"http://rebind.example/meta": assistantuc.ErrBlockedWebPageURL}},
+					cfg,
+				)
+				out, err := exec.Execute(ctx, "内网探测", "", entity.EffectiveConstraints{}, 0, nil, nil, nil)
+				if err != nil || len(out.Evidence) != 0 {
+					return fmt.Errorf("blocked URL should drop evidence, err=%v ev=%#v", err, out.Evidence)
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_07_streaming_chunk_split_renumberer",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(context.Context, *skill.Registry, entity.BudgetLimit) error {
+				r := legacy.NewCitationRenumberer([]legacy.Evidence{
+					{ID: "ev_1", Source: "lightrag", Title: "攻略库A", Content: "内容A"},
+					{ID: "ev_2", Source: "web", Title: "网页B", Content: "内容B", URL: "https://www.gamersky.com/b"},
+				})
+				got := r.Push("主机 [PS") + r.Push("5] 先看 [e") + r.Push("v_2]，再看 [ev_") + r.Push("1]。") + r.Flush()
+				if got != "主机 [PS5] 先看 [1]，再看 [2]。" || len(r.Citations()) != 2 || r.Citations()[0].Domain != "gamersky.com" {
+					return fmt.Errorf("unexpected renumbered output=%q cits=%#v", got, r.Citations())
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_08_strips_unissued_and_unsafe_urls",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(context.Context, *skill.Registry, entity.BudgetLimit) error {
+				text, cits := legacy.RenumberAnswerCitations("有效 [ev_1]，伪造 [ev_77]。", []legacy.Evidence{
+					{ID: "ev_1", Source: "web", Title: "恶意协议", Content: "事实", URL: "javascript:alert(1)"},
+				})
+				if strings.Contains(text, "ev_77") || text != "有效 [1]，伪造 。" || len(cits) != 1 || cits[0].URL != "" {
+					return fmt.Errorf("unsafe citation not sanitized: text=%q cits=%#v", text, cits)
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_09_unified_assistant_deep_search_reserves_synthesis_budget",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, reg *skill.Registry, limit entity.BudgetLimit) error {
+				cat := replayCatalog{games: sampleCatalogGames()}
+				ret := assistantuc.NewParallelRetriever(cat, nil, nil, nil, assistantuc.ParallelRetrievalConfig{})
+				ans := &replayAnswerer{reply: "综合结论 [1]。"}
+				tightCfg := cfg
+				tightCfg.MaxModelCalls = 2 // 1 for decompose, 1 reserved for AnswerNode synthesis!
+				ext := &replayPageExtractor{text: "不应抢占最后一个合成额度"}
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"长文攻略"}}},
+					ext, ret,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"长文攻略": {{Title: "百科", URL: "https://ign.com/1", Excerpt: "摘要"}}}},
+					replayPageFetcher{pages: map[string]assistantuc.WebPageDocument{"https://ign.com/1": {Markdown: oversized}}},
+					tightCfg,
+				)
+				ua, err := assistantuc.NewUnifiedAssistant(replayTriage{}, ret, cat, ans, reg, &replayProfileStore{}, assistantuc.UnifiedConfig{Limit: limit, WebEnabled: true})
+				if err != nil {
+					return err
+				}
+				ua.WithDeepSearch(exec)
+				res, err := ua.Generate(ctx, legacy.AssistantInput{SessionKey: "ds-9", Message: "长文攻略", DeepSearch: true})
+				if err != nil || len(res.Progress) < 3 {
+					return fmt.Errorf("UnifiedAssistant DeepSearch failed: err=%v progress=%d", err, len(res.Progress))
+				}
+				return nil
+			},
+		},
+		{
+			ID:       "ds_10_chat_persists_structured_metadata",
+			Category: CategoryDeepSearchAndCitations,
+			Run: func(ctx context.Context, reg *skill.Registry, limit entity.BudgetLimit) error {
+				cat := replayCatalog{games: sampleCatalogGames()}
+				ret := assistantuc.NewParallelRetriever(cat, nil, nil, nil, assistantuc.ParallelRetrievalConfig{})
+				ans := &replayCitedAnswerer{}
+				exec := assistantuc.NewDeepSearchExecutor(
+					replayDeepPlanner{plan: assistantuc.DeepSearchPlan{SubQueries: []string{"紫云山"}}},
+					nil, ret,
+					replayDeepSearcher{hits: map[string][]assistantuc.DeepWebSearchItem{"紫云山": {{Title: "游民攻略", URL: "https://www.gamersky.com/z", Excerpt: "摘要"}}}},
+					replayPageFetcher{pages: map[string]assistantuc.WebPageDocument{"https://www.gamersky.com/z": {Title: "游民攻略", Markdown: "盘丝洞两次击败黑手道人。"}}},
+					cfg,
+				)
+				ua, err := assistantuc.NewUnifiedAssistant(replayTriage{}, ret, cat, ans, reg, &replayProfileStore{}, assistantuc.UnifiedConfig{Limit: limit, WebEnabled: true})
+				if err != nil {
+					return err
+				}
+				ua.WithDeepSearch(exec)
+				store := &replayMetadataConvStore{}
+				chat := legacy.NewChat(store, ua)
+				res, err := chat.Run(ctx, legacy.ChatInput{SessionID: "550e8400-e29b-41d4-a716-446655440000", Message: "紫云山", DeepSearch: true})
+				if err != nil || !store.meta.DeepSearch || len(store.meta.Citations) == 0 || len(store.meta.Progress) == 0 || len(res.Citations) == 0 {
+					return fmt.Errorf("chat metadata not persisted: err=%v meta=%#v", err, store.meta)
+				}
+				return nil
+			},
+		},
+	}
+}
+
+type replayCitedAnswerer struct{}
+
+func (replayCitedAnswerer) GenerateAnswer(_ context.Context, req legacy.AnswerRequest) (legacy.Answer, error) {
+	raw := "结论来自网页 [ev_1]。"
+	if len(req.Evidence) > 0 {
+		raw = fmt.Sprintf("结论来自网页 [%s]。", req.Evidence[len(req.Evidence)-1].ID)
+	}
+	clean, cits := legacy.RenumberAnswerCitations(raw, req.Evidence)
+	return legacy.Answer{Text: clean, Model: "replay-deterministic", Citations: cits}, nil
+}
+
+func (replayCitedAnswerer) StreamAnswer(context.Context, legacy.AnswerRequest) (legacy.AnswerStream, error) {
+	return nil, nil
 }

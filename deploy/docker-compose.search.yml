@@ -1,0 +1,21 @@
+services:
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${XLH_SEARXNG_HOST_PORT:-8080}:8080"
+    environment:
+      SEARXNG_BASE_URL: "http://localhost:8080/"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - xlh-search-egress
+
+networks:
+  xlh-search-egress:
+    # Isolated public-egress bridge network for optional SearXNG fallback;
+    # never attached to MySQL/Redis/Milvus private networks.
+    driver: bridge

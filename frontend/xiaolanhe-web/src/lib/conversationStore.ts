@@ -1,7 +1,12 @@
+import type { CitationItem, SearchProgressEvent } from './api';
+
 export type ConversationMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  deepSearch?: boolean;
+  citations?: CitationItem[];
+  progress?: SearchProgressEvent[];
 };
 
 export type ConversationRecord = {

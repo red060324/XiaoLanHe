@@ -14,24 +14,44 @@ import (
 )
 
 type SearXNG struct {
-	enabled  bool
-	endpoint string
-	client   *http.Client
+	enabled    bool
+	endpoint   string
+	maxResults int
+	client     *http.Client
 }
 
 const providerName = "searxng"
 const maxResponseBytes = 1 << 20
 
 func NewSearXNG(enabled bool, endpoint string, timeout time.Duration) *SearXNG {
-	return &SearXNG{enabled: enabled, endpoint: strings.TrimRight(endpoint, "/"), client: &http.Client{Timeout: timeout}}
+	return NewSearXNGWithLimit(enabled, endpoint, timeout, 5)
+}
+
+func NewSearXNGWithLimit(enabled bool, endpoint string, timeout time.Duration, maxResults int) *SearXNG {
+	if maxResults <= 0 {
+		maxResults = 5
+	}
+	return &SearXNG{
+		enabled:    enabled,
+		endpoint:   strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+		maxResults: maxResults,
+		client:     &http.Client{Timeout: timeout},
+	}
 }
 
 func (s *SearXNG) Search(ctx context.Context, query string) (usecase.WebSearchResult, error) {
+	return s.SearchWithLimit(ctx, query, s.maxResults)
+}
+
+func (s *SearXNG) SearchWithLimit(ctx context.Context, query string, limit int) (usecase.WebSearchResult, error) {
 	if !s.enabled {
 		return usecase.WebSearchResult{Provider: providerName, Query: query, Note: "Web search is disabled in the current profile."}, nil
 	}
 	if s.endpoint == "" {
 		return usecase.WebSearchResult{Enabled: true, Provider: providerName, Query: query, Note: "SearXNG endpoint is not configured."}, nil
+	}
+	if limit <= 0 {
+		limit = s.maxResults
 	}
 	requestURL := s.endpoint + "/search?q=" + url.QueryEscape(query) + "&format=json&language=zh-CN"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
@@ -47,7 +67,13 @@ func (s *SearXNG) Search(ctx context.Context, query string) (usecase.WebSearchRe
 		return usecase.WebSearchResult{}, fmt.Errorf("search with %s: HTTP %d", providerName, resp.StatusCode)
 	}
 	var payload struct {
-		Results []struct{ Title, URL, Content, Engine string } `json:"results"`
+		Results []struct {
+			Title         string `json:"title"`
+			URL           string `json:"url"`
+			Content       string `json:"content"`
+			Engine        string `json:"engine"`
+			PublishedDate string `json:"publishedDate"`
+		} `json:"results"`
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
@@ -59,12 +85,29 @@ func (s *SearXNG) Search(ctx context.Context, query string) (usecase.WebSearchRe
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return usecase.WebSearchResult{}, fmt.Errorf("decode %s response: %w", providerName, err)
 	}
-	items := make([]usecase.WebSearchItem, 0, 5)
+	items := make([]usecase.WebSearchItem, 0, limit)
+	seen := make(map[string]bool, limit)
 	for _, item := range payload.Results {
-		if len(items) == 5 {
+		cleanURL := strings.TrimSpace(item.URL)
+		if cleanURL == "" || seen[cleanURL] {
+			continue
+		}
+		parsed, parseErr := url.Parse(cleanURL)
+		if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			continue
+		}
+		seen[cleanURL] = true
+		items = append(items, usecase.WebSearchItem{
+			Title:       strings.TrimSpace(item.Title),
+			URL:         cleanURL,
+			Snippet:     strings.TrimSpace(item.Content),
+			SiteName:    strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www."),
+			PublishedAt: strings.TrimSpace(item.PublishedDate),
+			Source:      firstText(item.Engine, providerName),
+		})
+		if len(items) >= limit {
 			break
 		}
-		items = append(items, usecase.WebSearchItem{Title: item.Title, URL: item.URL, Snippet: item.Content, Source: firstText(item.Engine, providerName)})
 	}
 	note := fmt.Sprintf("SearXNG returned %d results.", len(items))
 	if len(items) == 0 {

@@ -301,3 +301,60 @@ describe('community API', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/community/posts/9/reactions/like', expect.objectContaining({ method: 'PUT', credentials: 'include' }));
   });
 });
+
+describe('chat SSE streaming with deepSearch progress and citations', () => {
+  it('parses interleaved progress, message chunks, and citations frames', async () => {
+    const encoder = new TextEncoder();
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: progress\ndata: {"stepId":"s1","phase":"decompose","status":"done","round":0,"title":"已拆解子问题"}\n\n' +
+              'event: progress\ndata: {"stepId":"s1","phase":"decompose","status":"done","round":0,"title":"已拆解为 2 个子问题"}\n\n'
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            'event: message\ndata: 紫云山进入条件 [1]\n\n' +
+              'event: citations\ndata: [{"index":1,"id":"ev_1","source":"web","title":"紫云山攻略","url":"https://www.gamersky.com/ziyun","domain":"gamersky.com"}]\n\n'
+          )
+        );
+        controller.close();
+      }
+    });
+
+    fetchMock.mockResolvedValue(
+      new Response(sseStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream',
+          'X-Conversation-ID': '550e8400-e29b-41d4-a716-446655440000'
+        }
+      })
+    );
+
+    const chunks: string[] = [];
+    const progressEvents: string[] = [];
+    let receivedCitationsCount = 0;
+
+    const result = await streamChatMessage(
+      { sessionId: '550e8400-e29b-41d4-a716-446655440000', message: '紫云山怎么进', deepSearch: true },
+      (chunk) => chunks.push(chunk),
+      undefined,
+      {
+        onProgress: (ev) => progressEvents.push(ev.title),
+        onCitations: (items) => {
+          receivedCitationsCount = items.length;
+        }
+      }
+    );
+
+    expect(chunks.join('')).toBe('紫云山进入条件 [1]');
+    expect(progressEvents).toEqual(['已拆解子问题', '已拆解为 2 个子问题']);
+    expect(receivedCitationsCount).toBe(1);
+    expect(result.conversationId).toBe('550e8400-e29b-41d4-a716-446655440000');
+    expect(result.progress).toHaveLength(1);
+    expect(result.progress?.[0].title).toBe('已拆解为 2 个子问题');
+    expect(result.citations?.[0].domain).toBe('gamersky.com');
+  });
+});

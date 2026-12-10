@@ -434,4 +434,60 @@ describe('App', () => {
     expect(await screen.findByRole('button', { name: /Old Game/ })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Old Game', level: 1 })).not.toBeInTheDocument();
   });
+
+  it('toggles deepSearch in the composer and renders streamed progress and citations', async () => {
+    api.streamChatMessage.mockImplementation(
+      async (
+        _payload: unknown,
+        onChunk: (chunk: string) => void,
+        _signal?: AbortSignal,
+        callbacks?: {
+          onProgress?: (ev: { stepId: string; phase: string; status: string; round: number; title: string; domain?: string }) => void;
+          onCitations?: (items: Array<{ index: number; id: string; source: string; title: string; url?: string; domain?: string }>) => void;
+        }
+      ) => {
+        callbacks?.onProgress?.({
+          stepId: 's1',
+          phase: 'read_page',
+          status: 'done',
+          round: 1,
+          domain: 'gamersky.com',
+          title: '精读网页正文：紫云山支线'
+        });
+        onChunk('进入紫云山需要先击败黑手道人 [1]。');
+        callbacks?.onCitations?.([
+          {
+            index: 1,
+            id: 'ev_1',
+            source: 'web',
+            title: '紫云山支线攻略',
+            url: 'https://www.gamersky.com/ziyun',
+            domain: 'gamersky.com'
+          }
+        ]);
+        return {};
+      }
+    );
+
+    renderAssistant();
+    const toggle = screen.getByRole('button', { name: '深度搜索' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(screen.getByRole('textbox', { name: '向游戏助手提问' }), {
+      target: { value: '黑神话紫云山怎么进' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(api.streamChatMessage).toHaveBeenCalledOnce());
+    expect(api.streamChatMessage.mock.calls[0][0]).toMatchObject({
+      message: '黑神话紫云山怎么进',
+      deepSearch: true
+    });
+
+    expect(await screen.findByText('参考来源（1）')).toBeInTheDocument();
+    const link = screen.getByRole('link', { name: '引用 1：紫云山支线攻略' });
+    expect(link).toHaveAttribute('href', 'https://www.gamersky.com/ziyun');
+  });
 });

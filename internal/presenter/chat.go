@@ -18,14 +18,17 @@ var ErrInvalidSessionID = errors.New("session id must be a UUIDv4")
 var sessionIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
 type ChatRequest struct {
-	SessionID string `json:"sessionId"`
-	Message   string `json:"message"`
+	SessionID  string `json:"sessionId"`
+	Message    string `json:"message"`
+	DeepSearch bool   `json:"deepSearch,omitempty"`
 }
 
 type ChatResponse struct {
-	SessionID string `json:"sessionId"`
-	Answer    string `json:"answer"`
-	CreatedAt string `json:"createdAt"`
+	SessionID string                  `json:"sessionId"`
+	Answer    string                  `json:"answer"`
+	Citations []usecase.Citation      `json:"citations,omitempty"`
+	Progress  []usecase.ProgressEvent `json:"progress,omitempty"`
+	CreatedAt string                  `json:"createdAt"`
 }
 
 func (r ChatRequest) Input() (usecase.ChatInput, error) {
@@ -39,13 +42,19 @@ func (r ChatRequest) Input() (usecase.ChatInput, error) {
 	if len(r.Message) > MaxMessageLength {
 		return usecase.ChatInput{}, ErrMessageTooLong
 	}
-	return usecase.ChatInput{SessionID: sessionID, Message: r.Message}, nil
+	return usecase.ChatInput{
+		SessionID:  sessionID,
+		Message:    r.Message,
+		DeepSearch: r.DeepSearch,
+	}, nil
 }
 
 func PresentChat(result usecase.ChatResult) ChatResponse {
 	return ChatResponse{
 		SessionID: result.SessionID,
 		Answer:    result.Answer,
+		Citations: result.Citations,
+		Progress:  result.Progress,
 		CreatedAt: result.CreatedAt.Format(time.RFC3339Nano),
 	}
 }

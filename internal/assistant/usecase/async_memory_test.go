@@ -43,3 +43,29 @@ func TestAsyncMemoryQueueNonBlockingAndCoalesces(t *testing.T) {
 		t.Fatalf("expected coalesced calls in [1,2], got %d", got)
 	}
 }
+
+func TestAsyncMemoryDefaultBudgetCoversSequentialSummaryAndHook(t *testing.T) {
+	cfg := (AsyncMemoryConfig{}).withDefaults()
+	if cfg.JobTimeout != 25*time.Second || cfg.LeaseTTL != 45*time.Second {
+		t.Fatalf("unexpected defaults: JobTimeout=%v LeaseTTL=%v", cfg.JobTimeout, cfg.LeaseTTL)
+	}
+	refresher := &stubRefresher{delay: 15 * time.Millisecond}
+	var hookDeadlineOK atomic.Bool
+	q := NewAsyncMemoryQueue(refresher, nil, AsyncMemoryConfig{Workers: 1, Capacity: 4}).
+		WithPostHook(func(ctx context.Context, _ int64) {
+			if dl, ok := ctx.Deadline(); ok && time.Until(dl) > 10*time.Second {
+				hookDeadlineOK.Store(true)
+			}
+		})
+	if err := q.Refresh(context.Background(), 42); err != nil {
+		t.Fatal(err)
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := q.Shutdown(shutdownCtx); err != nil {
+		t.Fatal(err)
+	}
+	if !hookDeadlineOK.Load() {
+		t.Fatal("expected post-hook to retain >10s deadline budget after summary refresh")
+	}
+}

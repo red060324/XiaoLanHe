@@ -7,7 +7,7 @@
   "delegates": ["research", "planning"],
   "tools": ["search_lightrag", "search_forum", "search_web", "read_catalog", "score_constraints"],
   "lightragModes": ["local", "global", "hybrid", "mix"],
-  "budget": {"modelCalls": 12, "toolCalls": 12, "delegations": 2, "timeoutMilliseconds": 45000},
+  "budget": {"modelCalls": 4, "toolCalls": 8, "delegations": 2, "timeoutMilliseconds": 30000},
   "outputContract": "team_plan_v1",
   "citations": true,
   "evalCases": ["build_team_roles", "build_team_evidence"]

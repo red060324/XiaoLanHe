@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,6 +15,11 @@ type ConversationStore interface {
 	FindOrCreateSession(context.Context, string, int64) (int64, error)
 	SaveMessageWithKey(context.Context, int64, string, string, string, string) error
 	LoadContext(context.Context, int64, int) (string, error)
+}
+
+type MetadataConversationStore interface {
+	ConversationStore
+	SaveMessageWithMetadata(ctx context.Context, sessionID int64, messageKey, role, content, model string, metadata MessageMetadata) error
 }
 
 type MemoryRefresher interface {
@@ -31,6 +37,8 @@ type AssistantInput struct {
 	SessionKey       string
 	Message, Context string
 	UserID           int64
+	DeepSearch       bool
+	OnProgress       func(ProgressEvent)
 }
 
 type AnswerStream interface {
@@ -39,16 +47,27 @@ type AnswerStream interface {
 	Model() string
 }
 
+type CitedStream interface {
+	Citations() []Citation
+}
+
+type ProgressedStream interface {
+	Progress() []ProgressEvent
+}
+
 type Answer struct {
-	Text  string
-	Model string
-	Route string
+	Text      string
+	Model     string
+	Route     string
+	Citations []Citation
+	Progress  []ProgressEvent
 }
 
 type ChatInput struct {
-	SessionID string
-	Message   string
-	UserID    int64
+	SessionID  string
+	Message    string
+	UserID     int64
+	DeepSearch bool
 }
 
 type ChatResult struct {
@@ -56,12 +75,23 @@ type ChatResult struct {
 	Answer    string
 	CreatedAt time.Time
 	Route     string
+	Citations []Citation
+	Progress  []ProgressEvent
 }
 
 type ChatStream struct {
 	SessionID string
 	Stream    AnswerStream
 	Route     string
+}
+
+type PreparedChatStream struct {
+	SessionID string
+	startFn   func(ctx context.Context, onProgress func(ProgressEvent)) (ChatStream, error)
+}
+
+func (p PreparedChatStream) Start(ctx context.Context, onProgress func(ProgressEvent)) (ChatStream, error) {
+	return p.startFn(ctx, onProgress)
 }
 
 type Chat struct {
@@ -92,47 +122,145 @@ func (c *Chat) Run(ctx context.Context, in ChatInput) (ChatResult, error) {
 		return ChatResult{}, err
 	}
 
-	answer, err := c.assistant.Generate(ctx, AssistantInput{SessionKey: sessionID, Message: in.Message, Context: contextText, UserID: in.UserID})
+	var progressMu sync.Mutex
+	var progressLog []ProgressEvent
+	onProgress := func(ev ProgressEvent) {
+		progressMu.Lock()
+		progressLog = appendProgressStep(progressLog, ev)
+		progressMu.Unlock()
+	}
+
+	answer, err := c.assistant.Generate(ctx, AssistantInput{
+		SessionKey: sessionID,
+		Message:    in.Message,
+		Context:    contextText,
+		UserID:     in.UserID,
+		DeepSearch: in.DeepSearch,
+		OnProgress: onProgress,
+	})
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("generate answer: %w", err)
 	}
-	if err := c.store.SaveMessageWithKey(ctx, sessionDBID, assistantMessageKey, "assistant", answer.Text, answer.Model); err != nil {
+	progress := answer.Progress
+	if len(progress) == 0 && len(progressLog) > 0 {
+		progress = progressLog
+	}
+	meta := MessageMetadata{
+		DeepSearch: in.DeepSearch,
+		Citations:  answer.Citations,
+		Progress:   progress,
+	}
+	if err := saveAssistantMessage(ctx, c.store, sessionDBID, assistantMessageKey, answer.Text, answer.Model, meta); err != nil {
 		return ChatResult{}, fmt.Errorf("save assistant message: %w", err)
 	}
 	c.refreshMemory(ctx, sessionDBID)
-	return ChatResult{SessionID: sessionID, Answer: answer.Text, CreatedAt: c.now(), Route: answer.Route}, nil
+	return ChatResult{
+		SessionID: sessionID,
+		Answer:    answer.Text,
+		CreatedAt: c.now(),
+		Route:     answer.Route,
+		Citations: answer.Citations,
+		Progress:  progress,
+	}, nil
 }
 
 func (c *Chat) Stream(ctx context.Context, in ChatInput) (ChatStream, error) {
-	userMessageKey, assistantMessageKey, err := c.newMessageKeys()
+	prepared, err := c.PrepareStream(ctx, in)
 	if err != nil {
 		return ChatStream{}, err
+	}
+	return prepared.Start(ctx, nil)
+}
+
+func (c *Chat) PrepareStream(ctx context.Context, in ChatInput) (PreparedChatStream, error) {
+	userMessageKey, assistantMessageKey, err := c.newMessageKeys()
+	if err != nil {
+		return PreparedChatStream{}, err
 	}
 	sessionID, sessionDBID, contextText, err := c.prepare(ctx, in, userMessageKey)
 	if err != nil {
-		return ChatStream{}, err
+		return PreparedChatStream{}, err
 	}
 
-	stream, err := c.assistant.Stream(ctx, AssistantInput{SessionKey: sessionID, Message: in.Message, Context: contextText, UserID: in.UserID})
-	if err != nil {
-		return ChatStream{}, fmt.Errorf("start answer stream: %w", err)
-	}
-	route := ""
-	if routed, ok := stream.(interface{ Route() string }); ok {
-		route = routed.Route()
-	}
-	return ChatStream{
+	return PreparedChatStream{
 		SessionID: sessionID,
-		Route:     route,
-		Stream: &persistingStream{
-			AnswerStream: stream,
-			ctx:          ctx,
-			store:        c.store,
-			sessionDBID:  sessionDBID,
-			messageKey:   assistantMessageKey,
-			memory:       c.memory,
+		startFn: func(runCtx context.Context, onProgress func(ProgressEvent)) (ChatStream, error) {
+			var progressMu sync.Mutex
+			var progressLog []ProgressEvent
+			forwardProgress := func(ev ProgressEvent) {
+				progressMu.Lock()
+				progressLog = appendProgressStep(progressLog, ev)
+				progressMu.Unlock()
+				if onProgress != nil {
+					onProgress(ev)
+				}
+			}
+
+			stream, err := c.assistant.Stream(runCtx, AssistantInput{
+				SessionKey: sessionID,
+				Message:    in.Message,
+				Context:    contextText,
+				UserID:     in.UserID,
+				DeepSearch: in.DeepSearch,
+				OnProgress: forwardProgress,
+			})
+			if err != nil {
+				return ChatStream{}, fmt.Errorf("start answer stream: %w", err)
+			}
+			route := ""
+			if routed, ok := stream.(interface{ Route() string }); ok {
+				route = routed.Route()
+			}
+			progressMu.Lock()
+			capturedProgress := append([]ProgressEvent(nil), progressLog...)
+			progressMu.Unlock()
+			if ps, ok := stream.(ProgressedStream); ok && len(capturedProgress) == 0 {
+				capturedProgress = ps.Progress()
+			}
+			return ChatStream{
+				SessionID: sessionID,
+				Route:     route,
+				Stream: &persistingStream{
+					AnswerStream: stream,
+					ctx:          runCtx,
+					store:        c.store,
+					sessionDBID:  sessionDBID,
+					messageKey:   assistantMessageKey,
+					memory:       c.memory,
+					deepSearch:   in.DeepSearch,
+					progress:     capturedProgress,
+				},
+			}, nil
 		},
 	}, nil
+}
+
+func appendProgressStep(steps []ProgressEvent, ev ProgressEvent) []ProgressEvent {
+	if ev.StepID != "" {
+		for i := range steps {
+			if steps[i].StepID == ev.StepID {
+				steps[i] = ev
+				return steps
+			}
+		}
+	}
+	return append(steps, ev)
+}
+
+func saveAssistantMessage(
+	ctx context.Context,
+	store ConversationStore,
+	sessionDBID int64,
+	messageKey, content, model string,
+	meta MessageMetadata,
+) error {
+	hasMeta := meta.DeepSearch || len(meta.Citations) > 0 || len(meta.Progress) > 0
+	if hasMeta {
+		if metaStore, ok := store.(MetadataConversationStore); ok {
+			return metaStore.SaveMessageWithMetadata(ctx, sessionDBID, messageKey, "assistant", content, model, meta)
+		}
+	}
+	return store.SaveMessageWithKey(ctx, sessionDBID, messageKey, "assistant", content, model)
 }
 
 func (c *Chat) refreshMemory(ctx context.Context, sessionID int64) {
@@ -176,6 +304,19 @@ type persistingStream struct {
 	answer      []byte
 	done        bool
 	memory      MemoryRefresher
+	deepSearch  bool
+	progress    []ProgressEvent
+}
+
+func (s *persistingStream) Citations() []Citation {
+	if cs, ok := s.AnswerStream.(CitedStream); ok {
+		return cs.Citations()
+	}
+	return nil
+}
+
+func (s *persistingStream) Progress() []ProgressEvent {
+	return append([]ProgressEvent(nil), s.progress...)
 }
 
 func (s *persistingStream) Recv() (string, error) {
@@ -187,7 +328,12 @@ func (s *persistingStream) Recv() (string, error) {
 	if !errors.Is(err, io.EOF) || s.done {
 		return "", err
 	}
-	if err := s.store.SaveMessageWithKey(s.ctx, s.sessionDBID, s.messageKey, "assistant", string(s.answer), s.Model()); err != nil {
+	meta := MessageMetadata{
+		DeepSearch: s.deepSearch,
+		Citations:  s.Citations(),
+		Progress:   s.progress,
+	}
+	if err := saveAssistantMessage(s.ctx, s.store, s.sessionDBID, s.messageKey, string(s.answer), s.Model(), meta); err != nil {
 		return "", fmt.Errorf("save streamed assistant message: %w", err)
 	}
 	s.done = true

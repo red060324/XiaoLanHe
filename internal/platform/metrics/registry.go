@@ -150,6 +150,20 @@ func (r *Registry) ObserveL3Extraction(outcome string) {
 	}, 1)
 }
 
+func (r *Registry) RecordWebSearch(provider, outcome string) {
+	r.increment("xiaolanhe_assistant_web_search_total", labels{
+		{"provider", bounded(strings.ToLower(provider), webSearchProviders)},
+		{"outcome", bounded(strings.ToLower(outcome), webSearchOutcomes)},
+	}, 1)
+}
+
+func (r *Registry) RecordWebFetch(provider, outcome string) {
+	r.increment("xiaolanhe_assistant_web_fetch_total", labels{
+		{"provider", bounded(strings.ToLower(provider), webFetchProviders)},
+		{"outcome", bounded(strings.ToLower(outcome), webFetchOutcomes)},
+	}, 1)
+}
+
 func (r *Registry) ObserveModel(value ModelObservation) {
 	metricLabels := labels{
 		{"operation", bounded(value.Operation, modelOperations)},
@@ -581,6 +595,8 @@ var descriptors = []descriptor{
 	{"xiaolanhe_assistant_ttft_seconds", "Assistant streaming time to first token.", "histogram"},
 	{"xiaolanhe_assistant_fallbacks_total", "Assistant deterministic fallback and degradation events.", "counter"},
 	{"xiaolanhe_assistant_l3_extractions_total", "Opt-in L3 background preference extraction outcomes.", "counter"},
+	{"xiaolanhe_assistant_web_search_total", "Bounded external web search provider outcomes.", "counter"},
+	{"xiaolanhe_assistant_web_fetch_total", "Bounded two-layer web page fetch and SSRF outcomes.", "counter"},
 	{"xiaolanhe_assistant_budget_units_total", "Assistant budget units consumed by completed runs.", "counter"},
 	{"xiaolanhe_model_requests_total", "Chat model requests and token-report availability.", "counter"},
 	{"xiaolanhe_model_request_duration_seconds", "Chat model request duration.", "histogram"},
@@ -637,16 +653,20 @@ func vocabulary(values ...string) map[string]bool {
 }
 
 var (
-	assistantEvents          = vocabulary("assistant.run", "assistant.route", "assistant.query_plan", "assistant.copilot", "assistant.agent", "assistant.delegate", "assistant.tool", "assistant.triage", "assistant.replan", "assistant.l3_extract")
-	assistantRoles           = vocabulary("game_copilot", "unified_assistant", "router", "triage", "replan", "query_planner", "research", "planning", "answer", "l3_extractor")
-	assistantOperations      = vocabulary("prepare", "answer", "stream_prepare", "stream_answer", "route", "plan", "supervise", "retrieve", "select", "corrective", "extract", "search_lightrag", "search_catalog", "search_forum", "search_web", "read_catalog", "read_entitlements", "score_constraints")
+	assistantEvents          = vocabulary("assistant.run", "assistant.route", "assistant.query_plan", "assistant.copilot", "assistant.agent", "assistant.delegate", "assistant.tool", "assistant.triage", "assistant.replan", "assistant.l3_extract", "assistant.deep_search")
+	assistantRoles           = vocabulary("game_copilot", "unified_assistant", "router", "triage", "replan", "query_planner", "research", "planning", "answer", "l3_extractor", "deep_search")
+	assistantOperations      = vocabulary("prepare", "answer", "stream_prepare", "stream_answer", "route", "plan", "supervise", "retrieve", "select", "corrective", "extract", "decompose", "evaluate", "fetch_web", "extract_page", "search_lightrag", "search_catalog", "search_forum", "search_web", "read_catalog", "read_entitlements", "score_constraints")
 	assistantOutcomes        = vocabulary("ok", "error", "bounded", "selected", "no_result", "failed", "invalid", "cancelled")
 	assistantStopReasons     = vocabulary("complete", "cancelled", "deadline", "max_model_calls", "max_tool_calls", "max_delegations", "invalid_output", "dependency_unavailable")
-	assistantRoutes          = vocabulary("direct", "clarify", "research", "planning", "t0_direct", "t1_catalog_fact", "t2_research", "t3_planning")
+	assistantRoutes          = vocabulary("direct", "clarify", "research", "planning", "t0_direct", "t1_catalog_fact", "t2_research", "t3_planning", "t4_deep_search")
 	assistantSkills          = vocabulary("generic_qa", "research_guide", "recommend_games", "build_team")
-	assistantFallbackStages  = vocabulary("triage", "replan", "retrieval", "citation")
-	assistantFallbackReasons = vocabulary("model_error", "invalid_json", "partial_source", "all_sources_failed", "stripped_invalid_citation", "budget_exhausted")
+	assistantFallbackStages  = vocabulary("triage", "replan", "retrieval", "citation", "deep_search", "web_fetch")
+	assistantFallbackReasons = vocabulary("model_error", "invalid_json", "partial_source", "all_sources_failed", "stripped_invalid_citation", "budget_exhausted", "fetch_fallback_summary", "page_extract_fallback")
 	l3ExtractionOutcomes     = vocabulary("saved", "skipped_anonymous", "skipped_opt_out", "skipped_opt_out_race", "error")
+	webSearchProviders       = vocabulary("ark", "searxng", "auto")
+	webSearchOutcomes        = vocabulary("ok", "primary_error", "fallback_ok", "fallback_error")
+	webFetchProviders        = vocabulary("naive", "ark", "chain")
+	webFetchOutcomes         = vocabulary("ok", "empty_shell", "error", "ssrf_blocked", "fallback_summary", "extracted")
 	modelOperations          = vocabulary("generate", "stream")
 	modelOutcomes            = vocabulary("ok", "error", "cancelled", "deadline")
 	lightragOperations       = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete")

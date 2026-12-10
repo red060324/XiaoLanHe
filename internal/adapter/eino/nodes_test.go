@@ -104,13 +104,13 @@ func TestModelNodesGenerateAnswerRendersOnlyCitedEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(answer.Text, "[ev_99]") {
-		t.Fatalf("fabricated citation ID was not stripped: %q", answer.Text)
+	if strings.Contains(answer.Text, "[ev_99]") || strings.Contains(answer.Text, "[ev_1]") || strings.Contains(answer.Text, "\n\n来源：") {
+		t.Fatalf("answer text was not renumbered cleanly: %q", answer.Text)
 	}
-	if !strings.Contains(answer.Text, "/api/games/hollow-knight") {
-		t.Fatalf("cited source missing from footer: %q", answer.Text)
+	if !strings.Contains(answer.Text, "[1]") {
+		t.Fatalf("expected renumbered [1] marker in %q", answer.Text)
 	}
-	if strings.Contains(answer.Text, "/api/community/posts/99") {
-		t.Fatalf("uncited source leaked into footer: %q", answer.Text)
+	if len(answer.Citations) != 1 || answer.Citations[0].Index != 1 || answer.Citations[0].URL != "/api/games/hollow-knight" {
+		t.Fatalf("unexpected structured citations: %#v", answer.Citations)
 	}
 }

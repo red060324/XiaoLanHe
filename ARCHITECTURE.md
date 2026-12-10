@@ -108,26 +108,25 @@ readiness can pass. A storage configuration flip is not a migration.
 ```text
 Chat Entry
   -> Chat Presenter
-  -> Chat UseCase -> context(summary + latest 8 + typed profile)
-  -> Router Node -> immutable Skill registry
-       DIRECT / CLARIFY -> Answer Node
-       RESEARCH / PLANNING -> Query Planner Node
-          -> UnifiedAssistant (4-tier adaptive state-graph)
-               -> T0_DIRECT: direct response/clarification (0 retrieval calls)
-               -> T1_CATALOG_FACT: authoritative catalog lookup & fuzzy disambiguation (short-circuits LightRAG)
-               -> T2_RESEARCH: errgroup parallel multi-source retrieval + LightRAG kind-quota rerank + up to 1-step CorrectiveReplanNode on missing facets
-               -> T3_PLANNING: parallel retrieval + deterministic Go ConstraintEngine (hard budget/ownership/platform filter)
-          -> Answer Node with server-issued [ev_id] citations & verified footer rendering
-  -> persist complete answer -> coalescing async memory queue (Redis lease + gapless MySQL compaction + opt-in L3 preference extraction)
+  -> Chat UseCase -> context(summary + latest 10 + typed profile)
+  -> UnifiedAssistant (5-tier adaptive state-graph)
+       -> T0_DIRECT: direct response/clarification (0 retrieval calls)
+       -> T1_CATALOG_FACT: authoritative catalog lookup & fuzzy disambiguation (short-circuits LightRAG)
+       -> T2_RESEARCH: parallel multi-source retrieval (catalog/lightrag/forum/web) + up to 1-step CorrectiveReplanNode on missing facets
+       -> T3_PLANNING: parallel retrieval + deterministic Go ConstraintEngine (hard budget/ownership/platform filter)
+       -> T4_DEEP_SEARCH (explicit deepSearch=true): bounded multi-round research loop (decompose -> search -> naive/ark full-page read & >7,000-rune targeted extraction -> facet evaluation) streaming live SSE progress events
+  -> Answer Node (temperature 0.35) with streaming [ev_id] -> [1]..[K] citation renumbering & SSE citations emission
+  -> persist clean answer + structured metadata (deepSearch/citations/progress) -> coalescing async memory queue (25s job / 45s lease + gapless MySQL compaction + opt-in L3 preference extraction)
 ```
 
 Definitions:
 
-- `TriageNode` is one bounded structured-output model call that selects `Tier`, `SkillID`, `ConstraintOverrides`, and `QueryUnit`s (`<= 4` units, `<= 8` unique required facets).
-- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, `lightrag`, `forum`, optional `web`) with independent per-source timeouts and explicit `partial` degradation instead of 504 failures.
+- `TriageNode`, `CorrectiveReplanNode`, `DeepSearchNodes` (decompose/follow-up/page extraction), `SummaryNode`, and `PreferenceExtractorNode` run against the structured model instance (`XLH_AI_STRUCTURED_TEMPERATURE=0.0`, optional `XLH_AI_FAST_MODEL`), whereas `AnswerNode` runs at `XLH_AI_TEMPERATURE=0.35`.
+- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, `lightrag` with `6s` online query timeout, `forum`, optional `web` via `FallbackSearch`: Volcengine Ark `web_search` primary -> self-hosted `SearXNG` fallback) with explicit `partial` degradation instead of 504 failures.
+- `DeepSearchExecutor` (`T4_DEEP_SEARCH`) enforces its own bounded budget (`75s`, `<= 3` rounds, `<= 3` per-round fetches, `<= 6` total pages, `<= 12` model calls reserving 1 slot for synthesis, `<= 20` tool calls), fetches only search-result allowlisted public URLs through the two-layer `ChainFetcher` (`naive` pure-Go Readability `4s` -> Volcengine Ark `web_fetch` `8s`, with pre-flight + `DialContext` + redirect SSRF blocking and search-summary degradation fallback), passes pages `<= 7,000` runes verbatim, and compresses `7,001..50,000`-rune pages via sub-query targeted extraction.
 - `CorrectiveReplanNode` is bounded to at most 1 corrective pass when required facets remain uncovered, strictly excluding failed sources.
 - `EvaluateCatalogCandidates` (`ConstraintEngine`) deterministically enforces hard budget, ownership, and platform constraints in Go before synthesis.
-- `AnswerNode` is one bounded generation/streaming call. Server-side citation verification strips unknown `[ev_id]` markers and renders footer references only for valid cited IDs.
+- `AnswerNode` is one bounded generation/streaming call. `CitationRenumberer` transforms verified `[ev_id]` markers on the fly into sequential `[1]..[K]` markers, strips unissued `[ev_99]` hallucinations, emits structured `Citation` metadata over SSE `event: citations` / REST JSON, and persists it in `conversation_message.metadata`.
 - Redis (`XLH_REDIS_URL`) is mandatory and backs L1 working state, L2 profile cache, and async compaction leases alongside MySQL durable storage. L3 cross-session auto-memory (`autoMemoryEnabled`) defaults to `false`, freezes existing `inferredPreferences` when disabled, and provides explicit `DELETE /api/me/assistant-profile/inferred`.
 - Skills, memory, evidence storage, and citation formatting are deterministic capabilities, not Agents.
 

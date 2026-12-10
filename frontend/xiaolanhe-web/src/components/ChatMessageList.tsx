@@ -1,10 +1,78 @@
+import { ComponentPropsWithoutRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
+import type { CitationItem, SearchProgressEvent } from '../lib/api';
 import { ConversationMessage } from '../lib/conversationStore';
 
 type Props = {
   messages: ConversationMessage[];
   loading: boolean;
 };
+
+const CITE_HASH_PREFIX = '#xlh-cite-';
+
+export function isSafeExternalUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function sourceBadgeLabel(citation: CitationItem): string {
+  switch (citation.source) {
+    case 'catalog':
+      return '🎮 站内商城';
+    case 'lightrag':
+      return '📘 官方攻略库';
+    case 'forum':
+      return '💬 玩家社区';
+    default:
+      return citation.domain ? `🌐 ${citation.domain}` : '🌐 联网来源';
+  }
+}
+
+function phaseIcon(phase: string, status: string): string {
+  if (status === 'degraded') return '⚠';
+  switch (phase) {
+    case 'decompose':
+      return '✦';
+    case 'search':
+      return '⌕';
+    case 'read_page':
+      return '📄';
+    case 'evaluate':
+      return '◈';
+    case 'synthesize':
+      return '✓';
+    default:
+      return '•';
+  }
+}
+
+function injectCitationLinks(markdown: string, citations?: CitationItem[]): string {
+  if (!citations || citations.length === 0) {
+    return markdown;
+  }
+  const validIndices = new Set(citations.map((item) => item.index));
+  // Split out fenced code blocks and inline code spans so code literals like arr[1] are untouched.
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return segments
+    .map((segment, idx) => {
+      if (idx % 2 === 1) {
+        return segment;
+      }
+      return segment.replace(/\[([1-9][0-9]*)\](?!\()/g, (full, digits: string) => {
+        const num = Number(digits);
+        if (!validIndices.has(num)) {
+          return full;
+        }
+        return `[${digits}](${CITE_HASH_PREFIX}${digits})`;
+      });
+    })
+    .join('');
+}
 
 function normalizeAssistantContent(content: string): string {
   return content
@@ -19,13 +87,106 @@ function normalizeAssistantContent(content: string): string {
     .replace(/([。！？：:])\s*(#{1,6}\s)/g, '$1\n\n$2')
     .replace(/([。！？])\s*(-\s+\*\*|- |\d+\.\s)/g, '$1\n$2')
     .replace(/([^\n])\n(-\s+\*\*)/g, '$1\n\n$2')
-    .replace(/([^\n])\n(-\s)/g, '$1\n$2')
+    .replace(/([^\n])\n(-\s)/g, '$1\n\n$2')
     .replace(/([：:])\n(?=-\s)/g, '$1\n\n')
     .replace(/([：:])\n(?=\d+\.\s)/g, '$1\n\n')
     .replace(/([：:])\s+(-\s)/g, '$1\n\n$2')
     .replace(/([：:])\s+(\d+\.\s)/g, '$1\n\n$2')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function SearchProgressPanel({
+  steps,
+  isRetrieving,
+  isStreaming
+}: {
+  steps: SearchProgressEvent[];
+  isRetrieving: boolean;
+  isStreaming: boolean;
+}) {
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const expanded = manualOpen ?? isRetrieving;
+  const pageCount = steps.filter((step) => step.phase === 'read_page' && step.status === 'done').length;
+  const latestStep = steps[steps.length - 1];
+
+  const headerLabel = isRetrieving
+    ? latestStep?.title ?? '正在启动深度搜索…'
+    : isStreaming
+      ? `深度检索完成，正在撰写回答（${steps.length} 步）`
+      : pageCount > 0
+        ? `已完成深度检索 · 精读 ${pageCount} 篇网页（共 ${steps.length} 步）`
+        : `已完成深度检索（共 ${steps.length} 步）`;
+
+  return (
+    <section className={`search-progress-panel ${expanded ? 'expanded' : 'collapsed'}`} aria-label="深度搜索轨迹">
+      <button
+        type="button"
+        className="search-progress-header"
+        aria-expanded={expanded}
+        onClick={() => setManualOpen(!expanded)}
+      >
+        <span className={`search-progress-dot ${isRetrieving ? 'active' : 'done'}`} aria-hidden="true" />
+        <span className="search-progress-summary">{headerLabel}</span>
+        <span className="search-progress-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+      </button>
+      {expanded && steps.length > 0 ? (
+        <ol className="search-progress-steps">
+          {steps.map((step, index) => (
+            <li key={step.stepId || `${step.phase}-${index}`} className={`search-progress-step ${step.status}`}>
+              <span className="step-icon" aria-hidden="true">{phaseIcon(step.phase, step.status)}</span>
+              <div className="step-body">
+                <div className="step-title-row">
+                  <span className="step-title">{step.title}</span>
+                  {step.domain ? <span className="step-domain-pill">{step.domain}</span> : null}
+                </div>
+                {step.detail ? <div className="step-detail">{step.detail}</div> : null}
+              </div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </section>
+  );
+}
+
+function CitationSourcesBar({ citations }: { citations: CitationItem[] }) {
+  return (
+    <div className="citation-sources-bar" aria-label="参考资料来源">
+      <div className="citation-sources-heading">参考来源（{citations.length}）</div>
+      <div className="citation-sources-list">
+        {citations.map((item) => {
+          const external = isSafeExternalUrl(item.url);
+          const inner = (
+            <>
+              <span className="citation-card-top">
+                <span className="citation-card-index">{item.index}</span>
+                <span className="citation-card-source">{sourceBadgeLabel(item)}</span>
+              </span>
+              <strong className="citation-card-title">{item.title}</strong>
+              {item.snippet ? <span className="citation-card-snippet">{item.snippet}</span> : null}
+            </>
+          );
+
+          return external ? (
+            <a
+              key={`${item.id}-${item.index}`}
+              className="citation-source-card"
+              href={item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {inner}
+            </a>
+          ) : (
+            <div key={`${item.id}-${item.index}`} className="citation-source-card internal">
+              {inner}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export default function ChatMessageList({ messages, loading }: Props) {
@@ -35,6 +196,20 @@ export default function ChatMessageList({ messages, loading }: Props) {
     <div className="message-list">
       {messages.map((message) => {
         const isStreamingAssistant = loading && message.role === 'assistant' && message.id === lastAssistantMessageId;
+        const progressSteps = message.progress ?? [];
+        const showProgressPanel =
+          message.role === 'assistant' && (progressSteps.length > 0 || (isStreamingAssistant && Boolean(message.deepSearch)));
+        const isRetrieving = isStreamingAssistant && !message.content;
+        const citations = message.citations ?? [];
+        const citationsByIndex = new Map<number, CitationItem>(citations.map((item) => [item.index, item]));
+
+        const markdownText =
+          isStreamingAssistant && !message.content
+            ? message.deepSearch
+              ? '正在深度检索与阅读网页资料…'
+              : '正在生成…'
+            : injectCitationLinks(normalizeAssistantContent(message.content), citations);
+
         return (
           <article
             key={message.id}
@@ -46,15 +221,74 @@ export default function ChatMessageList({ messages, loading }: Props) {
             {message.role === 'assistant' ? <div className="avatar">盒</div> : null}
             <div className="message-bubble">
               {message.role === 'assistant' ? (
-                <div className="message-markdown">
-                  <Streamdown
-                    mode={loading && message.id === lastAssistantMessageId ? 'streaming' : 'static'}
-                    parseIncompleteMarkdown={loading && message.id === lastAssistantMessageId}
-                    isAnimating={loading && message.id === lastAssistantMessageId}
-                  >
-                    {isStreamingAssistant && !message.content ? '正在生成…' : normalizeAssistantContent(message.content)}
-                  </Streamdown>
-                </div>
+                <>
+                  {showProgressPanel ? (
+                    <SearchProgressPanel
+                      steps={progressSteps}
+                      isRetrieving={isRetrieving}
+                      isStreaming={isStreamingAssistant}
+                    />
+                  ) : null}
+                  <div className="message-markdown">
+                    <Streamdown
+                      mode={isStreamingAssistant ? 'streaming' : 'static'}
+                      parseIncompleteMarkdown={isStreamingAssistant}
+                      isAnimating={isStreamingAssistant}
+                      components={{
+                        a: ({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>) => {
+                          if (href && href.startsWith(CITE_HASH_PREFIX)) {
+                            const citeIndex = Number(href.slice(CITE_HASH_PREFIX.length));
+                            const citation = citationsByIndex.get(citeIndex);
+                            if (citation) {
+                              const external = isSafeExternalUrl(citation.url);
+                              return (
+                                <span className="citation-inline-wrap">
+                                  {external ? (
+                                    <a
+                                      className="citation-badge"
+                                      href={citation.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      aria-label={`引用 ${citation.index}：${citation.title}`}
+                                    >
+                                      {citation.index}
+                                    </a>
+                                  ) : (
+                                    <span
+                                      className="citation-badge internal"
+                                      tabIndex={0}
+                                      aria-label={`引用 ${citation.index}：${citation.title}`}
+                                    >
+                                      {citation.index}
+                                    </span>
+                                  )}
+                                  <span className="citation-popover" role="tooltip">
+                                    <span className="citation-popover-source">{sourceBadgeLabel(citation)}</span>
+                                    <strong className="citation-popover-title">{citation.title}</strong>
+                                    {citation.snippet ? (
+                                      <span className="citation-popover-snippet">{citation.snippet}</span>
+                                    ) : null}
+                                  </span>
+                                </span>
+                              );
+                            }
+                          }
+                          if (isSafeExternalUrl(href)) {
+                            return (
+                              <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>
+                                {children}
+                              </a>
+                            );
+                          }
+                          return <span>{children}</span>;
+                        }
+                      }}
+                    >
+                      {markdownText}
+                    </Streamdown>
+                  </div>
+                  {citations.length > 0 ? <CitationSourcesBar citations={citations} /> : null}
+                </>
               ) : (
                 <div className="message-text">{message.content}</div>
               )}

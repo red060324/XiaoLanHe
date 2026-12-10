@@ -14,30 +14,67 @@ import (
 )
 
 type Config struct {
-	Address               string
-	DatabaseURL           string
-	AIBaseURL             string
-	AIAPIKey              string
-	AIModel               string
-	AITimeout             time.Duration
-	DirectPrompt          string
-	PlanningPrompt        string
-	ResearchPrompt        string
-	SynthesisPrompt       string
-	ResearchTimeout       time.Duration
-	ResearchToolTimeout   time.Duration
-	ResearchMaxIterations int
-	ResearchMaxToolCalls  int
-	SearchEnabled         bool
-	SearchEndpoint        string
-	SearchTimeout         time.Duration
-	CookieSecure          bool
-	PublicOrigin          string
-	MetricsToken          string
-	Redis                 RedisConfig
-	FlashSale             FlashSaleConfig
-	AdvancedAI            AdvancedAIConfig
-	Database              DatabaseConfig
+	Address                 string
+	DatabaseURL             string
+	AIBaseURL               string
+	AIAPIKey                string
+	AIModel                 string
+	AIFastModel             string
+	AITemperature           float32
+	AIStructuredTemperature float32
+	AITimeout               time.Duration
+	DirectPrompt            string
+	PlanningPrompt          string
+	ResearchPrompt          string
+	SynthesisPrompt         string
+	ResearchTimeout         time.Duration
+	ResearchToolTimeout     time.Duration
+	ResearchMaxIterations   int
+	ResearchMaxToolCalls    int
+	SearchEnabled           bool
+	SearchProvider          string
+	SearchEndpoint          string
+	SearchTimeout           time.Duration
+	SearchMaxResults        int
+	ArkSearch               ArkSearchConfig
+	WebFetch                WebFetchConfig
+	DeepSearch              DeepSearchConfig
+	CookieSecure            bool
+	PublicOrigin            string
+	MetricsToken            string
+	Redis                   RedisConfig
+	FlashSale               FlashSaleConfig
+	AdvancedAI              AdvancedAIConfig
+	Database                DatabaseConfig
+}
+
+type ArkSearchConfig struct {
+	BaseURL       string
+	APIKey        string
+	Model         string
+	AllowInsecure bool
+}
+
+type WebFetchConfig struct {
+	Enabled            bool
+	CrawlerImpls       []string
+	NaiveTimeout       time.Duration
+	ArkTimeout         time.Duration
+	MinValidChars      int
+	RawMaxChars        int
+	PassthroughChars   int
+	ExtractTargetChars int
+}
+
+type DeepSearchConfig struct {
+	Timeout         time.Duration
+	WebTimeout      time.Duration
+	MaxResults      int
+	MaxRounds       int
+	PerRoundFetch   int
+	MaxFetchedPages int
+	MaxModelCalls   int
+	MaxToolCalls    int
 }
 
 type RedisConfig struct {
@@ -78,6 +115,7 @@ type LightRAGConfig struct {
 	FencePath, FenceGeneration, FenceContractSHA256 string
 	AllowInsecure                                   bool
 	Timeout                                         time.Duration
+	QueryTimeout                                    time.Duration
 }
 
 type FlashSaleConfig struct {
@@ -119,16 +157,48 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	timeout, err := time.ParseDuration(env("XLH_AI_TIMEOUT", "60s"))
+	timeout, err := time.ParseDuration(env("XLH_AI_TIMEOUT", "45s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse XLH_AI_TIMEOUT: %w", err)
 	}
 	if timeout <= 0 {
 		return Config{}, errors.New("XLH_AI_TIMEOUT must be positive")
 	}
-	searchTimeout, err := time.ParseDuration(env("XLH_SEARCH_TIMEOUT", "10s"))
+	answerTemp, err := parseFloat32Range("XLH_AI_TEMPERATURE", 0.35, 0.0, 2.0)
+	if err != nil {
+		return Config{}, err
+	}
+	structuredTemp, err := parseFloat32Range("XLH_AI_STRUCTURED_TEMPERATURE", 0.0, 0.0, 1.0)
+	if err != nil {
+		return Config{}, err
+	}
+	searchTimeout, err := time.ParseDuration(env("XLH_SEARCH_TIMEOUT", "5s"))
 	if err != nil || searchTimeout <= 0 {
 		return Config{}, errors.New("XLH_SEARCH_TIMEOUT must be a positive duration")
+	}
+	searchMaxResults, err := positiveInt("XLH_SEARCH_MAX_RESULTS", 5)
+	if err != nil || searchMaxResults > 20 {
+		return Config{}, errors.New("XLH_SEARCH_MAX_RESULTS must be between 1 and 20")
+	}
+	searchEnabled, err := strconv.ParseBool(env("XLH_SEARCH_ENABLED", "true"))
+	if err != nil {
+		return Config{}, errors.New("XLH_SEARCH_ENABLED must be true or false")
+	}
+	searchProvider := strings.ToLower(strings.TrimSpace(env("XLH_SEARCH_PROVIDER", "auto")))
+	if searchProvider != "auto" && searchProvider != "ark" && searchProvider != "searxng" {
+		return Config{}, errors.New("XLH_SEARCH_PROVIDER must be auto, ark, or searxng")
+	}
+	arkCfg, err := loadArkSearch(searchEnabled, searchProvider)
+	if err != nil {
+		return Config{}, err
+	}
+	webFetchCfg, err := loadWebFetch()
+	if err != nil {
+		return Config{}, err
+	}
+	deepSearchCfg, err := loadDeepSearch()
+	if err != nil {
+		return Config{}, err
 	}
 	researchTimeout, err := positiveDuration("XLH_RESEARCH_TIMEOUT", "25s")
 	if err != nil {
@@ -164,29 +234,38 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	aiModel := env("XLH_AI_CHAT_MODEL", "qwen3.5-flash")
 	cfg := Config{
-		Address:               listenAddress(),
-		DatabaseURL:           os.Getenv("XLH_DATABASE_URL"),
-		AIBaseURL:             normalizeAIBaseURL(env("XLH_AI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")),
-		AIAPIKey:              first(os.Getenv("XLH_AI_API_KEY"), os.Getenv("DASHSCOPE_API_KEY")),
-		AIModel:               env("XLH_AI_CHAT_MODEL", "qwen3.5-flash"),
-		AITimeout:             timeout,
-		DirectPrompt:          string(prompt),
-		PlanningPrompt:        string(planningPrompt),
-		ResearchPrompt:        string(researchPrompt),
-		SynthesisPrompt:       string(synthesisPrompt),
-		ResearchTimeout:       researchTimeout,
-		ResearchToolTimeout:   researchToolTimeout,
-		ResearchMaxIterations: researchMaxIterations,
-		ResearchMaxToolCalls:  researchMaxToolCalls,
-		SearchEnabled:         strings.EqualFold(env("XLH_SEARCH_ENABLED", "true"), "true"),
-		SearchEndpoint:        env("SEARXNG_BASE_URL", "http://127.0.0.1:8080"),
-		SearchTimeout:         searchTimeout,
-		CookieSecure:          !strings.EqualFold(env("XLH_COOKIE_SECURE", "true"), "false"),
-		PublicOrigin:          strings.TrimRight(os.Getenv("XLH_PUBLIC_ORIGIN"), "/"),
-		MetricsToken:          strings.TrimSpace(os.Getenv("XLH_METRICS_TOKEN")),
-		Redis:                 redisCfg,
-		FlashSale:             flashSale,
+		Address:                 listenAddress(),
+		DatabaseURL:             os.Getenv("XLH_DATABASE_URL"),
+		AIBaseURL:               normalizeAIBaseURL(env("XLH_AI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")),
+		AIAPIKey:                first(os.Getenv("XLH_AI_API_KEY"), os.Getenv("DASHSCOPE_API_KEY")),
+		AIModel:                 aiModel,
+		AIFastModel:             strings.TrimSpace(env("XLH_AI_FAST_MODEL", aiModel)),
+		AITemperature:           answerTemp,
+		AIStructuredTemperature: structuredTemp,
+		AITimeout:               timeout,
+		DirectPrompt:            string(prompt),
+		PlanningPrompt:          string(planningPrompt),
+		ResearchPrompt:          string(researchPrompt),
+		SynthesisPrompt:         string(synthesisPrompt),
+		ResearchTimeout:         researchTimeout,
+		ResearchToolTimeout:     researchToolTimeout,
+		ResearchMaxIterations:   researchMaxIterations,
+		ResearchMaxToolCalls:    researchMaxToolCalls,
+		SearchEnabled:           searchEnabled,
+		SearchProvider:          searchProvider,
+		SearchEndpoint:          strings.TrimSpace(env("SEARXNG_BASE_URL", "http://127.0.0.1:8080")),
+		SearchTimeout:           searchTimeout,
+		SearchMaxResults:        searchMaxResults,
+		ArkSearch:               arkCfg,
+		WebFetch:                webFetchCfg,
+		DeepSearch:              deepSearchCfg,
+		CookieSecure:            !strings.EqualFold(env("XLH_COOKIE_SECURE", "true"), "false"),
+		PublicOrigin:            strings.TrimRight(os.Getenv("XLH_PUBLIC_ORIGIN"), "/"),
+		MetricsToken:            strings.TrimSpace(os.Getenv("XLH_METRICS_TOKEN")),
+		Redis:                   redisCfg,
+		FlashSale:               flashSale,
 	}
 	if cfg.Database, err = loadDatabase(); err != nil {
 		return Config{}, err
@@ -208,6 +287,140 @@ func Load() (Config, error) {
 		return Config{}, errors.New("XLH_METRICS_TOKEN is required when flash sale is enabled")
 	}
 	return cfg, nil
+}
+
+func loadArkSearch(searchEnabled bool, provider string) (ArkSearchConfig, error) {
+	allowInsecure, err := strconv.ParseBool(env("XLH_VOLC_ARK_ALLOW_INSECURE", "false"))
+	if err != nil {
+		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_ALLOW_INSECURE must be true or false")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(env("XLH_VOLC_ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3")), "/")
+	parsed, parseErr := url.Parse(baseURL)
+	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_BASE_URL must be an absolute http(s) URL without credentials")
+	}
+	if parsed.Scheme == "http" && !allowInsecure {
+		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_BASE_URL must use https unless XLH_VOLC_ARK_ALLOW_INSECURE=true")
+	}
+	apiKey := strings.TrimSpace(os.Getenv("XLH_VOLC_ARK_API_KEY"))
+	if strings.ContainsAny(apiKey, "\r\n") {
+		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_API_KEY must not contain line breaks")
+	}
+	if searchEnabled && provider == "ark" && apiKey == "" {
+		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_API_KEY is required when XLH_SEARCH_PROVIDER=ark")
+	}
+	model := strings.TrimSpace(env("XLH_VOLC_ARK_MODEL", "doubao-seed-2-1-lite-260915"))
+	if model == "" || strings.ContainsAny(model, " \t\r\n") {
+		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_MODEL is invalid")
+	}
+	return ArkSearchConfig{
+		BaseURL:       baseURL,
+		APIKey:        apiKey,
+		Model:         model,
+		AllowInsecure: allowInsecure,
+	}, nil
+}
+
+func loadWebFetch() (WebFetchConfig, error) {
+	enabled, err := strconv.ParseBool(env("XLH_WEB_FETCH_ENABLED", "true"))
+	if err != nil {
+		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_ENABLED must be true or false")
+	}
+	rawImpls := splitNonEmpty(env("XLH_CRAWLER_IMPLS", "naive,ark"))
+	if len(rawImpls) == 0 {
+		return WebFetchConfig{}, errors.New("XLH_CRAWLER_IMPLS must specify at least one crawler implementation")
+	}
+	impls := make([]string, 0, len(rawImpls))
+	seen := map[string]bool{}
+	for _, item := range rawImpls {
+		name := strings.ToLower(item)
+		if name != "naive" && name != "ark" {
+			return WebFetchConfig{}, fmt.Errorf("unsupported crawler implementation %q in XLH_CRAWLER_IMPLS", item)
+		}
+		if !seen[name] {
+			seen[name] = true
+			impls = append(impls, name)
+		}
+	}
+	naiveTimeout, err := positiveDuration("XLH_WEB_FETCH_NAIVE_TIMEOUT", "4s")
+	if err != nil {
+		return WebFetchConfig{}, err
+	}
+	arkTimeout, err := positiveDuration("XLH_WEB_FETCH_ARK_TIMEOUT", "8s")
+	if err != nil {
+		return WebFetchConfig{}, err
+	}
+	minValid, err := positiveInt("XLH_WEB_FETCH_MIN_VALID_CHARS", 250)
+	if err != nil || minValid < 50 || minValid > 5_000 {
+		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_MIN_VALID_CHARS must be between 50 and 5000")
+	}
+	rawMax, err := positiveInt("XLH_WEB_FETCH_RAW_MAX_CHARS", 50_000)
+	if err != nil || rawMax < 2_000 || rawMax > 200_000 {
+		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_RAW_MAX_CHARS must be between 2000 and 200000")
+	}
+	passthrough, err := positiveInt("XLH_WEB_FETCH_PASSTHROUGH_CHARS", 7_000)
+	if err != nil || passthrough < 1_000 || passthrough > rawMax {
+		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_PASSTHROUGH_CHARS must be between 1000 and XLH_WEB_FETCH_RAW_MAX_CHARS")
+	}
+	extractTarget, err := positiveInt("XLH_WEB_FETCH_EXTRACT_TARGET_CHARS", 2_500)
+	if err != nil || extractTarget < 500 || extractTarget > passthrough {
+		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_EXTRACT_TARGET_CHARS must be between 500 and XLH_WEB_FETCH_PASSTHROUGH_CHARS")
+	}
+	return WebFetchConfig{
+		Enabled:            enabled,
+		CrawlerImpls:       impls,
+		NaiveTimeout:       naiveTimeout,
+		ArkTimeout:         arkTimeout,
+		MinValidChars:      minValid,
+		RawMaxChars:        rawMax,
+		PassthroughChars:   passthrough,
+		ExtractTargetChars: extractTarget,
+	}, nil
+}
+
+func loadDeepSearch() (DeepSearchConfig, error) {
+	timeout, err := positiveDuration("XLH_DEEP_SEARCH_TIMEOUT", "75s")
+	if err != nil || timeout > 3*time.Minute {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_TIMEOUT must be a positive duration up to 3m")
+	}
+	webTimeout, err := positiveDuration("XLH_DEEP_SEARCH_WEB_TIMEOUT", "8s")
+	if err != nil || webTimeout > timeout {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_WEB_TIMEOUT must be positive and not exceed XLH_DEEP_SEARCH_TIMEOUT")
+	}
+	maxResults, err := positiveInt("XLH_DEEP_SEARCH_MAX_RESULTS", 8)
+	if err != nil || maxResults > 20 {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_MAX_RESULTS must be between 1 and 20")
+	}
+	maxRounds, err := positiveInt("XLH_DEEP_SEARCH_MAX_ROUNDS", 3)
+	if err != nil || maxRounds > 4 {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_MAX_ROUNDS must be between 1 and 4")
+	}
+	perRoundFetch, err := positiveInt("XLH_DEEP_SEARCH_PER_ROUND_FETCH", 3)
+	if err != nil || perRoundFetch > 4 {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_PER_ROUND_FETCH must be between 1 and 4")
+	}
+	maxFetched, err := positiveInt("XLH_DEEP_SEARCH_MAX_FETCHED_PAGES", 6)
+	if err != nil || maxFetched > 10 || perRoundFetch > maxFetched {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_MAX_FETCHED_PAGES must be between XLH_DEEP_SEARCH_PER_ROUND_FETCH and 10")
+	}
+	maxModelCalls, err := positiveInt("XLH_DEEP_SEARCH_MAX_MODEL_CALLS", 12)
+	if err != nil || maxModelCalls < 2 || maxModelCalls > 24 {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_MAX_MODEL_CALLS must be between 2 and 24")
+	}
+	maxToolCalls, err := positiveInt("XLH_DEEP_SEARCH_MAX_TOOL_CALLS", 20)
+	if err != nil || maxToolCalls < 2 || maxToolCalls > 32 {
+		return DeepSearchConfig{}, errors.New("XLH_DEEP_SEARCH_MAX_TOOL_CALLS must be between 2 and 32")
+	}
+	return DeepSearchConfig{
+		Timeout:         timeout,
+		WebTimeout:      webTimeout,
+		MaxResults:      maxResults,
+		MaxRounds:       maxRounds,
+		PerRoundFetch:   perRoundFetch,
+		MaxFetchedPages: maxFetched,
+		MaxModelCalls:   maxModelCalls,
+		MaxToolCalls:    maxToolCalls,
+	}, nil
 }
 
 func loadDatabase() (DatabaseConfig, error) {
@@ -314,13 +527,16 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	if cfg.LightRAG.Timeout, err = positiveDuration("XLH_LIGHTRAG_TIMEOUT", "15s"); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if cfg.OverallTimeout, err = positiveDuration("XLH_ASSISTANT_TOTAL_TIMEOUT", "45s"); err != nil {
+	if cfg.LightRAG.QueryTimeout, err = positiveDuration("XLH_LIGHTRAG_QUERY_TIMEOUT", "6s"); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if cfg.MaxModelCalls, err = positiveInt("XLH_ASSISTANT_MAX_MODEL_CALLS", 12); err != nil {
+	if cfg.OverallTimeout, err = positiveDuration("XLH_ASSISTANT_TOTAL_TIMEOUT", "30s"); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if cfg.MaxToolCalls, err = positiveInt("XLH_ASSISTANT_MAX_TOOL_CALLS", 12); err != nil {
+	if cfg.MaxModelCalls, err = positiveInt("XLH_ASSISTANT_MAX_MODEL_CALLS", 4); err != nil {
+		return AdvancedAIConfig{}, err
+	}
+	if cfg.MaxToolCalls, err = positiveInt("XLH_ASSISTANT_MAX_TOOL_CALLS", 8); err != nil {
 		return AdvancedAIConfig{}, err
 	}
 	if cfg.MaxDelegations, err = positiveInt("XLH_ASSISTANT_MAX_DELEGATIONS", 3); err != nil {
@@ -341,17 +557,17 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	if cfg.SummaryTimeout, err = positiveDuration("XLH_SUMMARY_TIMEOUT", "10s"); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if cfg.SummaryThreshold, err = positiveInt("XLH_SUMMARY_THRESHOLD", 12_000); err != nil {
+	if cfg.SummaryThreshold, err = positiveInt("XLH_SUMMARY_THRESHOLD", 8_000); err != nil {
 		return AdvancedAIConfig{}, err
 	}
 	if cfg.SummaryCap, err = positiveInt("XLH_SUMMARY_CAP", 2_000); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if cfg.RecentWindow, err = positiveInt("XLH_RECENT_MESSAGE_WINDOW", 8); err != nil {
+	if cfg.RecentWindow, err = positiveInt("XLH_RECENT_MESSAGE_WINDOW", 10); err != nil {
 		return AdvancedAIConfig{}, err
 	}
 	cfg.SummaryPromptVersion = strings.TrimSpace(env("XLH_SUMMARY_PROMPT_VERSION", "summary-v1"))
-	if cfg.LightRAG.Timeout > cfg.OverallTimeout || cfg.MaxModelCalls > 24 || cfg.MaxToolCalls > 24 || cfg.MaxDelegations > 4 {
+	if cfg.LightRAG.Timeout > cfg.OverallTimeout || cfg.LightRAG.QueryTimeout > cfg.OverallTimeout || cfg.MaxModelCalls > 24 || cfg.MaxToolCalls > 24 || cfg.MaxDelegations > 4 {
 		return AdvancedAIConfig{}, errors.New("advanced AI budget exceeds the supported maximum")
 	}
 	if cfg.CopilotMaxIterations > 4 || cfg.PlanningTimeout > cfg.OverallTimeout || cfg.PlanningMaxIterations > 4 || cfg.PlanningMaxToolCalls > 4 || cfg.SummaryTimeout > cfg.OverallTimeout || cfg.SummaryThreshold > 100_000 || cfg.SummaryCap > 10_000 || cfg.RecentWindow > 32 || !regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$").MatchString(cfg.SummaryPromptVersion) {
@@ -512,6 +728,18 @@ func positiveInt(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("%s must be a positive integer", key)
 	}
 	return value, nil
+}
+
+func parseFloat32Range(key string, fallback, minVal, maxVal float64) (float32, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return float32(fallback), nil
+	}
+	v, err := strconv.ParseFloat(raw, 32)
+	if err != nil || v < minVal || v > maxVal {
+		return 0, fmt.Errorf("%s must be between %.2f and %.2f", key, minVal, maxVal)
+	}
+	return float32(v), nil
 }
 
 func listenAddress() string {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
@@ -56,6 +57,7 @@ type UnifiedConfig struct {
 type UnifiedAssistant struct {
 	triage       TriageAndPlanNode
 	replan       CorrectiveReplanNode
+	deepSearch   *DeepSearchExecutor
 	retriever    *ParallelRetriever
 	catalog      CatalogRetriever
 	answerer     legacy.AnswerNode
@@ -103,9 +105,14 @@ func (a *UnifiedAssistant) WithCorrectiveReplan(node CorrectiveReplanNode) *Unif
 	return a
 }
 
+func (a *UnifiedAssistant) WithDeepSearch(executor *DeepSearchExecutor) *UnifiedAssistant {
+	a.deepSearch = executor
+	return a
+}
+
 func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantInput) (legacy.Answer, error) {
 	started := time.Now()
-	request, budget, runCtx, cancel, tier, err := a.prepare(ctx, input)
+	request, budget, runCtx, cancel, tier, progress, err := a.prepare(ctx, input)
 	if cancel != nil {
 		defer cancel()
 	}
@@ -119,6 +126,7 @@ func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantI
 	}
 	answer, err := a.answerer.GenerateAnswer(runCtx, request)
 	answer.Route = string(request.Route)
+	answer.Progress = progress
 	outcome := "ok"
 	if err != nil {
 		outcome = "error"
@@ -129,7 +137,7 @@ func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantI
 
 func (a *UnifiedAssistant) Stream(ctx context.Context, input legacy.AssistantInput) (legacy.AnswerStream, error) {
 	started := time.Now()
-	request, budget, runCtx, cancel, tier, err := a.prepare(ctx, input)
+	request, budget, runCtx, cancel, tier, progress, err := a.prepare(ctx, input)
 	if err != nil {
 		if cancel != nil {
 			cancel()
@@ -158,18 +166,23 @@ func (a *UnifiedAssistant) Stream(ctx context.Context, input legacy.AssistantInp
 		started:       started,
 		evidenceCount: len(request.Evidence),
 		hasPlan:       request.Plan != "",
+		progress:      progress,
 		cancel:        cancel,
 	}, nil
 }
 
-func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput) (legacy.AnswerRequest, *Budget, context.Context, context.CancelFunc, entity.Tier, error) {
+func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput) (legacy.AnswerRequest, *Budget, context.Context, context.CancelFunc, entity.Tier, []legacy.ProgressEvent, error) {
 	runID, err := a.newRunID()
 	if err != nil {
-		return legacy.AnswerRequest{}, nil, nil, nil, "", err
+		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, err
 	}
-	budget, err := NewBudget(a.config.Limit)
+	limit := a.config.Limit
+	if input.DeepSearch && a.deepSearch != nil {
+		limit = a.deepSearch.BudgetLimit()
+	}
+	budget, err := NewBudget(limit)
 	if err != nil {
-		return legacy.AnswerRequest{}, nil, nil, nil, "", err
+		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, err
 	}
 	runCtx, cancel := budget.Context(parent)
 	runCtx = context.WithValue(runCtx, runIDContextKey{}, runID)
@@ -179,7 +192,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	if input.UserID > 0 {
 		if loaded, found, profileErr := a.profiles.LoadAssistantProfile(runCtx, input.UserID); profileErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, "", fmt.Errorf("load assistant profile: %w", profileErr)
+			return legacy.AnswerRequest{}, nil, nil, nil, "", nil, fmt.Errorf("load assistant profile: %w", profileErr)
 		} else if found {
 			profile = loaded
 		}
@@ -190,6 +203,77 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		if loadedState, stateErr := a.workingState.LoadWorkingState(runCtx, input.SessionKey); stateErr == nil {
 			working = loadedState
 		}
+	}
+
+	// Tier 4: Explicit bounded multi-round Deep Search loop.
+	if input.DeepSearch && a.deepSearch != nil {
+		eff := entity.MergeEffectiveConstraints(
+			entity.ConstraintOverrides{},
+			working.ConstraintOverrides,
+			profile,
+			profile.Inferred,
+			profile.AutoMemoryEnabled,
+		)
+		request := legacy.AnswerRequest{
+			Message:      input.Message,
+			Context:      input.Context,
+			ResponseMode: "deep_research",
+			Route:        legacy.RouteEvidence,
+			Profile: legacy.AssistantProfile{
+				FavoriteGenres:     append([]string(nil), eff.SoftGenres...),
+				PreferredPlatforms: append([]string(nil), eff.Platforms...),
+				DefaultRegion:      eff.Region,
+				PreferredLanguages: append([]string(nil), profile.PreferredLanguages...),
+				MaxPriceMinor:      eff.MaxPriceMinor,
+				Currency:           eff.Currency,
+			},
+		}
+		var (
+			progressMu  sync.Mutex
+			progressLog []legacy.ProgressEvent
+		)
+		emitProgress := func(ev legacy.ProgressEvent) {
+			progressMu.Lock()
+			updated := false
+			for i := range progressLog {
+				if ev.StepID != "" && progressLog[i].StepID == ev.StepID {
+					progressLog[i] = ev
+					updated = true
+					break
+				}
+			}
+			if !updated {
+				progressLog = append(progressLog, ev)
+			}
+			progressMu.Unlock()
+			if input.OnProgress != nil {
+				input.OnProgress(ev)
+			}
+		}
+
+		dsStarted := time.Now()
+		evidenceStore := NewEvidenceStore()
+		dsOutcome, dsErr := a.deepSearch.Execute(runCtx, input.Message, input.Context, eff, input.UserID, budget, evidenceStore, emitProgress)
+		if dsErr != nil {
+			cancel()
+			return legacy.AnswerRequest{}, nil, nil, nil, entity.TierDeepSearch, nil, dsErr
+		}
+		request.Notes = append(request.Notes, dsOutcome.Notes...)
+		for _, ev := range dsOutcome.Evidence {
+			request.Evidence = append(request.Evidence, legacy.Evidence{
+				ID:      ev.ID,
+				Source:  ev.Source,
+				Title:   ev.Title,
+				Content: ev.Content,
+				URL:     ev.URL,
+				Score:   ev.Score,
+			})
+		}
+		RecordAssistantEvent("assistant.deep_search", "deep_search", "multi_round", "ok", "complete", string(entity.TierDeepSearch), "research_guide", dsStarted)
+		progressMu.Lock()
+		finalProgress := append([]legacy.ProgressEvent(nil), progressLog...)
+		progressMu.Unlock()
+		return request, budget, runCtx, cancel, entity.TierDeepSearch, finalProgress, nil
 	}
 
 	allSources := map[entity.QuerySource]bool{
@@ -209,7 +293,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	decision, fallbackReason, err := a.triage.Triage(runCtx, input.Message, input.Context, working, allSources, allModes, a.config.WebEnabled, budget)
 	if err != nil {
 		cancel()
-		return legacy.AnswerRequest{}, nil, nil, nil, "", fmt.Errorf("triage: %w", err)
+		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, fmt.Errorf("triage: %w", err)
 	}
 	slog.InfoContext(runCtx, "assistant triage completed",
 		"event", "assistant.triage",
@@ -249,7 +333,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 
 	// Tier 0: Direct chat or clarification.
 	if decision.Tier == entity.TierDirect {
-		return request, budget, runCtx, cancel, decision.Tier, nil
+		return request, budget, runCtx, cancel, decision.Tier, nil, nil
 	}
 
 	evidenceStore := NewEvidenceStore()
@@ -259,26 +343,26 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, eff, input.UserID, working, evidenceStore)
 		if catErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, catErr
+			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, catErr
 		}
 		if a.workingState != nil && input.SessionKey != "" {
 			_ = a.workingState.SaveWorkingState(runCtx, input.SessionKey, updatedWorking)
 		}
 		request.Notes = append(request.Notes, catNotes...)
 		request.Evidence = append(request.Evidence, catEvidence...)
-		return request, budget, runCtx, cancel, decision.Tier, nil
+		return request, budget, runCtx, cancel, decision.Tier, nil, nil
 	}
 
 	// Tier 2 & Tier 3: Parallel multi-source retrieval.
 	outcome, err := a.retriever.Execute(runCtx, decision.Units, eff, input.UserID, budget, evidenceStore)
 	if err != nil {
 		cancel()
-		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, err
+		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, err
 	}
 	if outcome.AllSourcesFailed {
 		RecordAssistantFallback("retrieval", "all_sources_failed")
 		request.Notes = append(request.Notes, ResearchEvidenceUnavailableNote)
-		return request, budget, runCtx, cancel, decision.Tier, nil
+		return request, budget, runCtx, cancel, decision.Tier, nil, nil
 	}
 	if len(outcome.MissingFacets) > 0 && a.replan != nil {
 		replanStarted := time.Now()
@@ -343,7 +427,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		}
 	}
 
-	return request, budget, runCtx, cancel, decision.Tier, nil
+	return request, budget, runCtx, cancel, decision.Tier, nil, nil
 }
 
 func (a *UnifiedAssistant) handleCatalogFact(

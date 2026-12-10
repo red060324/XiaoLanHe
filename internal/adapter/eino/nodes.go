@@ -10,7 +10,6 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	assistantentity "github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	"github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
@@ -62,8 +61,11 @@ func (m *ModelNodes) GenerateAnswer(ctx context.Context, request usecase.AnswerR
 	if text == "" {
 		text = emptyReply
 	}
-	text = sanitizeAndAppendCitations(text, request.Evidence)
-	return usecase.Answer{Text: text, Model: m.name}, nil
+	if hasEvidenceIDs(request.Evidence) {
+		cleanText, citations := usecase.RenumberAnswerCitations(text, request.Evidence)
+		return usecase.Answer{Text: cleanText, Model: m.name, Citations: citations}, nil
+	}
+	return usecase.Answer{Text: text + citationSuffix(request.Evidence), Model: m.name}, nil
 }
 
 func (m *ModelNodes) StreamAnswer(ctx context.Context, request usecase.AnswerRequest) (usecase.AnswerStream, error) {
@@ -72,13 +74,10 @@ func (m *ModelNodes) StreamAnswer(ctx context.Context, request usecase.AnswerReq
 		return nil, err
 	}
 	if hasEvidenceIDs(request.Evidence) {
-		evidenceCopy := append([]usecase.Evidence(nil), request.Evidence...)
 		return &directStream{
-			stream: stream,
-			model:  m.name,
-			suffixFn: func(fullText string) string {
-				return citationSuffix(filterCitedEvidence(fullText, evidenceCopy))
-			},
+			stream:     stream,
+			model:      m.name,
+			renumberer: usecase.NewCitationRenumberer(request.Evidence),
 		}, nil
 	}
 	return &directStream{stream: stream, model: m.name, suffix: citationSuffix(request.Evidence)}, nil
@@ -175,42 +174,6 @@ func hasEvidenceIDs(evidence []usecase.Evidence) bool {
 		}
 	}
 	return false
-}
-
-func sanitizeAndAppendCitations(text string, evidence []usecase.Evidence) string {
-	if !hasEvidenceIDs(evidence) {
-		return text + citationSuffix(evidence)
-	}
-	valid := make(map[string]assistantentity.Evidence, len(evidence))
-	for _, item := range evidence {
-		if item.ID != "" {
-			valid[item.ID] = assistantentity.Evidence{ID: item.ID, Source: item.Source, Title: item.Title, Content: item.Content, URL: item.URL, Score: item.Score}
-		}
-	}
-	sanitized := assistantentity.SanitizeUnknownCitations(text, valid)
-	return sanitized + citationSuffix(filterCitedEvidence(sanitized, evidence))
-}
-
-func filterCitedEvidence(text string, evidence []usecase.Evidence) []usecase.Evidence {
-	valid := make(map[string]assistantentity.Evidence, len(evidence))
-	byID := make(map[string]usecase.Evidence, len(evidence))
-	for _, item := range evidence {
-		if item.ID != "" {
-			valid[item.ID] = assistantentity.Evidence{ID: item.ID}
-			byID[item.ID] = item
-		}
-	}
-	citedIDs := assistantentity.ExtractCitedEvidenceIDs(text, valid)
-	if len(citedIDs) == 0 {
-		return nil
-	}
-	out := make([]usecase.Evidence, 0, len(citedIDs))
-	for _, id := range citedIDs {
-		if item, ok := byID[id]; ok {
-			out = append(out, item)
-		}
-	}
-	return out
 }
 
 var _ usecase.RouterNode = (*ModelNodes)(nil)

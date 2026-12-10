@@ -35,7 +35,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Address != ":10000" || cfg.DatabaseURL != "xlh:test@tcp(localhost:3306)/xiaolanhe" || cfg.AIAPIKey != "key" || cfg.AIModel != "model" || cfg.AITimeout != 60*time.Second || cfg.DirectPrompt != "direct prompt" || cfg.AIBaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" || cfg.ResearchTimeout != 25*time.Second || cfg.ResearchToolTimeout != 10*time.Second || cfg.ResearchMaxIterations != 6 || cfg.ResearchMaxToolCalls != 8 {
+	if cfg.Address != ":10000" || cfg.DatabaseURL != "xlh:test@tcp(localhost:3306)/xiaolanhe" || cfg.AIAPIKey != "key" || cfg.AIModel != "model" || cfg.AIFastModel != "model" || cfg.AITemperature != 0.35 || cfg.AIStructuredTemperature != 0.0 || cfg.AITimeout != 45*time.Second || cfg.DirectPrompt != "direct prompt" || cfg.AIBaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" || cfg.SearchProvider != "auto" || cfg.SearchTimeout != 5*time.Second || cfg.SearchMaxResults != 5 || !cfg.WebFetch.Enabled || len(cfg.WebFetch.CrawlerImpls) != 2 || cfg.WebFetch.PassthroughChars != 7000 || cfg.WebFetch.RawMaxChars != 50000 || cfg.WebFetch.ExtractTargetChars != 2500 || cfg.DeepSearch.Timeout != 75*time.Second || cfg.DeepSearch.MaxRounds != 3 || cfg.DeepSearch.MaxFetchedPages != 6 {
 		t.Fatalf("config = %#v", cfg)
 	}
 
@@ -85,8 +85,33 @@ func TestLoad(t *testing.T) {
 			})
 		}
 	})
+	t.Run("validates search and webfetch contracts", func(t *testing.T) {
+		t.Setenv("XLH_DATABASE_URL", "xlh:test@tcp(localhost:3306)/xiaolanhe")
+		t.Setenv("XLH_AI_API_KEY", "key")
+		t.Setenv("XLH_AI_TIMEOUT", "45s")
+		t.Setenv("XLH_SEARCH_ENABLED", "true")
+		t.Setenv("XLH_SEARCH_PROVIDER", "ark")
+		t.Setenv("XLH_VOLC_ARK_API_KEY", "")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_VOLC_ARK_API_KEY is required") {
+			t.Fatalf("expected missing ark key error, got %v", err)
+		}
+		t.Setenv("XLH_VOLC_ARK_API_KEY", "ark-test-key")
+		t.Setenv("XLH_VOLC_ARK_BASE_URL", "http://127.0.0.1:9999/api/v3")
+		t.Setenv("XLH_VOLC_ARK_ALLOW_INSECURE", "false")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_VOLC_ARK_ALLOW_INSECURE") {
+			t.Fatalf("expected insecure ark base url error, got %v", err)
+		}
+		t.Setenv("XLH_VOLC_ARK_ALLOW_INSECURE", "true")
+		t.Setenv("XLH_CRAWLER_IMPLS", "naive,unknown")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_CRAWLER_IMPLS") {
+			t.Fatalf("expected invalid crawler impl error, got %v", err)
+		}
+		t.Setenv("XLH_CRAWLER_IMPLS", "naive,ark")
+		if _, err := Load(); err != nil {
+			t.Fatalf("expected valid ark+webfetch config, got %v", err)
+		}
+	})
 }
-
 func TestLoadAdvancedAI(t *testing.T) {
 	t.Setenv("XLH_ADVANCED_AI_ENABLED", "true")
 	t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://lightrag:9621/")
@@ -97,7 +122,7 @@ func TestLoadAdvancedAI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Enabled || cfg.LightRAG.BaseURL != "http://lightrag:9621" || !cfg.LightRAG.AllowInsecure || cfg.LightRAG.Workspace != "xiaolanhe_v1" || cfg.LightRAG.CoreVersion != "1.5.7" || cfg.LightRAG.APIVersion != "0344" || cfg.LightRAG.FencePath != "/rebuild-fence" || cfg.LightRAG.FenceGeneration != "test-generation" || cfg.LightRAG.FenceContractSHA256 != "sha256:"+strings.Repeat("a", 64) || cfg.OverallTimeout != 45*time.Second || cfg.MaxModelCalls != 12 || cfg.MaxToolCalls != 12 || cfg.MaxDelegations != 3 || cfg.CopilotMaxIterations != 4 || cfg.PlanningTimeout != 15*time.Second || cfg.PlanningMaxIterations != 4 || cfg.PlanningMaxToolCalls != 4 || cfg.SummaryTimeout != 10*time.Second || cfg.SummaryThreshold != 12_000 || cfg.SummaryCap != 2_000 || cfg.RecentWindow != 8 || cfg.SummaryPromptVersion != "summary-v1" {
+	if !cfg.Enabled || cfg.LightRAG.BaseURL != "http://lightrag:9621" || !cfg.LightRAG.AllowInsecure || cfg.LightRAG.Workspace != "xiaolanhe_v1" || cfg.LightRAG.CoreVersion != "1.5.7" || cfg.LightRAG.APIVersion != "0344" || cfg.LightRAG.FencePath != "/rebuild-fence" || cfg.LightRAG.FenceGeneration != "test-generation" || cfg.LightRAG.FenceContractSHA256 != "sha256:"+strings.Repeat("a", 64) || cfg.LightRAG.Timeout != 15*time.Second || cfg.LightRAG.QueryTimeout != 6*time.Second || cfg.OverallTimeout != 30*time.Second || cfg.MaxModelCalls != 4 || cfg.MaxToolCalls != 8 || cfg.MaxDelegations != 3 || cfg.CopilotMaxIterations != 4 || cfg.PlanningTimeout != 15*time.Second || cfg.PlanningMaxIterations != 4 || cfg.PlanningMaxToolCalls != 4 || cfg.SummaryTimeout != 10*time.Second || cfg.SummaryThreshold != 8_000 || cfg.SummaryCap != 2_000 || cfg.RecentWindow != 10 || cfg.SummaryPromptVersion != "summary-v1" {
 		t.Fatalf("config=%+v", cfg)
 	}
 	t.Run("defaults to HTTPS", func(t *testing.T) {
@@ -141,7 +166,7 @@ func TestLoadAdvancedAI(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
 		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
 		setLightRAGFenceEnv(t)
-		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second || value.MaxModelCalls != 12 {
+		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second || value.LightRAG.QueryTimeout != 6*time.Second || value.MaxModelCalls != 4 {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})

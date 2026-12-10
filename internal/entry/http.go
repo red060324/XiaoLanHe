@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -349,55 +350,119 @@ func (h *HTTP) stream(ctx context.Context, c *app.RequestContext) {
 		resultStatus = "invalid_request"
 		return
 	}
-	result, err := h.chat.Stream(ctx, in)
-	if err != nil {
-		if httpx.WriteDeadlineError(c, err) {
-			resultStatus = "deadline_exceeded"
-			return
-		}
-		if errors.Is(err, usecase.ErrConversationForbidden) {
-			resultStatus = "forbidden"
-			writeError(c, consts.StatusForbidden, "conversation is not accessible")
+
+	writeStreamError := func(writer *sse.Writer, err error, operation string) {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			resultStatus = "cancelled"
 			return
 		}
 		resultStatus = "error"
-		slog.ErrorContext(ctx, "chat stream failed", "event", "assistant.http", "operation", "stream_start", "error_class", chatErrorClass(err))
-		writeError(c, consts.StatusInternalServerError, "chat failed")
-		return
-	}
-	route = result.Route
-	defer result.Stream.Close()
-
-	c.Header("X-Conversation-ID", result.SessionID)
-	writer := sse.NewWriter(c)
-	for {
-		chunk, err := result.Stream.Recv()
-		if errors.Is(err, io.EOF) {
+		slog.ErrorContext(ctx, "chat stream interrupted", "event", "assistant.http", "operation", operation, "error_class", chatErrorClass(err))
+		body, marshalErr := json.Marshal(httpx.ErrorBody{Error: httpx.ErrorDetail{
+			Code:      "stream_failed",
+			Message:   "assistant stream failed",
+			RequestID: httpx.RequestID(c),
+		}})
+		if marshalErr != nil {
+			slog.ErrorContext(ctx, "marshal chat stream error", "event", "assistant.http", "operation", "stream_error_encode", "error_class", "encoding")
 			return
 		}
+		if err := writer.WriteEvent("", "error", body); err != nil {
+			resultStatus = "cancelled"
+			slog.InfoContext(ctx, "chat stream disconnected", "event", "assistant.http", "operation", "stream_error_write", "error_class", "disconnected")
+		}
+	}
+
+	var (
+		result  usecase.ChatStream
+		writer  *sse.Writer
+		writeMu sync.Mutex
+	)
+
+	if in.DeepSearch {
+		prepared, err := h.chat.PrepareStream(ctx, in)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-				resultStatus = "cancelled"
+			if httpx.WriteDeadlineError(c, err) {
+				resultStatus = "deadline_exceeded"
+				return
+			}
+			if errors.Is(err, usecase.ErrConversationForbidden) {
+				resultStatus = "forbidden"
+				writeError(c, consts.StatusForbidden, "conversation is not accessible")
 				return
 			}
 			resultStatus = "error"
-			slog.ErrorContext(ctx, "chat stream interrupted", "event", "assistant.http", "operation", "stream_read", "error_class", chatErrorClass(err))
-			body, marshalErr := json.Marshal(httpx.ErrorBody{Error: httpx.ErrorDetail{
-				Code:      "stream_failed",
-				Message:   "assistant stream failed",
-				RequestID: httpx.RequestID(c),
-			}})
+			slog.ErrorContext(ctx, "chat stream failed", "event", "assistant.http", "operation", "stream_prepare", "error_class", chatErrorClass(err))
+			writeError(c, consts.StatusInternalServerError, "chat failed")
+			return
+		}
+		c.Header("X-Conversation-ID", prepared.SessionID)
+		writer = sse.NewWriter(c)
+		startedStream, startErr := prepared.Start(ctx, func(ev usecase.ProgressEvent) {
+			encoded, marshalErr := json.Marshal(ev)
 			if marshalErr != nil {
-				slog.ErrorContext(ctx, "marshal chat stream error", "event", "assistant.http", "operation", "stream_error_encode", "error_class", "encoding")
 				return
 			}
-			if err := writer.WriteEvent("", "error", body); err != nil {
-				resultStatus = "cancelled"
-				slog.InfoContext(ctx, "chat stream disconnected", "event", "assistant.http", "operation", "stream_error_write", "error_class", "disconnected")
+			writeMu.Lock()
+			_ = writer.WriteEvent("", "progress", encoded)
+			writeMu.Unlock()
+		})
+		if startErr != nil {
+			writeMu.Lock()
+			writeStreamError(writer, startErr, "stream_start")
+			writeMu.Unlock()
+			return
+		}
+		result = startedStream
+	} else {
+		startedStream, err := h.chat.Stream(ctx, in)
+		if err != nil {
+			if httpx.WriteDeadlineError(c, err) {
+				resultStatus = "deadline_exceeded"
+				return
+			}
+			if errors.Is(err, usecase.ErrConversationForbidden) {
+				resultStatus = "forbidden"
+				writeError(c, consts.StatusForbidden, "conversation is not accessible")
+				return
+			}
+			resultStatus = "error"
+			slog.ErrorContext(ctx, "chat stream failed", "event", "assistant.http", "operation", "stream_start", "error_class", chatErrorClass(err))
+			writeError(c, consts.StatusInternalServerError, "chat failed")
+			return
+		}
+		result = startedStream
+		c.Header("X-Conversation-ID", result.SessionID)
+		writer = sse.NewWriter(c)
+	}
+
+	route = result.Route
+	defer result.Stream.Close()
+
+	for {
+		chunk, err := result.Stream.Recv()
+		if errors.Is(err, io.EOF) {
+			if cs, ok := result.Stream.(usecase.CitedStream); ok {
+				if cits := cs.Citations(); len(cits) > 0 {
+					if encoded, marshalErr := json.Marshal(cits); marshalErr == nil {
+						writeMu.Lock()
+						_ = writer.WriteEvent("", "citations", encoded)
+						writeMu.Unlock()
+					}
+				}
 			}
 			return
 		}
-		if err := writer.WriteEvent("", "message", []byte(chunk)); err != nil {
+		if err != nil {
+			writeMu.Lock()
+			writeStreamError(writer, err, "stream_read")
+			writeMu.Unlock()
+			return
+		}
+		writeMu.Lock()
+		writeErr := writer.WriteEvent("", "message", []byte(chunk))
+		writeMu.Unlock()
+		if writeErr != nil {
 			resultStatus = "cancelled"
 			slog.InfoContext(ctx, "chat stream disconnected", "event", "assistant.http", "operation", "stream_write", "error_class", "disconnected")
 			return

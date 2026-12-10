@@ -29,10 +29,10 @@ func (c AsyncMemoryConfig) withDefaults() AsyncMemoryConfig {
 		c.Capacity = 256
 	}
 	if c.LeaseTTL <= 0 {
-		c.LeaseTTL = 30 * time.Second
+		c.LeaseTTL = 45 * time.Second
 	}
 	if c.JobTimeout <= 0 {
-		c.JobTimeout = 15 * time.Second
+		c.JobTimeout = 25 * time.Second
 	}
 	return c
 }

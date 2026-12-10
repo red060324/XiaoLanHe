@@ -24,7 +24,7 @@ func TestChatRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result != (ChatResult{SessionID: "session", Answer: "hello", CreatedAt: now}) {
+		if result.SessionID != "session" || result.Answer != "hello" || !result.CreatedAt.Equal(now) || result.Route != "" {
 			t.Fatalf("unexpected result: %#v", result)
 		}
 		want := []string{"find:session:42", "context:40", "save:user:hi:", "generate:hi:", "save:assistant:hello:model"}

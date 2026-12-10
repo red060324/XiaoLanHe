@@ -207,6 +207,7 @@ type advancedStream struct {
 	ttftMS        int64
 	evidenceCount int
 	hasPlan       bool
+	progress      []legacy.ProgressEvent
 	cancel        context.CancelFunc
 	ttftOnce      sync.Once
 	closeOnce     sync.Once
@@ -214,6 +215,17 @@ type advancedStream struct {
 }
 
 func (s *advancedStream) Route() string { return s.route }
+
+func (s *advancedStream) Citations() []legacy.Citation {
+	if cs, ok := s.AnswerStream.(legacy.CitedStream); ok {
+		return cs.Citations()
+	}
+	return nil
+}
+
+func (s *advancedStream) Progress() []legacy.ProgressEvent {
+	return append([]legacy.ProgressEvent(nil), s.progress...)
+}
 func (s *advancedStream) Recv() (string, error) {
 	chunk, err := s.AnswerStream.Recv()
 	if err == nil && chunk != "" {

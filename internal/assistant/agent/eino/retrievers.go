@@ -2,8 +2,10 @@ package eino
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
 	community "github.com/red060324/XiaoLanHe/internal/community/usecase"
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
@@ -63,7 +65,7 @@ func (a *WebAdapter) SearchWeb(ctx context.Context, query string) ([]legacy.Evid
 		items = append(items, legacy.Evidence{
 			Source:  src,
 			Title:   item.Title,
-			Content: item.Snippet,
+			Content: item.EffectiveExcerpt(),
 			URL:     item.URL,
 			Score:   0.5,
 		})
@@ -71,5 +73,61 @@ func (a *WebAdapter) SearchWeb(ctx context.Context, query string) ([]legacy.Evid
 	return items, nil
 }
 
+func (a *WebAdapter) SearchWebDetailed(ctx context.Context, query string, limit int) ([]assistant.DeepWebSearchItem, error) {
+	if a.search == nil {
+		return nil, nil
+	}
+	resp, err := a.search.RunWithLimit(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]assistant.DeepWebSearchItem, 0, len(resp.Items))
+	for _, item := range resp.Items {
+		src := item.Source
+		if src == "" {
+			src = "web"
+		}
+		items = append(items, assistant.DeepWebSearchItem{
+			Title:       item.Title,
+			URL:         item.URL,
+			Excerpt:     item.EffectiveExcerpt(),
+			SiteName:    item.SiteName,
+			PublishedAt: item.PublishedAt,
+			Source:      src,
+		})
+	}
+	return items, nil
+}
+
+type WebPageFetchAdapter struct {
+	fetcher webfetch.Fetcher
+}
+
+func NewWebPageFetchAdapter(fetcher webfetch.Fetcher) *WebPageFetchAdapter {
+	return &WebPageFetchAdapter{fetcher: fetcher}
+}
+
+func (a *WebPageFetchAdapter) FetchPage(ctx context.Context, targetURL string) (assistant.WebPageDocument, error) {
+	if a == nil || a.fetcher == nil {
+		return assistant.WebPageDocument{}, webfetch.ErrFetchUnavailable
+	}
+	doc, err := a.fetcher.Fetch(ctx, targetURL)
+	if err != nil {
+		if errors.Is(err, webfetch.ErrBlockedURL) {
+			return assistant.WebPageDocument{}, assistant.ErrBlockedWebPageURL
+		}
+		return assistant.WebPageDocument{}, err
+	}
+	return assistant.WebPageDocument{
+		URL:       doc.URL,
+		Title:     doc.Title,
+		Markdown:  doc.Markdown,
+		Provider:  doc.Provider,
+		Truncated: doc.Truncated,
+	}, nil
+}
+
 var _ assistant.ForumRetriever = (*ForumAdapter)(nil)
 var _ assistant.WebRetriever = (*WebAdapter)(nil)
+var _ assistant.DeepWebSearcher = (*WebAdapter)(nil)
+var _ assistant.WebPageFetcher = (*WebPageFetchAdapter)(nil)

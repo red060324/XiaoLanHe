@@ -1,13 +1,42 @@
 const DEFAULT_API_BASE_URL = '';
 
+export type CitationItem = {
+  index: number;
+  id: string;
+  source: string;
+  title: string;
+  url?: string;
+  domain?: string;
+  snippet?: string;
+};
+
+export type SearchProgressEvent = {
+  stepId: string;
+  phase: string;
+  status: string;
+  round: number;
+  title: string;
+  detail?: string;
+  domain?: string;
+  count?: number;
+};
+
+export type StreamChatCallbacks = {
+  onProgress?: (event: SearchProgressEvent) => void;
+  onCitations?: (citations: CitationItem[]) => void;
+};
+
 export type ChatMessageRequest = {
   sessionId?: string;
   message: string;
+  deepSearch?: boolean;
 };
 
 export type ChatMessageResponse = {
   sessionId: string;
   answer: string;
+  citations?: CitationItem[];
+  progress?: SearchProgressEvent[];
   createdAt: string;
 };
 
@@ -536,8 +565,9 @@ export async function sendChatMessage(payload: ChatMessageRequest): Promise<Chat
 export async function streamChatMessage(
   payload: ChatMessageRequest,
   onChunk: (chunk: string) => void,
-  signal?: AbortSignal
-): Promise<{ conversationId?: string }> {
+  signal?: AbortSignal,
+  callbacks?: StreamChatCallbacks
+): Promise<{ conversationId?: string; citations?: CitationItem[]; progress?: SearchProgressEvent[] }> {
   const response = await fetch(`${resolveApiBaseUrl()}/api/chat/stream`, {
     method: 'POST',
     headers: {
@@ -560,6 +590,8 @@ export async function streamChatMessage(
   const decoder = new TextDecoder();
   let buffer = '';
   let receivedMessageContent = false;
+  let latestCitations: CitationItem[] | undefined;
+  const progressSteps: SearchProgressEvent[] = [];
   const eventSeparatorPattern = /\r?\n\r?\n/;
 
   function flushEventBlock(block: string) {
@@ -588,6 +620,39 @@ export async function streamChatMessage(
         // Do not expose malformed or non-envelope stream error payloads.
       }
       throw new Error(message);
+    }
+
+    if (eventType === 'progress' && dataLines.length > 0) {
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as SearchProgressEvent | null;
+        if (parsed && typeof parsed.title === 'string') {
+          const existingIndex = parsed.stepId
+            ? progressSteps.findIndex((item) => item.stepId === parsed.stepId)
+            : -1;
+          if (existingIndex >= 0) {
+            progressSteps[existingIndex] = parsed;
+          } else {
+            progressSteps.push(parsed);
+          }
+          callbacks?.onProgress?.(parsed);
+        }
+      } catch {
+        // Ignore malformed progress event frames without failing answer synthesis.
+      }
+      return;
+    }
+
+    if (eventType === 'citations' && dataLines.length > 0) {
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as CitationItem[] | null;
+        if (Array.isArray(parsed)) {
+          latestCitations = parsed;
+          callbacks?.onCitations?.(parsed);
+        }
+      } catch {
+        // Ignore malformed citations frames without dropping streamed answer text.
+      }
+      return;
     }
 
     if (eventType !== 'message' || dataLines.length === 0) {
@@ -630,5 +695,9 @@ export async function streamChatMessage(
   }
 
   const conversationId = response.headers.get('X-Conversation-ID')?.trim();
-  return conversationId ? { conversationId } : {};
+  return {
+    ...(conversationId ? { conversationId } : {}),
+    ...(latestCitations ? { citations: latestCitations } : {}),
+    ...(progressSteps.length > 0 ? { progress: progressSteps } : {})
+  };
 }

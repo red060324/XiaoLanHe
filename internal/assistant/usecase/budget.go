@@ -54,6 +54,13 @@ func (b *Budget) TakeModel(ctx context.Context) error {
 	return b.take(ctx, &b.usage.ModelCalls, b.limit.ModelCalls, ErrModelBudget)
 }
 
+func (b *Budget) TakeModelPreserving(ctx context.Context, reserve int) error {
+	if reserve < 0 {
+		reserve = 0
+	}
+	return b.take(ctx, &b.usage.ModelCalls, max(0, b.limit.ModelCalls-reserve), ErrModelBudget)
+}
+
 func (b *Budget) TakeTool(ctx context.Context) error {
 	return b.take(ctx, &b.usage.ToolCalls, b.limit.ToolCalls, ErrToolBudget)
 }
