@@ -374,66 +374,42 @@ func (h *HTTP) stream(ctx context.Context, c *app.RequestContext) {
 	}
 
 	var (
-		result  usecase.ChatStream
 		writer  *sse.Writer
 		writeMu sync.Mutex
 	)
 
-	if in.DeepSearch {
-		prepared, err := h.chat.PrepareStream(ctx, in)
-		if err != nil {
-			if httpx.WriteDeadlineError(c, err) {
-				resultStatus = "deadline_exceeded"
-				return
-			}
-			if errors.Is(err, usecase.ErrConversationForbidden) {
-				resultStatus = "forbidden"
-				writeError(c, consts.StatusForbidden, "conversation is not accessible")
-				return
-			}
-			resultStatus = "error"
-			slog.ErrorContext(ctx, "chat stream failed", "event", "assistant.http", "operation", "stream_prepare", "error_class", chatErrorClass(err))
-			writeError(c, consts.StatusInternalServerError, "chat failed")
+	prepared, err := h.chat.PrepareStream(ctx, in)
+	if err != nil {
+		if httpx.WriteDeadlineError(c, err) {
+			resultStatus = "deadline_exceeded"
 			return
 		}
-		c.Header("X-Conversation-ID", prepared.SessionID)
-		writer = sse.NewWriter(c)
-		startedStream, startErr := prepared.Start(ctx, func(ev usecase.ProgressEvent) {
-			encoded, marshalErr := json.Marshal(ev)
-			if marshalErr != nil {
-				return
-			}
-			writeMu.Lock()
-			_ = writer.WriteEvent("", "progress", encoded)
-			writeMu.Unlock()
-		})
-		if startErr != nil {
-			writeMu.Lock()
-			writeStreamError(writer, startErr, "stream_start")
-			writeMu.Unlock()
+		if errors.Is(err, usecase.ErrConversationForbidden) {
+			resultStatus = "forbidden"
+			writeError(c, consts.StatusForbidden, "conversation is not accessible")
 			return
 		}
-		result = startedStream
-	} else {
-		startedStream, err := h.chat.Stream(ctx, in)
-		if err != nil {
-			if httpx.WriteDeadlineError(c, err) {
-				resultStatus = "deadline_exceeded"
-				return
-			}
-			if errors.Is(err, usecase.ErrConversationForbidden) {
-				resultStatus = "forbidden"
-				writeError(c, consts.StatusForbidden, "conversation is not accessible")
-				return
-			}
-			resultStatus = "error"
-			slog.ErrorContext(ctx, "chat stream failed", "event", "assistant.http", "operation", "stream_start", "error_class", chatErrorClass(err))
-			writeError(c, consts.StatusInternalServerError, "chat failed")
+		resultStatus = "error"
+		slog.ErrorContext(ctx, "chat stream failed", "event", "assistant.http", "operation", "stream_prepare", "error_class", chatErrorClass(err))
+		writeError(c, consts.StatusInternalServerError, "chat failed")
+		return
+	}
+	c.Header("X-Conversation-ID", prepared.SessionID)
+	writer = sse.NewWriter(c)
+	result, startErr := prepared.Start(ctx, func(ev usecase.ProgressEvent) {
+		encoded, marshalErr := json.Marshal(ev)
+		if marshalErr != nil {
 			return
 		}
-		result = startedStream
-		c.Header("X-Conversation-ID", result.SessionID)
-		writer = sse.NewWriter(c)
+		writeMu.Lock()
+		_ = writer.WriteEvent("", "progress", encoded)
+		writeMu.Unlock()
+	})
+	if startErr != nil {
+		writeMu.Lock()
+		writeStreamError(writer, startErr, "stream_start")
+		writeMu.Unlock()
+		return
 	}
 
 	route = result.Route

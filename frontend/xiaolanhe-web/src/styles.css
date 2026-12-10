@@ -1678,16 +1678,69 @@ button {
 
 .citation-sources-bar {
   margin-top: 14px;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid #e5ecf6;
   display: grid;
   gap: 8px;
 }
 
+.citation-sources-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid #dce6f5;
+  border-radius: 10px;
+  background: #f8fbff;
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.citation-sources-toggle:hover {
+  background: #eef5ff;
+  border-color: #93b4eb;
+}
+
 .citation-sources-heading {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
-  color: #475569;
+  color: #334155;
+  flex-shrink: 0;
+}
+
+.citation-sources-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.citation-preview-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2ecf9;
+  color: #1e40af;
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.citation-preview-more {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.citation-sources-chevron {
+  color: #64748b;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 
 .citation-sources-list {

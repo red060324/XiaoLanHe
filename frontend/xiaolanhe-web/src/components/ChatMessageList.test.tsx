@@ -98,7 +98,7 @@ describe('ChatMessageList', () => {
 
     view.rerender(<ChatMessageList messages={streamingAnswerMessages} loading={false} />);
 
-    const collapsedToggle = screen.getByRole('button', { name: /已完成深度检索/ });
+    const collapsedToggle = screen.getByRole('button', { name: /思考与检索过程/ });
     expect(collapsedToggle).toHaveAttribute('aria-expanded', 'false');
 
     // Manual toggle re-opens the trace panel.
@@ -114,6 +114,37 @@ describe('ChatMessageList', () => {
 
     expect(screen.queryByRole('link', { name: '引用 2：不安全协议来源' })).toBeNull();
     expect(screen.getByLabelText('引用 2：不安全协议来源')).toBeInTheDocument();
-    expect(screen.getByText('参考来源（2）')).toBeInTheDocument();
+
+    // Bottom citation sources bar defaults collapsed and expands on click.
+    const sourcesToggle = screen.getByRole('button', { name: /参考来源（2）/ });
+    expect(sourcesToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(sourcesToggle);
+    expect(sourcesToggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('normalizes glued asterisk bullets and 4-space indented sub-bullets without leaking raw cite links into code blocks', () => {
+    const messages: ConversationMessage[] = [
+      {
+        id: 'a-fmt',
+        role: 'assistant',
+        content:
+          '3. 排位赛与计分系统* 段位结构：排位赛共分为6个大段 [1]。\n    * 比赛早期的击杀比晚期更有价值 [1]。 * 仅靠缩圈苟到前5名获得的RP极少 [1]。',
+        citations: [
+          {
+            index: 1,
+            id: 'ev_1',
+            source: 'web',
+            title: 'Apex 核心机制',
+            url: 'https://sovisgames.com/zh/posts/apex-legends-core-mechanics/',
+            domain: 'sovisgames.com'
+          }
+        ]
+      }
+    ];
+
+    const { container } = render(<ChatMessageList messages={messages} loading={false} />);
+    expect(container.textContent).not.toContain('#xlh-cite-');
+    expect(container.querySelector('pre')).toBeNull();
+    expect(screen.getAllByRole('link', { name: '引用 1：Apex 核心机制' })).toHaveLength(3);
   });
 });

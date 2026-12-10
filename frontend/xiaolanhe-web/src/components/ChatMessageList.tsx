@@ -75,23 +75,40 @@ function injectCitationLinks(markdown: string, citations?: CitationItem[]): stri
 }
 
 function normalizeAssistantContent(content: string): string {
-  return content
+  const normalized = content
     .replace(/\r\n/g, '\n')
-    .replace(/\u00a0/g, ' ')
-    .replace(/(^|\n)\s*(#{1,6})\s*\n+\s*(\d+\.\s*[^\n]+)/g, '$1$2 $3')
-    .replace(/(^|\n)\s*(#{1,6})\s*\n+\s*([^\n#-][^\n]*)/g, '$1$2 $3')
-    .replace(/(^|\n)\s*(#{1,6})\s*([^\s#][^\n]*)/g, '$1$2 $3')
-    .replace(/(^|\n)\s*(\d+)\.\s*([^\n]{1,40})(?=\n(?:- |\* |\d+\.|$))/g, '$1### $2. $3')
-    .replace(/(^|\n)\s*(\d+)\.\s*([^\n]+)/g, '$1$2. $3')
-    .replace(/([^\n])\n(#{1,6}\s)/g, '$1\n\n$2')
-    .replace(/([。！？：:])\s*(#{1,6}\s)/g, '$1\n\n$2')
-    .replace(/([。！？])\s*(-\s+\*\*|- |\d+\.\s)/g, '$1\n$2')
-    .replace(/([^\n])\n(-\s+\*\*)/g, '$1\n\n$2')
-    .replace(/([^\n])\n(-\s)/g, '$1\n\n$2')
-    .replace(/([：:])\n(?=-\s)/g, '$1\n\n')
-    .replace(/([：:])\n(?=\d+\.\s)/g, '$1\n\n')
-    .replace(/([：:])\s+(-\s)/g, '$1\n\n$2')
-    .replace(/([：:])\s+(\d+\.\s)/g, '$1\n\n$2')
+    .replace(/\u00a0/g, ' ');
+
+  // Normalize outside fenced code blocks so real code blocks are untouched while
+  // glued `* ` bullets and accidental 4-space indented list items never turn into <pre><code>.
+  const segments = normalized.split(/(```[\s\S]*?```)/g);
+  return segments
+    .map((segment, idx) => {
+      if (idx % 2 === 1) {
+        return segment;
+      }
+      return segment
+        .replace(/(^|\n)\s*(#{1,6})\s*\n+\s*(\d+\.\s*[^\n]+)/g, '$1$2 $3')
+        .replace(/(^|\n)\s*(#{1,6})\s*\n+\s*([^\n#-][^\n]*)/g, '$1$2 $3')
+        .replace(/(^|\n)\s*(#{1,6})\s*([^\s#][^\n]*)/g, '$1$2 $3')
+        // Split inline "* " bullets accidentally glued to headings or sentences (e.g. "3. 排位赛* 段位结构：")
+        .replace(/([^\n\s*])(\*\s+(?:\*\*[^*\n]+\*\*|[^*\n]{1,24}[：:]))/g, '$1\n\n$2')
+        .replace(/([。！？\])】])\s+(\*\s+(?:\*\*[^*\n]+\*\*|[^*\n]+))/g, '$1\n$2')
+        .replace(/(^|\n)\s*(\d+)\.\s*([^\n]{1,40})(?=\n(?:- |\* |\d+\.|$))/g, '$1### $2. $3')
+        .replace(/(^|\n)\s*(\d+)\.\s*([^\n]+)/g, '$1$2. $3')
+        // Collapse 4+ leading spaces on list items to 2-space nested list indentation so CommonMark does not parse them as indented code blocks.
+        .replace(/(^|\n)[ \t]{4,}([-*] |\d+\.\s)/g, '$1  $2')
+        .replace(/([^\n])\n(#{1,6}\s)/g, '$1\n\n$2')
+        .replace(/([。！？：:])\s*(#{1,6}\s)/g, '$1\n\n$2')
+        .replace(/([。！？])\s*(-\s+\*\*|- |\d+\.\s)/g, '$1\n$2')
+        .replace(/([^\n])\n([-*]\s+\*\*)/g, '$1\n\n$2')
+        .replace(/([^\n])\n([-*]\s)/g, '$1\n$2')
+        .replace(/([：:])\n(?=[-*]\s)/g, '$1\n\n')
+        .replace(/([：:])\n(?=\d+\.\s)/g, '$1\n\n')
+        .replace(/([：:])\s+([-*]\s)/g, '$1\n\n$2')
+        .replace(/([：:])\s+(\d+\.\s)/g, '$1\n\n$2');
+    })
+    .join('')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -111,12 +128,12 @@ function SearchProgressPanel({
   const latestStep = steps[steps.length - 1];
 
   const headerLabel = isRetrieving
-    ? latestStep?.title ?? '正在启动深度搜索…'
+    ? latestStep?.title ?? '正在思考与检索资料…'
     : isStreaming
-      ? `深度检索完成，正在撰写回答（${steps.length} 步）`
+      ? `检索完成，正在撰写回答（${steps.length} 步）`
       : pageCount > 0
-        ? `已完成深度检索 · 精读 ${pageCount} 篇网页（共 ${steps.length} 步）`
-        : `已完成深度检索（共 ${steps.length} 步）`;
+        ? `思考与检索过程 · 精读 ${pageCount} 篇网页（共 ${steps.length} 步）`
+        : `思考与检索过程（共 ${steps.length} 步）`;
 
   return (
     <section className={`search-progress-panel ${expanded ? 'expanded' : 'collapsed'}`} aria-label="深度搜索轨迹">
@@ -151,40 +168,62 @@ function SearchProgressPanel({
 }
 
 function CitationSourcesBar({ citations }: { citations: CitationItem[] }) {
-  return (
-    <div className="citation-sources-bar" aria-label="参考资料来源">
-      <div className="citation-sources-heading">参考来源（{citations.length}）</div>
-      <div className="citation-sources-list">
-        {citations.map((item) => {
-          const external = isSafeExternalUrl(item.url);
-          const inner = (
-            <>
-              <span className="citation-card-top">
-                <span className="citation-card-index">{item.index}</span>
-                <span className="citation-card-source">{sourceBadgeLabel(item)}</span>
-              </span>
-              <strong className="citation-card-title">{item.title}</strong>
-              {item.snippet ? <span className="citation-card-snippet">{item.snippet}</span> : null}
-            </>
-          );
+  const [expanded, setExpanded] = useState(false);
+  const previewDomains = Array.from(
+    new Set(citations.map((item) => item.domain || sourceBadgeLabel(item)))
+  ).slice(0, 3);
+  const remainingCount = Math.max(0, citations.length - previewDomains.length);
 
-          return external ? (
-            <a
-              key={`${item.id}-${item.index}`}
-              className="citation-source-card"
-              href={item.url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {inner}
-            </a>
-          ) : (
-            <div key={`${item.id}-${item.index}`} className="citation-source-card internal">
-              {inner}
-            </div>
-          );
-        })}
-      </div>
+  return (
+    <div className={`citation-sources-bar ${expanded ? 'expanded' : 'collapsed'}`} aria-label="参考资料来源">
+      <button
+        type="button"
+        className="citation-sources-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        <span className="citation-sources-heading">参考来源（{citations.length}）</span>
+        <span className="citation-sources-preview">
+          {previewDomains.map((label) => (
+            <span key={label} className="citation-preview-pill">{label}</span>
+          ))}
+          {remainingCount > 0 ? <span className="citation-preview-more">+{remainingCount}</span> : null}
+        </span>
+        <span className="citation-sources-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+      </button>
+      {expanded ? (
+        <div className="citation-sources-list">
+          {citations.map((item) => {
+            const external = isSafeExternalUrl(item.url);
+            const inner = (
+              <>
+                <span className="citation-card-top">
+                  <span className="citation-card-index">{item.index}</span>
+                  <span className="citation-card-source">{sourceBadgeLabel(item)}</span>
+                </span>
+                <strong className="citation-card-title">{item.title}</strong>
+                {item.snippet ? <span className="citation-card-snippet">{item.snippet}</span> : null}
+              </>
+            );
+
+            return external ? (
+              <a
+                key={`${item.id}-${item.index}`}
+                className="citation-source-card"
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {inner}
+              </a>
+            ) : (
+              <div key={`${item.id}-${item.index}`} className="citation-source-card internal">
+                {inner}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 }

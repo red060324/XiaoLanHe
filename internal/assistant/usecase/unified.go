@@ -338,8 +338,44 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 
 	evidenceStore := NewEvidenceStore()
 
+	var (
+		progressMu  sync.Mutex
+		progressLog []legacy.ProgressEvent
+	)
+	emitProgress := func(ev legacy.ProgressEvent) {
+		progressMu.Lock()
+		updated := false
+		for i := range progressLog {
+			if ev.StepID != "" && progressLog[i].StepID == ev.StepID {
+				progressLog[i] = ev
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			progressLog = append(progressLog, ev)
+		}
+		progressMu.Unlock()
+		if input.OnProgress != nil {
+			input.OnProgress(ev)
+		}
+	}
+	snapshotProgress := func() []legacy.ProgressEvent {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		return append([]legacy.ProgressEvent(nil), progressLog...)
+	}
+
 	// Tier 1: Authoritative catalog fact & fuzzy disambiguation (short-circuits LightRAG).
 	if decision.Tier == entity.TierCatalogFact {
+		emitProgress(legacy.ProgressEvent{
+			StepID: "t1-catalog",
+			Phase:  "search",
+			Status: "running",
+			Round:  1,
+			Title:  "正在查询站内游戏目录与实时价格…",
+			Detail: firstNonEmpty(decision.TargetGameQuery, decision.ConfirmCandidateSlug),
+		})
 		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, eff, input.UserID, working, evidenceStore)
 		if catErr != nil {
 			cancel()
@@ -348,12 +384,42 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		if a.workingState != nil && input.SessionKey != "" {
 			_ = a.workingState.SaveWorkingState(runCtx, input.SessionKey, updatedWorking)
 		}
+		emitProgress(legacy.ProgressEvent{
+			StepID: "t1-catalog",
+			Phase:  "search",
+			Status: "done",
+			Round:  1,
+			Count:  len(catEvidence),
+			Title:  fmt.Sprintf("站内目录核查完成（命中 %d 条资料）", len(catEvidence)),
+		})
 		request.Notes = append(request.Notes, catNotes...)
 		request.Evidence = append(request.Evidence, catEvidence...)
-		return request, budget, runCtx, cancel, decision.Tier, nil, nil
+		return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
 	}
 
 	// Tier 2 & Tier 3: Parallel multi-source retrieval.
+	var queryLabels []string
+	for _, u := range decision.Units {
+		if q := strings.TrimSpace(u.Text); q != "" {
+			queryLabels = append(queryLabels, q)
+		}
+	}
+	emitProgress(legacy.ProgressEvent{
+		StepID: "r1-plan",
+		Phase:  "decompose",
+		Status: "done",
+		Round:  0,
+		Count:  len(decision.Units),
+		Title:  fmt.Sprintf("已完成意图识别与检索规划（%d 条子查询）", len(decision.Units)),
+		Detail: strings.Join(queryLabels, " / "),
+	})
+	emitProgress(legacy.ProgressEvent{
+		StepID: "r1-search",
+		Phase:  "search",
+		Status: "running",
+		Round:  1,
+		Title:  "正在并行检索站内目录、攻略库与联网资料…",
+	})
 	outcome, err := a.retriever.Execute(runCtx, decision.Units, eff, input.UserID, budget, evidenceStore)
 	if err != nil {
 		cancel()
@@ -363,6 +429,13 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	// but was not queried yet, automatically broaden once to web search so valid questions
 	// about games outside the local catalog/KB still get grounded answers.
 	if decision.Tier == entity.TierResearch && len(outcome.Evidence) == 0 && a.config.WebEnabled && !unitsIncludeSource(decision.Units, entity.SourceWeb) && budget.Remaining().ToolCalls > 0 {
+		emitProgress(legacy.ProgressEvent{
+			StepID: "r1-web-fallback",
+			Phase:  "search",
+			Status: "running",
+			Round:  1,
+			Title:  "站内暂无对应记录，正在自动补充联网检索…",
+		})
 		webUnit := entity.QueryUnit{
 			ID:        "q_web_fallback",
 			Text:      firstNonEmpty(decision.ResolvedQuery, input.Message),
@@ -372,15 +445,51 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		if webOut, webErr := a.retriever.Execute(runCtx, []entity.QueryUnit{webUnit}, eff, input.UserID, budget, evidenceStore); webErr == nil && len(webOut.Evidence) > 0 {
 			outcome = mergeRetrievalOutcomes(outcome, webOut, collectRequiredFacets(decision.Units))
 			outcome.AllSourcesFailed = false
+			emitProgress(legacy.ProgressEvent{
+				StepID: "r1-web-fallback",
+				Phase:  "search",
+				Status: "done",
+				Round:  1,
+				Count:  len(webOut.Evidence),
+				Title:  fmt.Sprintf("联网补充检索完成（命中 %d 条资料）", len(webOut.Evidence)),
+			})
+		} else {
+			emitProgress(legacy.ProgressEvent{
+				StepID: "r1-web-fallback",
+				Phase:  "search",
+				Status: "degraded",
+				Round:  1,
+				Title:  "联网补充检索未命中新资料",
+			})
 		}
 	}
+	r1Status := "done"
+	if outcome.Partial || outcome.AllSourcesFailed {
+		r1Status = "degraded"
+	}
+	emitProgress(legacy.ProgressEvent{
+		StepID: "r1-search",
+		Phase:  "search",
+		Status: r1Status,
+		Round:  1,
+		Count:  len(outcome.Evidence),
+		Title:  fmt.Sprintf("多源并行检索完成（命中 %d 条资料）", len(outcome.Evidence)),
+	})
 	if outcome.AllSourcesFailed {
 		RecordAssistantFallback("retrieval", "all_sources_failed")
 		request.Notes = append(request.Notes, ResearchEvidenceUnavailableNote)
-		return request, budget, runCtx, cancel, decision.Tier, nil, nil
+		return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
 	}
 	if len(outcome.MissingFacets) > 0 && a.replan != nil {
 		replanStarted := time.Now()
+		emitProgress(legacy.ProgressEvent{
+			StepID: "r2-replan",
+			Phase:  "evaluate",
+			Status: "running",
+			Round:  2,
+			Title:  fmt.Sprintf("检测到 %d 项信息缺口，正在定向补搜…", len(outcome.MissingFacets)),
+			Detail: strings.Join(outcome.MissingFacets, "、"),
+		})
 		failedSources := make(map[entity.QuerySource]string, len(outcome.SourceErrors))
 		for src, msg := range outcome.SourceErrors {
 			failedSources[entity.QuerySource(src)] = msg
@@ -413,6 +522,14 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			}
 			RecordAssistantEvent("assistant.replan", "replan", "corrective", "ok", "complete", string(decision.Tier), decision.SkillID, replanStarted)
 		}
+		emitProgress(legacy.ProgressEvent{
+			StepID: "r2-replan",
+			Phase:  "evaluate",
+			Status: "done",
+			Round:  2,
+			Count:  len(outcome.Evidence),
+			Title:  fmt.Sprintf("定向补搜完成（累计 %d 条资料）", len(outcome.Evidence)),
+		})
 	}
 	if outcome.Partial {
 		RecordAssistantFallback("retrieval", "partial_source")
@@ -442,7 +559,16 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		}
 	}
 
-	return request, budget, runCtx, cancel, decision.Tier, nil, nil
+	emitProgress(legacy.ProgressEvent{
+		StepID: "r-synthesize",
+		Phase:  "synthesize",
+		Status: "done",
+		Round:  1,
+		Count:  len(request.Evidence),
+		Title:  fmt.Sprintf("检索完成，正在综合 %d 条资料撰写回答", len(request.Evidence)),
+	})
+
+	return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
 }
 
 func (a *UnifiedAssistant) handleCatalogFact(
