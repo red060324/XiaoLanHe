@@ -152,16 +152,12 @@ if [[ "$require_v45" == "true" ]]; then
     (.createdAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")) and
     (.answer | type == "string") and
     (.answer | contains("CI_OPENAI_STUB_ANSWER")) and
-    (.answer | contains("来源：")) and
-    (.answer | contains($source)) and
-    (.answer | contains("LightRAG source"))
+    ((.citations | type == "array") and (.citations | any(.source == "lightrag" and (.title == $source or (.url | contains($source))))))
   ' >/dev/null
 
   stub_stats_after_chat="$(curl --fail --silent --show-error "$XLH_SMOKE_OPENAI_STUB_STATS_URL")"
   jq -e --argjson before "$stub_stats_before" '
     .router_responses == ($before.router_responses + 1) and
-    .tool_call_responses == ($before.tool_call_responses + 1) and
-    .tool_result_responses == ($before.tool_result_responses + 1) and
     .answer_responses == ($before.answer_responses + 1) and
     .embedding_requests > $before.embedding_requests and
     .embedded_inputs > $before.embedded_inputs

@@ -47,6 +47,7 @@ import (
 	ordermysql "github.com/red060324/XiaoLanHe/internal/order/repository/mysql"
 	order "github.com/red060324/XiaoLanHe/internal/order/usecase"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	promotionentry "github.com/red060324/XiaoLanHe/internal/promotion/entry"
 	promotionmysql "github.com/red060324/XiaoLanHe/internal/promotion/repository/mysql"
 	promotion "github.com/red060324/XiaoLanHe/internal/promotion/usecase"
@@ -59,6 +60,22 @@ func main() {
 	if err != nil {
 		slog.Error("load configuration", "error", err)
 		os.Exit(1)
+	}
+	slog.SetDefault(slog.New(telemetry.NewTraceContextHandler(slog.NewTextHandler(os.Stderr, nil))))
+	shutdownTelemetry, telErr := telemetry.Setup(context.Background(), telemetry.Config{
+		Enabled:      cfg.Observability.Enabled,
+		OTLPEndpoint: cfg.Observability.OTLPEndpoint,
+		ServiceName:  cfg.Observability.ServiceName,
+		SampleRatio:  cfg.Observability.SampleRatio,
+	})
+	if telErr != nil {
+		slog.Warn("initialize telemetry degraded; continuing with noop tracing", "error", telErr)
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			_ = shutdownTelemetry(shutdownCtx)
+		}()
 	}
 
 	var db *sql.DB

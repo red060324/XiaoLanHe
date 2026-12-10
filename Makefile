@@ -59,6 +59,12 @@ middleware-up:
 middleware-down:
 	docker compose -f deploy/docker-compose.middleware.yml down
 
+observability-up:
+	docker compose -f deploy/docker-compose.observability.yml up --detach
+
+observability-down:
+	docker compose -f deploy/docker-compose.observability.yml down
+
 mysql-static:
 	@go test -count=1 ./internal/adapter/mysql ./internal/adapter/mysqltx ./internal/account/repository/mysql ./internal/assistant/repository/mysql ./internal/catalog/repository/mysql ./internal/community/repository/mysql ./internal/flashsale/repository/mysql ./internal/order/repository/mysql ./internal/promotion/repository/mysql ./migrations/mysql
 

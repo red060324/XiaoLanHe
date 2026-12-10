@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	"github.com/red060324/XiaoLanHe/internal/usecase"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type FallbackSearch struct {
@@ -30,7 +32,17 @@ func (f *FallbackSearch) Search(ctx context.Context, query string) (usecase.WebS
 	return f.SearchWithLimit(ctx, query, 0)
 }
 
-func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limit int) (usecase.WebSearchResult, error) {
+func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limit int) (res usecase.WebSearchResult, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.web_search", attribute.String("search.mode", f.mode))
+	defer func() {
+		span.SetAttributes(
+			attribute.String("search.provider", res.Provider),
+			attribute.Bool("search.degraded", res.Degraded),
+			attribute.Int("search.results", len(res.Items)),
+		)
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if !f.enabled {
 		return usecase.WebSearchResult{Provider: f.mode, Query: query, Note: "Web search is disabled in the current profile."}, nil
 	}
@@ -41,7 +53,7 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 		return usecase.WebSearchResult{Enabled: true, Provider: f.mode, Query: query, Note: "No web search provider is configured."}, nil
 	}
 
-	res, err := runClientWithLimit(ctx, f.primary, query, limit)
+	res, err = runClientWithLimit(ctx, f.primary, query, limit)
 	if err == nil {
 		platformmetrics.Default().RecordWebSearch(res.Provider, "ok")
 		return res, nil

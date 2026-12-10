@@ -14,6 +14,8 @@ import (
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Return ONLY one raw JSON object (no markdown fences, no prose, no unknown fields) matching this exact schema:
@@ -62,8 +64,18 @@ func (n *TriageNode) Triage(
 	allowedModes map[entity.LightRAGMode]bool,
 	webEnabled bool,
 	budget *assistant.Budget,
-) (entity.TriageDecision, string, error) {
-	if err := budget.TakeModel(ctx); err != nil {
+) (decision entity.TriageDecision, fallbackReason string, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.triage", attribute.Bool("web.enabled", webEnabled))
+	defer func() {
+		span.SetAttributes(
+			attribute.String("assistant.tier", string(decision.Tier)),
+			attribute.String("assistant.skill_id", decision.SkillID),
+			attribute.String("assistant.fallback_reason", fallbackReason),
+		)
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
+	if err = budget.TakeModel(ctx); err != nil {
 		return entity.TriageDecision{}, "", err
 	}
 	stateJSON, _ := json.Marshal(workingState)
@@ -86,7 +98,6 @@ func (n *TriageNode) Triage(
 	if err != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "model_error", nil
 	}
-	var decision entity.TriageDecision
 	if decodeErr := decodeTriageJSON(response.Content, &decision); decodeErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_json", nil
 	}

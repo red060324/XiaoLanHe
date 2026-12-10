@@ -39,6 +39,7 @@ type Config struct {
 	ArkSearch               ArkSearchConfig
 	WebFetch                WebFetchConfig
 	DeepSearch              DeepSearchConfig
+	Observability           ObservabilityConfig
 	CookieSecure            bool
 	PublicOrigin            string
 	MetricsToken            string
@@ -75,6 +76,13 @@ type DeepSearchConfig struct {
 	MaxFetchedPages int
 	MaxModelCalls   int
 	MaxToolCalls    int
+}
+
+type ObservabilityConfig struct {
+	Enabled      bool
+	OTLPEndpoint string
+	ServiceName  string
+	SampleRatio  float64
 }
 
 type RedisConfig struct {
@@ -200,6 +208,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	observabilityCfg, err := loadObservability()
+	if err != nil {
+		return Config{}, err
+	}
 	researchTimeout, err := positiveDuration("XLH_RESEARCH_TIMEOUT", "25s")
 	if err != nil {
 		return Config{}, err
@@ -261,6 +273,7 @@ func Load() (Config, error) {
 		ArkSearch:               arkCfg,
 		WebFetch:                webFetchCfg,
 		DeepSearch:              deepSearchCfg,
+		Observability:           observabilityCfg,
 		CookieSecure:            !strings.EqualFold(env("XLH_COOKIE_SECURE", "true"), "false"),
 		PublicOrigin:            strings.TrimRight(os.Getenv("XLH_PUBLIC_ORIGIN"), "/"),
 		MetricsToken:            strings.TrimSpace(os.Getenv("XLH_METRICS_TOKEN")),
@@ -420,6 +433,33 @@ func loadDeepSearch() (DeepSearchConfig, error) {
 		MaxFetchedPages: maxFetched,
 		MaxModelCalls:   maxModelCalls,
 		MaxToolCalls:    maxToolCalls,
+	}, nil
+}
+
+func loadObservability() (ObservabilityConfig, error) {
+	enabled, err := strconv.ParseBool(env("XLH_OTEL_ENABLED", "false"))
+	if err != nil {
+		return ObservabilityConfig{}, errors.New("XLH_OTEL_ENABLED must be true or false")
+	}
+	endpoint := strings.TrimRight(strings.TrimSpace(env("XLH_OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")), "/")
+	parsed, parseErr := url.Parse(endpoint)
+	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return ObservabilityConfig{}, errors.New("XLH_OTEL_EXPORTER_OTLP_ENDPOINT must be an absolute http(s) URL without credentials")
+	}
+	serviceName := strings.TrimSpace(env("XLH_OTEL_SERVICE_NAME", "xiaolanhe"))
+	if serviceName == "" || strings.ContainsAny(serviceName, " \t\r\n") {
+		return ObservabilityConfig{}, errors.New("XLH_OTEL_SERVICE_NAME must be a non-empty token without whitespace")
+	}
+	rawRatio := strings.TrimSpace(env("XLH_OTEL_SAMPLE_RATIO", "1.0"))
+	sampleRatio, err := strconv.ParseFloat(rawRatio, 64)
+	if err != nil || sampleRatio <= 0 || sampleRatio > 1 {
+		return ObservabilityConfig{}, errors.New("XLH_OTEL_SAMPLE_RATIO must be a float in (0, 1]")
+	}
+	return ObservabilityConfig{
+		Enabled:      enabled,
+		OTLPEndpoint: endpoint,
+		ServiceName:  serviceName,
+		SampleRatio:  sampleRatio,
 	}, nil
 }
 

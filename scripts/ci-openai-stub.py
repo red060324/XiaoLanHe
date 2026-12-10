@@ -300,6 +300,31 @@ def _classify_chat(payload: dict[str, Any]) -> tuple[str, str | None, list[dict[
             )
         return "lightrag_extraction", content, None
 
+    if "triage & query planner node" in lowered:
+        triage_json = json.dumps(
+            {
+                "schemaVersion": 2,
+                "tier": "T2_RESEARCH",
+                "intent": "game_guide",
+                "skillId": "research_guide",
+                "skillVersion": "1.0.0",
+                "responseMode": "guide",
+                "resolvedQuery": last_user[:100] or "local guide query",
+                "units": [
+                    {
+                        "id": "q1",
+                        "text": last_user[:90] or "local guide query",
+                        "sources": ["lightrag"],
+                        "lightragMode": "mix",
+                        "freshness": "stable",
+                        "requiredFacets": [],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        return "router", triage_json, None
+
     if "router node" in lowered and "routetype" in lowered:
         return "router", ROUTER_CONTENT, None
 
@@ -309,7 +334,10 @@ def _classify_chat(payload: dict[str, Any]) -> tuple[str, str | None, list[dict[
         or "基于给定证据回答用户" in combined
         or "【主路由】" in combined
     ):
-        return "answer", ANSWER_MARKER, None
+        answer_text = ANSWER_MARKER
+        if 'id="ev_1"' in combined:
+            answer_text = f"{ANSWER_MARKER} [ev_1]"
+        return "answer", answer_text, None
 
     if isinstance(response_format, dict):
         return "lightrag_other", _structured_content(response_format), None
