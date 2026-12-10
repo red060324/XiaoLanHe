@@ -24,8 +24,11 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/platform/httpauth"
 	"github.com/red060324/XiaoLanHe/internal/platform/httpx"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	"github.com/red060324/XiaoLanHe/internal/presenter"
 	"github.com/red060324/XiaoLanHe/internal/usecase"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 const maxRequestBytes = presenter.MaxMessageLength + 1024
@@ -73,7 +76,7 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 		chat:   chat,
 		search: search,
 	}
-	h.server.Use(httpx.RequestIDMiddleware, limitRequestBody())
+	h.server.Use(httpx.RequestIDMiddleware, tracingMiddleware(), limitRequestBody())
 	h.server.GET("/healthz", h.health)
 	h.server.GET("/api/system/ping", h.ping)
 	if chatAuthenticator == nil {
@@ -88,6 +91,31 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 	}
 	registerWeb(h.server, webRoot)
 	return h
+}
+
+func tracingMiddleware() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		path := string(c.Path())
+		if path == "/healthz" || path == "/readyz" || path == "/metrics" {
+			c.Next(ctx)
+			return
+		}
+		method := string(c.Method())
+		spanCtx, span := telemetry.StartSpan(ctx, method+" "+path,
+			attribute.String("http.method", method),
+			attribute.String("http.route", path),
+		)
+		defer span.End()
+		if traceID := telemetry.TraceIDFromContext(spanCtx); traceID != "" {
+			c.Response.Header.Set("X-Trace-Id", traceID)
+		}
+		c.Next(spanCtx)
+		status := c.Response.StatusCode()
+		span.SetAttributes(attribute.Int("http.status_code", status))
+		if status >= 500 {
+			span.SetStatus(codes.Error, "http server error")
+		}
+	}
 }
 
 func requestBodyLimit(requestURI []byte) int {

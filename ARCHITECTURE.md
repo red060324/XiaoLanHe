@@ -147,10 +147,7 @@ contain run/session/user/source identifiers or content. The Eino boundary record
 provider token counts only when the provider returns usage metadata; missing usage is
 reported as unavailable rather than estimated. Application metrics cover Agent,
 model, MySQL, LightRAG storage/fence/pipeline/managed-document behavior, summaries and
-flash-sale admission/transaction/consume/final-guard/recovery/expiry/release. Volume
-bytes, host/process memory and filesystem capacity are deployment metrics collected by
-the host or orchestrator. This release does not install a runtime OpenTelemetry
-exporter or emit spans.
+flash-sale admission/transaction/consume/final-guard/recovery/expiry/release. Volume bytes, host/process memory and filesystem capacity are deployment metrics collected by the host or orchestrator. Optional runtime OpenTelemetry tracing (`XLH_OTEL_ENABLED=true`, `internal/platform/telemetry`) exports bounded HTTP and Agent boundary spans over OTLP/HTTP (e.g. to `deploy/docker-compose.observability.yml` running `grafana/otel-lgtm`) and automatically injects `trace_id`/`span_id` into `slog` records while defaulting to a zero-overhead noop provider when disabled.
 
 The Assistant remains read-only and cannot call Promotion or Order mutation
 UseCases. Coupon claims, orders, sandbox payments, reservations and community

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type PageContent struct {
@@ -77,7 +80,16 @@ func NewChainFetcher(cfg ChainConfig, naive Fetcher, ark Fetcher) *ChainFetcher 
 	}
 }
 
-func (c *ChainFetcher) Fetch(ctx context.Context, targetURL string) (PageContent, error) {
+func (c *ChainFetcher) Fetch(ctx context.Context, targetURL string) (doc PageContent, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.web_fetch")
+	defer func() {
+		span.SetAttributes(
+			attribute.String("fetch.provider", doc.Provider),
+			attribute.Bool("fetch.truncated", doc.Truncated),
+		)
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if c == nil || !c.enabled || len(c.stages) == 0 {
 		return PageContent{}, ErrFetchUnavailable
 	}

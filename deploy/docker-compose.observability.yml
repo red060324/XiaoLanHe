@@ -1,0 +1,19 @@
+services:
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.11.12
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      GF_PATHS_PROVISIONING: /otel-lgtm/grafana/conf/provisioning
+      GF_USERS_DEFAULT_THEME: dark
+      XLH_METRICS_TOKEN: ${XLH_METRICS_TOKEN:-}
+    volumes:
+      - ./observability/otelcol-config.yaml:/otel-lgtm/otelcol-config.yaml:ro
+      - ./observability/grafana/provisioning/dashboards/xiaolanhe.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/xiaolanhe.yaml:ro
+      - ./observability/grafana/dashboards/xiaolanhe-overview.json:/otel-lgtm/grafana/dashboards/xiaolanhe-overview.json:ro
+    restart: unless-stopped

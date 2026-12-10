@@ -10,7 +10,9 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	"github.com/red060324/XiaoLanHe/internal/usecase"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type ModelNodes struct {
@@ -52,7 +54,17 @@ func (m *ModelNodes) Route(ctx context.Context, message, contextText string) (us
 	return usecase.RouteDecision{Route: route, ResponseMode: firstText(payload.ResponseMode, "qa"), NeedLocalKnowledge: route == usecase.RouteEvidence && payload.NeedLocalKnowledge, NeedWeb: route == usecase.RouteEvidence && payload.NeedWebSearch, Queries: queries, Notes: payload.Notes}, nil
 }
 
-func (m *ModelNodes) GenerateAnswer(ctx context.Context, request usecase.AnswerRequest) (usecase.Answer, error) {
+func (m *ModelNodes) GenerateAnswer(ctx context.Context, request usecase.AnswerRequest) (ans usecase.Answer, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.synthesis",
+		attribute.String("assistant.route", string(request.Route)),
+		attribute.String("assistant.response_mode", request.ResponseMode),
+		attribute.Int("assistant.evidence_count", len(request.Evidence)),
+	)
+	defer func() {
+		span.SetAttributes(attribute.Int("assistant.citations_count", len(ans.Citations)))
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	response, err := m.model.Generate(ctx, m.answerMessages(request))
 	if err != nil {
 		return usecase.Answer{}, err
@@ -69,7 +81,14 @@ func (m *ModelNodes) GenerateAnswer(ctx context.Context, request usecase.AnswerR
 }
 
 func (m *ModelNodes) StreamAnswer(ctx context.Context, request usecase.AnswerRequest) (usecase.AnswerStream, error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.synthesis.stream_start",
+		attribute.String("assistant.route", string(request.Route)),
+		attribute.String("assistant.response_mode", request.ResponseMode),
+		attribute.Int("assistant.evidence_count", len(request.Evidence)),
+	)
 	stream, err := m.model.Stream(ctx, m.answerMessages(request))
+	telemetry.RecordError(span, err)
+	span.End()
 	if err != nil {
 		return nil, err
 	}
