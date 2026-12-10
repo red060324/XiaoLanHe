@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
@@ -58,6 +59,7 @@ type UnifiedAssistant struct {
 	triage       TriageAndPlanNode
 	replan       CorrectiveReplanNode
 	deepSearch   *DeepSearchExecutor
+	fastFetcher  WebPageFetcher
 	retriever    *ParallelRetriever
 	catalog      CatalogRetriever
 	answerer     legacy.AnswerNode
@@ -107,6 +109,14 @@ func (a *UnifiedAssistant) WithCorrectiveReplan(node CorrectiveReplanNode) *Unif
 
 func (a *UnifiedAssistant) WithDeepSearch(executor *DeepSearchExecutor) *UnifiedAssistant {
 	a.deepSearch = executor
+	return a
+}
+
+// WithFastWebFetcher attaches a lightweight zero-LLM page fetcher (typically
+// pure-Go naive readability) used in normal T2_RESEARCH to enrich the top 1-2
+// highest-authority web results without incurring cloud fetch or extra LLM calls.
+func (a *UnifiedAssistant) WithFastWebFetcher(fetcher WebPageFetcher) *UnifiedAssistant {
+	a.fastFetcher = fetcher
 	return a
 }
 
@@ -538,6 +548,10 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	if len(outcome.MissingFacets) > 0 {
 		request.Notes = append(request.Notes, fmt.Sprintf("以下方面在本次检索中缺少可靠证据，请在回答中如实说明缺口，不得编造：%s。", strings.Join(outcome.MissingFacets, "、")))
 	}
+	outcome.Evidence = RankAndCapWebEvidence(outcome.Evidence, 6, 2)
+	if a.fastFetcher != nil && a.config.WebEnabled {
+		outcome.Evidence = a.enrichTopWebEvidence(runCtx, outcome.Evidence, emitProgress)
+	}
 	for _, ev := range outcome.Evidence {
 		request.Evidence = append(request.Evidence, legacy.Evidence{
 			ID:      ev.ID,
@@ -763,6 +777,131 @@ func mergeRetrievalOutcomes(base, retry RetrievalOutcome, requiredFacets []strin
 	}
 	_, merged.MissingFacets = EvaluateFacetCoverage(requiredFacets, merged.Evidence)
 	return merged
+}
+
+const (
+	fastWebEnrichMaxPages  = 2
+	fastWebEnrichTimeout   = 2500 * time.Millisecond
+	fastWebEnrichMaxRunes  = 2500
+	fastWebSkipMinExisting = 600
+)
+
+// enrichTopWebEvidence concurrently fetches readable body excerpts for up to 2
+// highest-authority web evidence items in normal research mode using the fast
+// zero-LLM naive fetcher. Failures or timeouts silently keep the search snippet.
+func (a *UnifiedAssistant) enrichTopWebEvidence(
+	ctx context.Context,
+	evidence []entity.Evidence,
+	emit func(legacy.ProgressEvent),
+) []entity.Evidence {
+	if a.fastFetcher == nil || len(evidence) == 0 {
+		return evidence
+	}
+	targetIndices := make([]int, 0, fastWebEnrichMaxPages)
+	for i, ev := range evidence {
+		if len(targetIndices) >= fastWebEnrichMaxPages {
+			break
+		}
+		if ev.Source != "web" || strings.TrimSpace(ev.URL) == "" {
+			continue
+		}
+		tier, _, _ := SourceAuthority(ev.URL)
+		if tier >= AuthorityTierLowSEO {
+			continue
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(ev.Content)) >= fastWebSkipMinExisting {
+			continue
+		}
+		targetIndices = append(targetIndices, i)
+	}
+	if len(targetIndices) == 0 {
+		return evidence
+	}
+
+	if emit != nil {
+		emit(legacy.ProgressEvent{
+			StepID: "r1-fast-read",
+			Phase:  "read_page",
+			Status: "running",
+			Round:  1,
+			Count:  len(targetIndices),
+			Title:  fmt.Sprintf("正在快速精读高权威网页（%d 篇）…", len(targetIndices)),
+		})
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, fastWebEnrichTimeout)
+	defer cancel()
+
+	out := append([]entity.Evidence(nil), evidence...)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		enriched int
+	)
+	for _, idx := range targetIndices {
+		slot := idx
+		targetURL := out[slot].URL
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			doc, err := a.fastFetcher.FetchPage(fetchCtx, targetURL)
+			if err != nil || strings.TrimSpace(doc.Markdown) == "" {
+				return
+			}
+			excerpt := truncateMarkdownRunes(doc.Markdown, fastWebEnrichMaxRunes)
+			if excerpt == "" {
+				return
+			}
+			mu.Lock()
+			if strings.TrimSpace(doc.Title) != "" && strings.TrimSpace(out[slot].Title) == "" {
+				out[slot].Title = strings.TrimSpace(doc.Title)
+			}
+			out[slot].Content = "[外网权威正文，非站内售价] " + excerpt
+			if out[slot].Score < 0.9 {
+				out[slot].Score = 0.9
+			}
+			enriched++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	if emit != nil {
+		status := "done"
+		title := fmt.Sprintf("高权威网页快速精读完成（成功 %d/%d 篇）", enriched, len(targetIndices))
+		if enriched == 0 {
+			status = "degraded"
+			title = "高权威网页正文受限，已保留搜索摘要"
+		}
+		emit(legacy.ProgressEvent{
+			StepID: "r1-fast-read",
+			Phase:  "read_page",
+			Status: status,
+			Round:  1,
+			Count:  enriched,
+			Title:  title,
+		})
+	}
+	return out
+}
+
+func truncateMarkdownRunes(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || maxRunes <= 0 {
+		return trimmed
+	}
+	if utf8.RuneCountInString(trimmed) <= maxRunes {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	cut := string(runes[:maxRunes])
+	if idx := strings.LastIndex(cut, "\n\n"); idx > len(cut)/2 {
+		return strings.TrimSpace(cut[:idx]) + "\n…"
+	}
+	if idx := strings.LastIndexByte(cut, '\n'); idx > len(cut)/2 {
+		return strings.TrimSpace(cut[:idx]) + "\n…"
+	}
+	return strings.TrimSpace(cut) + "…"
 }
 
 var _ legacy.Assistant = (*UnifiedAssistant)(nil)

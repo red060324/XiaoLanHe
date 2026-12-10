@@ -90,8 +90,13 @@ func (a *ArkFetcher) Fetch(ctx context.Context, targetURL string) (PageContent, 
 		},
 		"input": []map[string]any{
 			{
-				"role":    "user",
-				"content": prompt,
+				"role": "user",
+				"content": []map[string]any{
+					{
+						"type": "input_text",
+						"text": prompt,
+					},
+				},
 			},
 		},
 	}

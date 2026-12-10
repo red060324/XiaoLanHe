@@ -100,8 +100,13 @@ func (a *ArkSearch) SearchWithLimit(ctx context.Context, query string, limit int
 		},
 		"input": []map[string]any{
 			{
-				"role":    "user",
-				"content": prompt,
+				"role": "user",
+				"content": []map[string]any{
+					{
+						"type": "input_text",
+						"text": prompt,
+					},
+				},
 			},
 		},
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -354,7 +355,17 @@ func (e *DeepSearchExecutor) Execute(
 			Detail: fmt.Sprintf("命中 %d 条候选资料", totalHits),
 		})
 
-		// 3) Select top unseen public URLs from search allowlist for full-page reading.
+		// 3) Rerank candidate web URLs by domain authority (Official > Wiki/Media > Community)
+		// before selecting top unseen public URLs for full-page reading.
+		sort.SliceStable(webHits, func(i, j int) bool {
+			ti, si, _ := SourceAuthority(webHits[i].item.URL)
+			tj, sj, _ := SourceAuthority(webHits[j].item.URL)
+			if ti != tj {
+				return ti < tj
+			}
+			return si > sj
+		})
+
 		remainingPageQuota := max(0, e.config.MaxFetchedPages-totalFetchedPages)
 		fetchLimit := min(e.config.PerRoundFetch, remainingPageQuota)
 		if e.fetcher == nil || !e.config.WebEnabled {
@@ -363,14 +374,19 @@ func (e *DeepSearchExecutor) Execute(
 
 		var toFetch []candidateWebHit
 		var summaryOnly []candidateWebHit
+		fetchDomainCount := map[string]int{}
 		for _, cand := range webHits {
 			if attemptedWebURLs[cand.item.URL] {
 				continue
 			}
-			if len(toFetch) < fetchLimit {
+			tier, _, dom := SourceAuthority(cand.item.URL)
+			if len(toFetch) < fetchLimit && fetchDomainCount[dom] < 2 {
 				attemptedWebURLs[cand.item.URL] = true
+				if dom != "" {
+					fetchDomainCount[dom]++
+				}
 				toFetch = append(toFetch, cand)
-			} else if strings.TrimSpace(cand.item.Excerpt) != "" && len(summaryOnly) < 3 {
+			} else if tier < AuthorityTierLowSEO && strings.TrimSpace(cand.item.Excerpt) != "" && len(summaryOnly) < 3 {
 				summaryOnly = append(summaryOnly, cand)
 			}
 		}

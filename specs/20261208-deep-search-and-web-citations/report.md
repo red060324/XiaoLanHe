@@ -61,3 +61,12 @@
   - Verified `POST http://127.0.0.1:8080/api/chat/stream` against live `qwen3.8-flash` (`0.0` structured triage + `0.35` answer synthesis), MySQL 8.4 Catalog, and Redis 7.4 L1 working state: streamed live `[ev_1] -> [1]` inline renumbering followed by `event: citations` JSON (`[{"index":1,"id":"ev_1","source":"catalog",...}]`) and persisted structured metadata into `conversation_message.metadata`.
 - **Volcengine Ark Free Tool Quota Protection**:
   - Preserved **10/10** free Volcengine Ark tool-call trial invocations untouched for interactive browser Deep Search usage.
+
+## 4. Follow-Up Search Quality, Authority Ranking & Citation Density Optimization (2026-12-10)
+- **Ark Responses API Schema & Safe Fallback Diagnostics**: Aligned `internal/adapter/websearch/ark.go` and `internal/adapter/webfetch/ark.go` `input` content payload to official `[{"type":"input_text","text":...}]` format and added sanitized `error_summary` logging in `internal/adapter/websearch/fallback.go` (redacting Bearer tokens) so primary fallback reasons are immediately observable.
+- **Deterministic Source Authority Reranker & Cap (`internal/assistant/usecase/source_authority.go`)**:
+  - Ranked web results by 5 deterministic tiers (`T1 Official` > `T2 Authoritative Wiki/Gaming Media` > `T3 Community` > `T4 General` > `T5 Low-quality SEO / booster farms`), enforced per-domain diversity (`<= 2` per host), filtered low-quality SEO farms when higher-tier sources exist, capped normal `T2_RESEARCH` web evidence to Top 6, and sorted `DeepSearchExecutor` candidate URLs by authority before selecting `PerRoundFetch` pages.
+- **Fast Top-1~2 Zero-LLM `naive` Page Read in Normal `T2_RESEARCH`**:
+  - Wired an optional `naive`-only `WebPageFetcher` (`2.2s` per-page / `2.5s` overall timeout, `2,500`-rune paragraph-boundary excerpt, zero cloud fetch, zero extra LLM calls) into `UnifiedAssistant.enrichTopWebEvidence` so normal research queries read actual body sections from top authoritative pages instead of truncating on 2-sentence SEO intros.
+- **Two-Tier Factuality, Sparse Citations & Follow-Up Triage (`prompts/synthesis.md`, `nodes.go`, `triage_node.go`)**:
+  - Separated strict evidence-bound dynamic/numeric/store facts from stable general gaming framework knowledge, constrained inline citations to at most 1 authoritative `[ev_X]` per claim/paragraph (forbidding stacked `[4][5][7]`), and guided `TriageNode` to turn vague follow-ups like `"说详细点"` into 1–2 entity-rich official/wiki/mechanics queries.

@@ -278,9 +278,19 @@ func main() {
 		slog.Error("create unified assistant", "outcome", "invalid_configuration")
 		os.Exit(1)
 	}
+	fastNaiveFetcher := webfetch.NewNaiveFetcher(webfetch.NaiveConfig{
+		Timeout:       min(cfg.WebFetch.NaiveTimeout, 2200*time.Millisecond),
+		MinValidChars: cfg.WebFetch.MinValidChars,
+	})
+	fastNaiveChain := webfetch.NewChainFetcher(webfetch.ChainConfig{
+		Enabled:     cfg.WebFetch.Enabled,
+		Impls:       []string{"naive"},
+		RawMaxChars: 8000,
+	}, fastNaiveFetcher, nil)
 	unifiedAssistant.WithWorkingState(assistantRedis).
 		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(structuredChatModel)).
-		WithDeepSearch(deepSearchExecutor)
+		WithDeepSearch(deepSearchExecutor).
+		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain))
 	chatService := usecase.NewChat(store, unifiedAssistant)
 	memoryStore := assistantmysql.NewMemoryStore(db)
 	memory, memoryErr := assistantuc.NewMemoryService(

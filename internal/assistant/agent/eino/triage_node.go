@@ -41,7 +41,7 @@ const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Retu
 Tier rules:
 - T0_DIRECT: greeting, test/ping ("test", "你好", "hi"), small talk, clarification, OR general well-known gaming concept/intro questions (e.g. "Apex Legends 是什么", "肉鸽是什么类型") that do not require store price, live patch notes, or detailed walkthrough lookup. MUST set "units": [] and skillId "generic_qa".
 - T1_CATALOG_FACT: exact store price, edition, availability, or ownership query for a game. Set targetGameQuery (or confirmCandidateSlug) and "units": [].
-- T2_RESEARCH: detailed game guide, boss/mechanics, patch notes, latest news, or community discussion. Provide 1-4 units (total unique requiredFacets <= 8). Include "web" in sources when webEnabled is true and external/latest info helps. Only set lightragMode ("mix"|"hybrid"|"local"|"global") when "lightrag" is in sources.
+- T2_RESEARCH: detailed game guide, boss/mechanics, patch notes, latest news, or community discussion. Provide 1-2 focused, entity-rich units for normal questions (up to 4 only for multi-part comparisons; total unique requiredFacets <= 8). For vague follow-ups like "说详细点" or "展开讲讲", resolve the active game/topic from session context into 1-2 targeted official/wiki/mechanics queries (e.g. "<Game> 核心玩法 角色机制 游戏模式 官网/Wiki"). Include "web" in sources when webEnabled is true and external/latest info helps. Only set lightragMode ("mix"|"hybrid"|"local"|"global") when "lightrag" is in sources.
 - T3_PLANNING: ranked game recommendation, comparison, or team build. Provide 1-4 units.
 Resolve pronouns using session context and working state into resolvedQuery.`
 

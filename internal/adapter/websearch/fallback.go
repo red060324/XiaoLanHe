@@ -2,7 +2,9 @@ package websearch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	"github.com/red060324/XiaoLanHe/internal/usecase"
@@ -54,6 +56,7 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 		"event", "assistant.web_search",
 		"mode", f.mode,
 		"outcome", "fallback",
+		"error_summary", sanitizeSearchErr(err),
 	)
 	fbRes, fbErr := runClientWithLimit(ctx, f.fallback, query, limit)
 	if fbErr != nil {
@@ -63,6 +66,26 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 	fbRes.Degraded = true
 	platformmetrics.Default().RecordWebSearch(fbRes.Provider, "fallback_ok")
 	return fbRes, nil
+}
+
+func sanitizeSearchErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	if idx := strings.Index(msg, "Bearer "); idx >= 0 {
+		msg = msg[:idx] + "Bearer [REDACTED]"
+	}
+	if len(msg) > 180 {
+		return msg[:180] + "..."
+	}
+	return msg
 }
 
 func runClientWithLimit(ctx context.Context, client usecase.WebSearchClient, query string, limit int) (usecase.WebSearchResult, error) {
