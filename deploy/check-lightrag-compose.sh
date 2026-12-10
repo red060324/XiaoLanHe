@@ -5,7 +5,7 @@ file=${1:-deploy/docker-compose.lightrag.yml}
 expected_image='ghcr.io/hkuds/lightrag:v1.5.7@sha256:5bdbd524931b011df246fe20888d110cef691e6804c12cde636a2b746d7de27e'
 expected_milvus_image='milvusdb/milvus:v2.6.11'
 expected_etcd_image='quay.io/coreos/etcd:v3.5.25'
-expected_minio_image='minio/minio:RELEASE.2025-09-07T16-13-09Z'
+expected_minio_image='milvusdb/minio:RELEASE.2024-12-18T13-15-44Z'
 for command_name in go; do
   command -v "$command_name" >/dev/null || { echo "$command_name is required" >&2; exit 2; }
 done

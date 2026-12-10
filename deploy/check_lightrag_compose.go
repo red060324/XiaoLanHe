@@ -84,7 +84,7 @@ func checkCompose(document composeFile) error {
 	images := map[string]string{
 		"milvus":       "milvusdb/milvus:v2.6.11",
 		"milvus-etcd":  "quay.io/coreos/etcd:v3.5.25",
-		"milvus-minio": "minio/minio:RELEASE.2025-09-07T16-13-09Z",
+		"milvus-minio": "milvusdb/minio:RELEASE.2024-12-18T13-15-44Z",
 	}
 	for name, expected := range images {
 		if document.Services[name].Image != expected {
