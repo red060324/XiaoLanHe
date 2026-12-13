@@ -61,13 +61,17 @@ describe('App', () => {
     expect(await screen.findByText('没有找到游戏。')).toBeInTheDocument();
   });
 
-  it('exposes every approved destination in responsive navigation', () => {
+  it('exposes every approved destination in responsive navigation and hides commerce entries', () => {
     render(<App />);
 
     const navigation = screen.getByRole('navigation', { name: '主要导航' });
-    for (const name of ['发现游戏', '游戏社区', '优惠商店', '游戏助手', '我的订单', '账号']) {
+    for (const name of ['发现游戏', '游戏社区', '游戏助手', '账号']) {
       expect(within(navigation).getByRole('button', { name })).toBeInTheDocument();
     }
+    for (const hidden of ['优惠商店', '我的订单']) {
+      expect(within(navigation).queryByRole('button', { name: hidden })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: /找优惠/ })).not.toBeInTheDocument();
   });
 
   it('shows the catalog empty state', async () => {
@@ -82,114 +86,6 @@ describe('App', () => {
 
     expect(await screen.findByText('攻略、体验和版本讨论。')).toBeInTheDocument();
     expect(api.listCommunityPosts).toHaveBeenCalledWith('', '');
-  });
-
-  it('opens the public deals and purchase page', async () => {
-    render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /优惠商店/ }));
-
-    expect(await screen.findByText('领取优惠券，按服务器价格创建订单，并使用沙箱支付解锁游戏。')).toBeInTheDocument();
-    expect(api.listDeals).toHaveBeenCalledWith('');
-  });
-
-  it('loads purchasable editions for catalog summaries', async () => {
-    const summary = { id: '1', slug: 'demo', name: 'Demo Game', summary: 'Demo', owned: false };
-    api.listGames.mockResolvedValue([summary]);
-    api.getGame.mockResolvedValue({
-      ...summary,
-      editions: [{
-        id: '12',
-        code: 'standard',
-        name: 'Standard',
-        owned: false,
-        price: { amountMinor: 1999, currency: 'USD', region: 'GLOBAL' }
-      }]
-    });
-    render(<App />);
-
-    fireEvent.click(screen.getByRole('button', { name: /优惠商店/ }));
-
-    expect(await screen.findByRole('button', { name: '购买' })).toBeInTheDocument();
-    expect(api.getGame).toHaveBeenCalledWith('demo');
-  });
-
-  it('keeps commerce loading failures inside the scrollable page stage', async () => {
-    api.listGames.mockResolvedValue([{ id: '1', slug: 'demo', name: 'Demo Game', summary: 'Demo', owned: false }]);
-    api.getGame.mockRejectedValueOnce(new Error('purchase details unavailable'));
-    render(<App />);
-
-    fireEvent.click(screen.getByRole('button', { name: '游戏库' }));
-    await screen.findByRole('button', { name: /Demo Game/ });
-    fireEvent.click(screen.getByRole('button', { name: '优惠商店' }));
-
-    const error = await screen.findByText('purchase details unavailable');
-    const pageStage = error.closest('.page-stage');
-    const commerceHeading = screen.getByRole('heading', { name: '优惠与游戏' });
-    expect(pageStage).not.toBeNull();
-    expect(commerceHeading.closest('.page-stage')).toBe(pageStage);
-    expect(pageStage?.querySelectorAll('.page-stage')).toHaveLength(0);
-  });
-
-  it('reuses the checkout idempotency key after leaving commerce and returning', async () => {
-    const game = {
-      id: '3',
-      slug: 'demo',
-      name: 'Demo',
-      summary: '',
-      owned: false,
-      editions: [{
-        id: '12',
-        code: 'standard',
-        name: 'Standard',
-        owned: false,
-        price: { amountMinor: 1999, currency: 'USD', region: 'GLOBAL' }
-      }]
-    };
-    let rejectFirst!: (reason?: unknown) => void;
-    api.getMe.mockResolvedValue({ id: '7', username: 'player', displayName: 'Player', role: 'user' });
-    api.listGames.mockResolvedValue([game]);
-    api.createOrder
-      .mockReturnValueOnce(new Promise((_resolve, reject) => { rejectFirst = reject; }))
-      .mockResolvedValueOnce({
-        order: {
-          orderNo: 'ord_0123456789abcdef0123456789abcdef',
-          status: 'pending_payment',
-          currency: 'USD',
-          subtotalMinor: 1999,
-          discountMinor: 0,
-          totalMinor: 1999,
-          item: {
-            editionId: '12',
-            gameSlug: 'demo',
-            gameName: 'Demo',
-            editionCode: 'standard',
-            editionName: 'Standard',
-            unitPriceMinor: 1999,
-            region: 'GLOBAL'
-          },
-          createdAt: '2026-09-02T00:00:00Z',
-          updatedAt: '2026-09-02T00:00:00Z'
-        },
-        replayed: true
-      });
-
-    render(<App />);
-
-    await screen.findByRole('button', { name: 'Player' });
-    fireEvent.click(screen.getByRole('button', { name: '优惠商店' }));
-    fireEvent.click(await screen.findByRole('button', { name: '购买' }));
-    await waitFor(() => expect(api.createOrder).toHaveBeenCalledOnce());
-    const firstKey = api.createOrder.mock.calls[0][1];
-
-    fireEvent.click(screen.getByRole('button', { name: '游戏社区' }));
-    await screen.findByRole('heading', { name: '游戏社区' });
-    await act(async () => rejectFirst(new Error('response lost after server commit')));
-
-    fireEvent.click(screen.getByRole('button', { name: '优惠商店' }));
-    fireEvent.click(await screen.findByRole('button', { name: '购买' }));
-
-    await waitFor(() => expect(api.createOrder).toHaveBeenCalledTimes(2));
-    expect(api.createOrder.mock.calls[1][1]).toBe(firstKey);
   });
 
   it('puts an editable suggested question in the composer without sending it', () => {
