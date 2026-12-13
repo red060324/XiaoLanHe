@@ -40,6 +40,7 @@ const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Retu
     }
   ]
 }
+Field note: requiredFacets must be short ASCII snake_case tokens only (e.g. ["mechanics", "modes"]), or empty []. Never put Chinese words inside requiredFacets.
 Tier rules:
 - T0_DIRECT: greeting, test/ping ("test", "你好", "hi"), small talk, clarification, OR general well-known gaming concept/intro questions (e.g. "Apex Legends 是什么", "肉鸽是什么类型") that do not require store price, live patch notes, or detailed walkthrough lookup. MUST set "units": [] and skillId "generic_qa".
 - T1_CATALOG_FACT: exact store price, edition, availability, or ownership query for a game. Set targetGameQuery (or confirmCandidateSlug) and "units": [].
@@ -101,10 +102,169 @@ func (n *TriageNode) Triage(
 	if decodeErr := decodeTriageJSON(response.Content, &decision); decodeErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_json", nil
 	}
+	normalizeTriageDecision(&decision, allowedSources, allowedModes, webEnabled)
 	if validateErr := decision.Validate(allowedSources, allowedModes, webEnabled); validateErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_contract", nil
 	}
 	return decision, "", nil
+}
+
+// normalizeTriageDecision repairs harmless LLM formatting drift (such as Chinese
+// requiredFacets, leftover lightragMode on non-lightrag units, or omitted defaults)
+// before strict contract validation so valid query rewrites are preserved.
+func normalizeTriageDecision(
+	d *entity.TriageDecision,
+	allowedSources map[entity.QuerySource]bool,
+	allowedModes map[entity.LightRAGMode]bool,
+	webEnabled bool,
+) {
+	if d == nil {
+		return
+	}
+	if d.SchemaVersion == 0 {
+		d.SchemaVersion = 2
+	}
+	if strings.TrimSpace(d.SkillVersion) == "" {
+		d.SkillVersion = "1.0.0"
+	}
+	if strings.TrimSpace(d.ResponseMode) == "" {
+		d.ResponseMode = "qa"
+	}
+	d.ResolvedQuery = truncateRunes(strings.TrimSpace(d.ResolvedQuery), 500)
+	if d.Tier == entity.TierDirect {
+		d.Units = nil
+		return
+	}
+	if d.Tier == entity.TierCatalogFact {
+		d.Units = nil
+		return
+	}
+	if len(d.Units) > 4 {
+		d.Units = d.Units[:4]
+	}
+
+	defaultMode := firstAllowedMode(allowedModes)
+	seenText := make(map[string]bool, len(d.Units))
+	seenID := make(map[string]bool, len(d.Units))
+	seenFacets := make(map[string]bool, 8)
+	cleanUnits := make([]entity.QueryUnit, 0, len(d.Units))
+
+	for i, u := range d.Units {
+		text := truncateRunes(strings.TrimSpace(u.Text), 100)
+		if text == "" {
+			continue
+		}
+		lowerText := strings.ToLower(text)
+		if seenText[lowerText] {
+			continue
+		}
+		seenText[lowerText] = true
+		u.Text = text
+
+		id := strings.TrimSpace(u.ID)
+		if !isASCIIToken(id, 32) || seenID[id] {
+			id = fmt.Sprintf("q%d", i+1)
+			for seenID[id] {
+				id += "x"
+			}
+		}
+		seenID[id] = true
+		u.ID = id
+
+		if u.Freshness != "stable" && u.Freshness != "recent" {
+			u.Freshness = "stable"
+		}
+
+		// Filter & deduplicate sources against policy.
+		srcSeen := make(map[entity.QuerySource]bool, len(u.Sources))
+		cleanSources := make([]entity.QuerySource, 0, len(u.Sources))
+		hasLightRAG := false
+		for _, s := range u.Sources {
+			if !s.Valid() || !allowedSources[s] || srcSeen[s] || (s == entity.SourceWeb && !webEnabled) {
+				continue
+			}
+			srcSeen[s] = true
+			cleanSources = append(cleanSources, s)
+			if s == entity.SourceLightRAG {
+				hasLightRAG = true
+			}
+		}
+		if len(cleanSources) == 0 {
+			if allowedSources[entity.SourceLightRAG] {
+				cleanSources = append(cleanSources, entity.SourceLightRAG)
+				hasLightRAG = true
+			}
+			if webEnabled && allowedSources[entity.SourceWeb] {
+				cleanSources = append(cleanSources, entity.SourceWeb)
+			}
+		}
+		u.Sources = cleanSources
+
+		if hasLightRAG {
+			if !u.LightRAGMode.Valid() || !allowedModes[u.LightRAGMode] {
+				u.LightRAGMode = defaultMode
+			}
+		} else {
+			u.LightRAGMode = ""
+		}
+
+		// Retain only valid ASCII facet tokens up to the 8-facet contract cap.
+		cleanFacets := make([]string, 0, len(u.RequiredFacets))
+		for _, f := range u.RequiredFacets {
+			trimmed := strings.TrimSpace(f)
+			if !isASCIIToken(trimmed, 32) {
+				continue
+			}
+			key := strings.ToLower(trimmed)
+			if seenFacets[key] || len(seenFacets) >= 8 {
+				continue
+			}
+			seenFacets[key] = true
+			cleanFacets = append(cleanFacets, trimmed)
+		}
+		u.RequiredFacets = cleanFacets
+
+		cleanPlatforms := make([]string, 0, min(len(u.Filters.Platforms), 5))
+		for _, p := range u.Filters.Platforms {
+			trimmed := strings.TrimSpace(p)
+			if isASCIIToken(trimmed, 32) && len(cleanPlatforms) < 5 {
+				cleanPlatforms = append(cleanPlatforms, trimmed)
+			}
+		}
+		u.Filters.Platforms = cleanPlatforms
+		if !isASCIIToken(strings.TrimSpace(u.Filters.Region), 16) {
+			u.Filters.Region = ""
+		}
+		if !isASCIIToken(strings.TrimSpace(u.Filters.GameCode), 64) {
+			u.Filters.GameCode = ""
+		}
+
+		cleanUnits = append(cleanUnits, u)
+	}
+	d.Units = cleanUnits
+}
+
+func firstAllowedMode(allowedModes map[entity.LightRAGMode]bool) entity.LightRAGMode {
+	for _, m := range []entity.LightRAGMode{entity.LightRAGMix, entity.LightRAGHybrid, entity.LightRAGLocal, entity.LightRAGGlobal} {
+		if allowedModes[m] {
+			return m
+		}
+	}
+	return entity.LightRAGMix
+}
+
+func isASCIIToken(value string, maxLen int) bool {
+	if value == "" || len(value) > maxLen {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeTriageJSON(raw string, destination any) error {
