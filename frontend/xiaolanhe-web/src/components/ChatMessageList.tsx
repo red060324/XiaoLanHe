@@ -51,6 +51,20 @@ function phaseIcon(phase: string, status: string): string {
   }
 }
 
+function stripStreamingCitations(markdown: string): string {
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return segments
+    .map((segment, idx) => {
+      if (idx % 2 === 1) {
+        return segment;
+      }
+      return segment
+        .replace(/ ?\[[1-9][0-9]*\](?!\()/g, '')
+        .replace(/ ?\[(?:[1-9][0-9]*)?$/g, '');
+    })
+    .join('');
+}
+
 function injectCitationLinks(markdown: string, citations?: CitationItem[]): string {
   if (!citations || citations.length === 0) {
     return markdown;
@@ -247,7 +261,9 @@ export default function ChatMessageList({ messages, loading }: Props) {
             ? message.deepSearch
               ? '正在深度检索与阅读网页资料…'
               : '正在生成…'
-            : injectCitationLinks(normalizeAssistantContent(message.content), citations);
+            : isStreamingAssistant
+              ? stripStreamingCitations(normalizeAssistantContent(message.content))
+              : injectCitationLinks(normalizeAssistantContent(message.content), citations);
 
         return (
           <article
@@ -326,7 +342,7 @@ export default function ChatMessageList({ messages, loading }: Props) {
                       {markdownText}
                     </Streamdown>
                   </div>
-                  {citations.length > 0 ? <CitationSourcesBar citations={citations} /> : null}
+                  {!isStreamingAssistant && citations.length > 0 ? <CitationSourcesBar citations={citations} /> : null}
                 </>
               ) : (
                 <div className="message-text">{message.content}</div>
