@@ -520,7 +520,10 @@ export default function App() {
               ...conversation,
               messages: conversation.messages.map((message) =>
                 message.id === messageId
-                  ? { ...message, feedback: { rating, ...(reason ? { reason } : {}) } }
+                  ? {
+                      ...message,
+                      feedback: rating === 'none' ? undefined : { rating, ...(reason ? { reason } : {}) }
+                    }
                   : message
               )
             }

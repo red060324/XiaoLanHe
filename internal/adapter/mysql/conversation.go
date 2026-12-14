@@ -275,6 +275,20 @@ func (s *ConversationStore) SaveFeedback(ctx context.Context, in usecase.ChatFee
 	return nil
 }
 
+func (s *ConversationStore) DeleteFeedback(ctx context.Context, sessionID, messageID string) error {
+	const query = `DELETE FROM chat_feedback WHERE session_key = ? AND message_id = ?`
+	_, err := mysqltx.Run(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		if _, execErr := tx.ExecContext(ctx, query, sessionID, messageID); execErr != nil {
+			return struct{}{}, execErr
+		}
+		return struct{}{}, nil
+	})
+	if err != nil {
+		return fmt.Errorf("delete chat feedback: %w", err)
+	}
+	return nil
+}
+
 type StoredConversationMessage struct {
 	MessageKey string
 	Role       string

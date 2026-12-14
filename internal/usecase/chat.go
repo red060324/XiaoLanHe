@@ -33,6 +33,7 @@ type ChatFeedbackInput struct {
 
 type FeedbackStore interface {
 	SaveFeedback(ctx context.Context, in ChatFeedbackInput) error
+	DeleteFeedback(ctx context.Context, sessionID, messageID string) error
 }
 
 var ErrInvalidFeedback = errors.New("invalid chat feedback")
@@ -136,6 +137,12 @@ func (c *Chat) SubmitFeedback(ctx context.Context, in ChatFeedbackInput) error {
 
 	if in.MessageID == "" || len(in.MessageID) > 64 || len(in.SessionID) > 64 {
 		return ErrInvalidFeedback
+	}
+	if in.Rating == "none" || in.Rating == "clear" {
+		if store, ok := c.store.(FeedbackStore); ok {
+			return store.DeleteFeedback(ctx, in.SessionID, in.MessageID)
+		}
+		return nil
 	}
 	if in.Rating != "up" && in.Rating != "down" {
 		return ErrInvalidFeedback

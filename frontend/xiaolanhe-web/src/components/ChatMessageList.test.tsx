@@ -175,7 +175,7 @@ describe('ChatMessageList', () => {
 
   it('supports thumbs-up, thumbs-down, and dislike reason feedback after streaming finishes', () => {
     const calls: Array<{ id: string; rating: string; reason?: string }> = [];
-    const onFeedback = (id: string, rating: 'up' | 'down', reason?: string) => {
+    const onFeedback = (id: string, rating: 'up' | 'down' | 'none', reason?: string) => {
       calls.push({ id, rating, reason });
     };
     const baseMsg: ConversationMessage = {
@@ -188,10 +188,20 @@ describe('ChatMessageList', () => {
     const { rerender } = render(<ChatMessageList messages={[baseMsg]} loading={true} onFeedback={onFeedback} />);
     expect(screen.queryByRole('button', { name: '赞同该回答' })).toBeNull();
 
-    // Visible once complete
+    // Visible once complete; clicking again cancels
     rerender(<ChatMessageList messages={[baseMsg]} loading={false} onFeedback={onFeedback} />);
     fireEvent.click(screen.getByRole('button', { name: '赞同该回答' }));
     expect(calls[0]).toEqual({ id: 'a-fb', rating: 'up', reason: '' });
+
+    rerender(
+      <ChatMessageList
+        messages={[{ ...baseMsg, feedback: { rating: 'up' } }]}
+        loading={false}
+        onFeedback={onFeedback}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '赞同该回答' }));
+    expect(calls[1]).toEqual({ id: 'a-fb', rating: 'none', reason: '' });
 
     // Clicking dislike reveals reason chips
     fireEvent.click(screen.getByRole('button', { name: '点踩该回答' }));

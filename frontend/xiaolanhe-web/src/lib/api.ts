@@ -702,7 +702,7 @@ export async function streamChatMessage(
   };
 }
 
-export type ChatFeedbackRating = 'up' | 'down';
+export type ChatFeedbackRating = 'up' | 'down' | 'none';
 export type ChatFeedbackReason = '' | 'inaccurate' | 'missing_source' | 'bad_format' | 'off_topic' | 'other';
 
 export async function submitChatFeedback(payload: {

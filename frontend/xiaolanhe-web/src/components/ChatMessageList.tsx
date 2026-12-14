@@ -296,10 +296,15 @@ function MessageFeedbackBar({
   const [showReasons, setShowReasons] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  function handleRate(rating: ChatFeedbackRating) {
+  function handleRate(rating: 'up' | 'down') {
+    if (current?.rating === rating) {
+      setShowReasons(false);
+      onFeedback(message.id, 'none', '');
+      return;
+    }
     if (rating === 'down') {
       setShowReasons(true);
-      onFeedback(message.id, 'down', current?.reason ?? '');
+      onFeedback(message.id, 'down', '');
     } else {
       setShowReasons(false);
       onFeedback(message.id, 'up', '');

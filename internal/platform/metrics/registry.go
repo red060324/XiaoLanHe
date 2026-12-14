@@ -678,7 +678,7 @@ var (
 	webSearchOutcomes        = vocabulary("ok", "primary_error", "fallback_ok", "fallback_error")
 	webFetchProviders        = vocabulary("naive", "ark", "chain")
 	webFetchOutcomes         = vocabulary("ok", "empty_shell", "error", "ssrf_blocked", "fallback_summary", "extracted")
-	assistantFeedbackRatings = vocabulary("up", "down")
+	assistantFeedbackRatings = vocabulary("up", "down", "none", "clear")
 	assistantFeedbackReasons = vocabulary("none", "inaccurate", "missing_source", "bad_format", "off_topic", "other")
 	modelOperations          = vocabulary("generate", "stream")
 	modelOutcomes            = vocabulary("ok", "error", "cancelled", "deadline")
