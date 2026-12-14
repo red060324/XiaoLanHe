@@ -1,12 +1,20 @@
 import { ComponentPropsWithoutRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
-import type { CitationItem, SearchProgressEvent } from '../lib/api';
+import type { ChatFeedbackRating, ChatFeedbackReason, CitationItem, SearchProgressEvent } from '../lib/api';
 import { ConversationMessage } from '../lib/conversationStore';
 
 type Props = {
   messages: ConversationMessage[];
   loading: boolean;
+  onFeedback?: (messageId: string, rating: ChatFeedbackRating, reason?: ChatFeedbackReason) => void;
 };
+
+const FEEDBACK_REASONS: ReadonlyArray<{ value: ChatFeedbackReason; label: string }> = [
+  { value: 'inaccurate', label: '信息不准确' },
+  { value: 'missing_source', label: '缺少来源' },
+  { value: 'bad_format', label: '排版混乱' },
+  { value: 'off_topic', label: '答非所问' }
+];
 
 const CITE_HASH_PREFIX = '#xlh-cite-';
 
@@ -242,7 +250,71 @@ function CitationSourcesBar({ citations }: { citations: CitationItem[] }) {
   );
 }
 
-export default function ChatMessageList({ messages, loading }: Props) {
+function MessageFeedbackBar({
+  message,
+  onFeedback
+}: {
+  message: ConversationMessage;
+  onFeedback: (messageId: string, rating: ChatFeedbackRating, reason?: ChatFeedbackReason) => void;
+}) {
+  const current = message.feedback;
+  const [showReasons, setShowReasons] = useState(false);
+
+  function handleRate(rating: ChatFeedbackRating) {
+    if (rating === 'down') {
+      setShowReasons(true);
+      onFeedback(message.id, 'down', current?.reason ?? '');
+    } else {
+      setShowReasons(false);
+      onFeedback(message.id, 'up', '');
+    }
+  }
+
+  return (
+    <div className="message-feedback-wrap" aria-label="回答反馈">
+      <div className="message-feedback-bar">
+        <button
+          type="button"
+          className={`feedback-btn ${current?.rating === 'up' ? 'active-up' : ''}`}
+          aria-pressed={current?.rating === 'up'}
+          aria-label="赞同该回答"
+          onClick={() => handleRate('up')}
+        >
+          <span aria-hidden="true">👍</span>
+          <span>有帮助</span>
+        </button>
+        <button
+          type="button"
+          className={`feedback-btn ${current?.rating === 'down' ? 'active-down' : ''}`}
+          aria-pressed={current?.rating === 'down'}
+          aria-label="点踩该回答"
+          onClick={() => handleRate('down')}
+        >
+          <span aria-hidden="true">👎</span>
+          <span>没解决</span>
+        </button>
+        {current ? <span className="feedback-thanks">已记录反馈，谢谢！</span> : null}
+      </div>
+      {showReasons && current?.rating === 'down' ? (
+        <div className="feedback-reason-chips" role="group" aria-label="选择不满意原因">
+          {FEEDBACK_REASONS.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              className={`feedback-reason-chip ${current.reason === item.value ? 'active' : ''}`}
+              aria-pressed={current.reason === item.value}
+              onClick={() => onFeedback(message.id, 'down', item.value)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default function ChatMessageList({ messages, loading, onFeedback }: Props) {
   const lastAssistantMessageId = [...messages].reverse().find((message) => message.role === 'assistant')?.id;
 
   return (
@@ -343,6 +415,9 @@ export default function ChatMessageList({ messages, loading }: Props) {
                     </Streamdown>
                   </div>
                   {!isStreamingAssistant && citations.length > 0 ? <CitationSourcesBar citations={citations} /> : null}
+                  {!isStreamingAssistant && message.content && onFeedback ? (
+                    <MessageFeedbackBar message={message} onFeedback={onFeedback} />
+                  ) : null}
                 </>
               ) : (
                 <div className="message-text">{message.content}</div>

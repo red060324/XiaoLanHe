@@ -24,10 +24,10 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 29 {
+	if len(entries) != 30 {
 		t.Fatalf("migration count=%d", len(entries))
 	}
-	if entries[0].version != "001_create_user_account.sql" || entries[len(entries)-1].version != "029_add_game_aliases.sql" {
+	if entries[0].version != "001_create_user_account.sql" || entries[len(entries)-1].version != "030_create_chat_feedback.sql" {
 		t.Fatalf("range=%s..%s", entries[0].version, entries[len(entries)-1].version)
 	}
 	seen := map[[32]byte]string{}
@@ -39,7 +39,7 @@ func TestLoadMigrations(t *testing.T) {
 		seen[entry.sum] = entry.version
 		all.WriteString(entry.sql)
 	}
-	for _, table := range []string{"user_account", "user_session", "player_profile", "conversation_session", "conversation_message", "game", "game_edition", "game_price", "game_entitlement", "community_post", "community_comment", "community_reaction", "coupon_campaign", "coupon_definition", "coupon_claim", "purchase_order", "purchase_order_item", "payment_record", "flash_sale_scope_lock", "flash_sale_activity", "flash_sale_reservation", "flash_sale_release_job"} {
+	for _, table := range []string{"user_account", "user_session", "player_profile", "conversation_session", "conversation_message", "game", "game_edition", "game_price", "game_entitlement", "community_post", "community_comment", "community_reaction", "coupon_campaign", "coupon_definition", "coupon_claim", "purchase_order", "purchase_order_item", "payment_record", "flash_sale_scope_lock", "flash_sale_activity", "flash_sale_reservation", "flash_sale_release_job", "chat_feedback"} {
 		if !strings.Contains(all.String(), "CREATE TABLE "+table+" ") {
 			t.Errorf("missing table %s", table)
 		}
@@ -76,7 +76,7 @@ func TestCreateTableContractsParseForEmbeddedMigrations(t *testing.T) {
 			t.Errorf("%s produced incomplete contract: %+v", entry.version, contract)
 		}
 	}
-	if createTables != 22 {
+	if createTables != 23 {
 		t.Fatalf("CREATE TABLE migration count=%d", createTables)
 	}
 }

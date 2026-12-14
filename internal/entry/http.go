@@ -82,9 +82,11 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 	if chatAuthenticator == nil {
 		h.server.POST("/api/chat/message", h.message)
 		h.server.POST("/api/chat/stream", h.stream)
+		h.server.POST("/api/chat/feedback", h.feedback)
 	} else {
 		h.server.POST("/api/chat/message", httpauth.Optional(chatAuthenticator), h.message)
 		h.server.POST("/api/chat/stream", httpauth.Optional(chatAuthenticator), h.stream)
+		h.server.POST("/api/chat/feedback", httpauth.Optional(chatAuthenticator), h.feedback)
 	}
 	if search != nil {
 		h.server.GET("/api/search/web", h.searchWeb)
@@ -326,6 +328,49 @@ func (h *HTTP) Spin() { h.server.Spin() }
 
 func (h *HTTP) health(_ context.Context, c *app.RequestContext) {
 	c.JSON(consts.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *HTTP) feedback(ctx context.Context, c *app.RequestContext) {
+	var body struct {
+		SessionID string `json:"sessionId"`
+		MessageID string `json:"messageId"`
+		Rating    string `json:"rating"`
+		Reason    string `json:"reason"`
+		Comment   string `json:"comment"`
+	}
+	if err := json.Unmarshal(c.Request.Body(), &body); err != nil {
+		writeError(c, consts.StatusBadRequest, "invalid feedback payload")
+		return
+	}
+	var userID int64
+	if principal, ok := httpauth.Principal(c); ok {
+		userID = principal.UserID
+	}
+	in := usecase.ChatFeedbackInput{
+		SessionID: body.SessionID,
+		MessageID: body.MessageID,
+		UserID:    userID,
+		Rating:    body.Rating,
+		Reason:    body.Reason,
+		Comment:   body.Comment,
+	}
+	if err := h.chat.SubmitFeedback(ctx, in); err != nil {
+		if errors.Is(err, usecase.ErrInvalidFeedback) {
+			writeError(c, consts.StatusBadRequest, "invalid feedback fields")
+			return
+		}
+		slog.ErrorContext(ctx, "save chat feedback", "error", err)
+		writeError(c, consts.StatusInternalServerError, "failed to save feedback")
+		return
+	}
+	platformmetrics.Default().RecordAssistantFeedback(body.Rating, body.Reason)
+	slog.InfoContext(ctx, "assistant feedback recorded",
+		"event", "assistant.feedback",
+		"request_id", httpx.RequestID(c),
+		"rating", strings.ToLower(strings.TrimSpace(body.Rating)),
+		"reason", strings.ToLower(strings.TrimSpace(body.Reason)),
+	)
+	c.JSON(consts.StatusOK, map[string]any{"ok": true, "rating": strings.ToLower(strings.TrimSpace(body.Rating))})
 }
 
 func (h *HTTP) message(ctx context.Context, c *app.RequestContext) {

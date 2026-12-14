@@ -1,4 +1,9 @@
-import type { CitationItem, SearchProgressEvent } from './api';
+import type { ChatFeedbackRating, ChatFeedbackReason, CitationItem, SearchProgressEvent } from './api';
+
+export type MessageFeedback = {
+  rating: ChatFeedbackRating;
+  reason?: ChatFeedbackReason;
+};
 
 export type ConversationMessage = {
   id: string;
@@ -7,6 +12,7 @@ export type ConversationMessage = {
   deepSearch?: boolean;
   citations?: CitationItem[];
   progress?: SearchProgressEvent[];
+  feedback?: MessageFeedback;
 };
 
 export type ConversationRecord = {

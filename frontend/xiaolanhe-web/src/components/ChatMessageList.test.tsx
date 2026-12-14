@@ -172,4 +172,37 @@ describe('ChatMessageList', () => {
     expect(screen.getByRole('link', { name: '引用 2：Apex Wiki' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /参考来源（2）/ })).toBeInTheDocument();
   });
+
+  it('supports thumbs-up, thumbs-down, and dislike reason feedback after streaming finishes', () => {
+    const calls: Array<{ id: string; rating: string; reason?: string }> = [];
+    const onFeedback = (id: string, rating: 'up' | 'down', reason?: string) => {
+      calls.push({ id, rating, reason });
+    };
+    const baseMsg: ConversationMessage = {
+      id: 'a-fb',
+      role: 'assistant',
+      content: 'Apex Legends 是免费大逃杀射击游戏。'
+    };
+
+    // Hidden while streaming
+    const { rerender } = render(<ChatMessageList messages={[baseMsg]} loading={true} onFeedback={onFeedback} />);
+    expect(screen.queryByRole('button', { name: '赞同该回答' })).toBeNull();
+
+    // Visible once complete
+    rerender(<ChatMessageList messages={[baseMsg]} loading={false} onFeedback={onFeedback} />);
+    fireEvent.click(screen.getByRole('button', { name: '赞同该回答' }));
+    expect(calls[0]).toEqual({ id: 'a-fb', rating: 'up', reason: '' });
+
+    // Clicking dislike reveals reason chips
+    fireEvent.click(screen.getByRole('button', { name: '点踩该回答' }));
+    rerender(
+      <ChatMessageList
+        messages={[{ ...baseMsg, feedback: { rating: 'down' } }]}
+        loading={false}
+        onFeedback={onFeedback}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '信息不准确' }));
+    expect(calls[calls.length - 1]).toEqual({ id: 'a-fb', rating: 'down', reason: 'inaccurate' });
+  });
 });

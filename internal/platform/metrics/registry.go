@@ -164,6 +164,16 @@ func (r *Registry) RecordWebFetch(provider, outcome string) {
 	}, 1)
 }
 
+func (r *Registry) RecordAssistantFeedback(rating, reason string) {
+	if reason == "" {
+		reason = "none"
+	}
+	r.increment("xiaolanhe_assistant_feedback_total", labels{
+		{"rating", bounded(strings.ToLower(rating), assistantFeedbackRatings)},
+		{"reason", bounded(strings.ToLower(reason), assistantFeedbackReasons)},
+	}, 1)
+}
+
 func (r *Registry) ObserveModel(value ModelObservation) {
 	metricLabels := labels{
 		{"operation", bounded(value.Operation, modelOperations)},
@@ -597,6 +607,7 @@ var descriptors = []descriptor{
 	{"xiaolanhe_assistant_l3_extractions_total", "Opt-in L3 background preference extraction outcomes.", "counter"},
 	{"xiaolanhe_assistant_web_search_total", "Bounded external web search provider outcomes.", "counter"},
 	{"xiaolanhe_assistant_web_fetch_total", "Bounded two-layer web page fetch and SSRF outcomes.", "counter"},
+	{"xiaolanhe_assistant_feedback_total", "User thumbs-up and thumbs-down feedback on assistant answers.", "counter"},
 	{"xiaolanhe_assistant_budget_units_total", "Assistant budget units consumed by completed runs.", "counter"},
 	{"xiaolanhe_model_requests_total", "Chat model requests and token-report availability.", "counter"},
 	{"xiaolanhe_model_request_duration_seconds", "Chat model request duration.", "histogram"},
@@ -667,6 +678,8 @@ var (
 	webSearchOutcomes        = vocabulary("ok", "primary_error", "fallback_ok", "fallback_error")
 	webFetchProviders        = vocabulary("naive", "ark", "chain")
 	webFetchOutcomes         = vocabulary("ok", "empty_shell", "error", "ssrf_blocked", "fallback_summary", "extracted")
+	assistantFeedbackRatings = vocabulary("up", "down")
+	assistantFeedbackReasons = vocabulary("none", "inaccurate", "missing_source", "bad_format", "off_topic", "other")
 	modelOperations          = vocabulary("generate", "stream")
 	modelOutcomes            = vocabulary("ok", "error", "cancelled", "deadline")
 	lightragOperations       = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete")

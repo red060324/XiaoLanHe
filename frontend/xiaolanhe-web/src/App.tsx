@@ -3,6 +3,8 @@ import AccountSettings from './components/AccountSettings';
 import CommercePage, { createCommerceIdempotencyKeys } from './components/CommercePage';
 import CommunityPage from './components/CommunityPage';
 import {
+  ChatFeedbackRating,
+  ChatFeedbackReason,
   CitationItem,
   Game,
   SearchProgressEvent,
@@ -13,7 +15,8 @@ import {
   login,
   logout,
   register,
-  streamChatMessage
+  streamChatMessage,
+  submitChatFeedback
 } from './lib/api';
 import {
   buildConversationTitle,
@@ -506,6 +509,29 @@ export default function App() {
 		}
 	}
 
+  function handleMessageFeedback(messageId: string, rating: ChatFeedbackRating, reason?: ChatFeedbackReason) {
+    const convId = activeConversation?.id;
+    const sessionId = activeConversation?.sessionId;
+    if (!convId) return;
+    setConversations((current) =>
+      current.map((conversation) =>
+        conversation.id === convId
+          ? {
+              ...conversation,
+              messages: conversation.messages.map((message) =>
+                message.id === messageId
+                  ? { ...message, feedback: { rating, ...(reason ? { reason } : {}) } }
+                  : message
+              )
+            }
+          : conversation
+      )
+    );
+    void submitChatFeedback({ sessionId, messageId, rating, reason }).catch(() => {
+      // Keep local feedback state even if telemetry endpoint is transiently unreachable.
+    });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await submitMessage();
@@ -583,7 +609,7 @@ export default function App() {
             {hasMessages && activeConversation ? (
               <section className="conversation-stage" aria-label="聊天消息" ref={conversationStageRef}>
                 <Suspense fallback={<div className="message-render-loading" role="status">正在加载对话…</div>}>
-                  <ChatMessageList messages={activeConversation.messages} loading={loading} />
+                  <ChatMessageList messages={activeConversation.messages} loading={loading} onFeedback={handleMessageFeedback} />
                 </Suspense>
               </section>
             ) : null}
