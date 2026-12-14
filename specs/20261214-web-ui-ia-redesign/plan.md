@@ -30,7 +30,11 @@
 4. **Floating Copilot Drawer (`components/AssistantDrawer.tsx`)**:
    - Floating bottom-right launcher button (`✦ 问小蓝盒`) shown whenever `view !== 'assistant'`.
    - Slide-over right drawer reusing `<ChatMessageList />`, deep-search toggle, composer, context pill showing current active game/post + 2–3 contextual quick-ask chips, conversation switcher/new-chat button, and **"展开全屏 ↗"** button (`navigate('assistant')` without aborting stream).
-5. **Assistant Sidebar & Shell (`App.tsx`, `styles.css`)**:
-   - Default `view` changed to `'community'`; topbar simplified to `社区 | 游戏库 | 游戏助手`, `+ 发布`, and unified right-side account entry.
+5. **Assistant Sidebar & Shell (`App.tsx`, `styles.css`, `components/ui/primitives.tsx`)**:
+   - Apply `frontend-design`, `react-best-practices`, and `web-design-guidelines`:
+     - Build reusable UI primitives (`Avatar`, `Badge`, `Icon` wrappers using `lucide-react` vector icons — zero raw character glyphs).
+     - Enforce strict `1160px` container alignment across topbar, community 2-column grid (`minmax(0, 1fr)` feed + `300px` sticky right rail with Copilot quick-ask card & Popular Games card), game library, and post composer (eliminating width mismatches and duplicate `+ 发布` buttons).
+     - Avoid `transition: all`, enforce `font-variant-numeric: tabular-nums` on counts/prices, `line-clamp` on excerpts, `overscroll-behavior: contain` on drawer/sidebar, and `@media (prefers-reduced-motion: reduce)`.
+   - Default `view` changed to `'community'`; topbar simplified to `社区 | 游戏库 | 游戏助手`, single `+ 发帖` CTA, and avatar account pill.
    - Assistant sidebar: collapsed state hides sidebar to `0px` with clean floating top-left expand + new-chat controls; expanded `260px` sidebar displays date-grouped chats (`今天 / 昨天 / 更早`) with hover rename & delete actions.
    - Game Library (`discover`): richer cover gradient/genre card header, and inside `selectedGame` detail view: "✦ 问小蓝盒这款游戏", "+ 发这篇游戏的帖子" (pre-fills `gameId` in `create-post`), and a "社区相关讨论" list for that game.

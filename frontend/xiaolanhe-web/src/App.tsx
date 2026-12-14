@@ -5,6 +5,18 @@ import CommercePage, { createCommerceIdempotencyKeys } from './components/Commer
 import CommunityPage from './components/CommunityPage';
 import PostComposerPage from './components/PostComposerPage';
 import {
+  GameCoverTile,
+  IconArrowLeft,
+  IconCompass,
+  IconGamepad,
+  IconLogOut,
+  IconPenLine,
+  IconSearch,
+  IconSparkles,
+  IconTrash,
+  UserAvatar
+} from './components/ui/primitives';
+import {
   ChatFeedbackRating,
   ChatFeedbackReason,
   CitationItem,
@@ -684,15 +696,17 @@ export default function App() {
   return (
     <div className={`gpt-shell ${view === 'assistant' ? 'assistant-view' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <header className="topbar">
-        <button className="portal-brand" type="button" aria-label="小蓝盒首页" onClick={() => navigate('community')}>
-          <span className="portal-mark" aria-hidden="true" />小蓝盒
-        </button>
+        <div className="topbar-inner">
+          <button className="portal-brand" type="button" aria-label="小蓝盒首页" onClick={() => navigate('community')}>
+            <span className="portal-mark" aria-hidden="true" />
+            <span>小蓝盒</span>
+          </button>
           <nav className="primary-navigation" aria-label="主要导航">
             <button className={`nav-item ${view === 'community' || view === 'create-post' ? 'active' : ''}`} aria-current={view === 'community' ? "page" : undefined} type="button" aria-label="社区" onClick={() => navigate('community')}>
-              <span className="nav-icon">◎</span><span className="nav-label">社区</span>
+              <span className="nav-icon"><IconCompass /></span><span className="nav-label">社区</span>
             </button>
             <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
-              <span className="nav-icon">⌕</span><span className="nav-label">游戏库</span>
+              <span className="nav-icon"><IconGamepad /></span><span className="nav-label">游戏库</span>
             </button>
             {COMMERCE_UI_ENABLED ? (
               <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
@@ -700,7 +714,7 @@ export default function App() {
               </button>
             ) : null}
             <button className={`nav-item primary ${view === 'assistant' ? 'active' : ''}`} aria-current={view === 'assistant' ? "page" : undefined} type="button" aria-label="游戏助手" onClick={() => navigate('assistant')}>
-              <span className="nav-icon"><NewChatIcon /></span><span className="nav-label">游戏助手</span>
+              <span className="nav-icon"><IconSparkles /></span><span className="nav-label">游戏助手</span>
             </button>
             {COMMERCE_UI_ENABLED ? (
               <button className={`nav-item ${view === 'orders' ? 'active' : ''}`} aria-current={view === 'orders' ? "page" : undefined} type="button" aria-label="我的订单" onClick={() => navigate('orders')}>
@@ -708,10 +722,21 @@ export default function App() {
               </button>
             ) : null}
           </nav>
-        <div className="topbar-actions">
-          <button className="topbar-create-btn" type="button" aria-label="发布帖子" onClick={() => openCreatePost()}>+ 发布</button>
-          <button className={`account-entry ${view === 'account' ? 'active' : ''}`} type="button" onClick={() => navigate('account')}>{user?.displayName ?? '登录 / 注册'}</button>
-          {user && view !== 'account' ? <button className="signout-entry" type="button" disabled={authBusy} onClick={() => void signOut()}>退出登录</button> : null}
+          <div className="topbar-actions">
+            <button className="topbar-create-btn" type="button" aria-label="发布帖子" onClick={() => openCreatePost()}>
+              <IconPenLine />
+              <span>发帖</span>
+            </button>
+            <button className={`account-entry ${view === 'account' ? 'active' : ''}`} type="button" onClick={() => navigate('account')}>
+              {user ? <UserAvatar name={user.displayName} size="sm" /> : null}
+              <span>{user?.displayName ?? '登录 / 注册'}</span>
+            </button>
+            {user && view !== 'account' ? (
+              <button className="signout-entry" type="button" title="退出登录" aria-label="退出登录" disabled={authBusy} onClick={() => void signOut()}>
+                <IconLogOut />
+              </button>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -775,7 +800,7 @@ export default function App() {
                                   aria-label={`重命名 ${conversation.title}`}
                                   onClick={() => startRenameConversation(conversation)}
                                 >
-                                  ✎
+                                  <IconPenLine />
                                 </button>
                                 <button
                                   type="button"
@@ -784,7 +809,7 @@ export default function App() {
                                   aria-label={`删除 ${conversation.title}`}
                                   onClick={() => deleteConversationById(conversation.id)}
                                 >
-                                  ×
+                                  <IconTrash />
                                 </button>
                               </div>
                             </>
@@ -857,69 +882,114 @@ export default function App() {
 
         {view === 'discover' ? (
           <section className="page-stage discovery-stage">
-            {!selectedGame ? <div className="discovery-hero">
-              <div>
-                <h1>游戏库</h1>
-                <p>浏览收录游戏目录、查看版本定价与玩家社区讨论。</p>
-                <form className="catalog-search" onSubmit={(event) => { event.preventDefault(); void loadCatalog(catalogQuery); }}>
-                  <label htmlFor="catalog-query">搜索游戏</label>
+            <div className="xlh-container">
+              {!selectedGame ? (
+                <header className="xlh-library-header">
                   <div>
-                    <input id="catalog-query" type="search" value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="输入游戏名称或关键词" />
+                    <h1>游戏库</h1>
+                    <p>浏览收录游戏目录、查看版本定价与玩家社区讨论</p>
+                  </div>
+                  <form className="xlh-library-search" onSubmit={(event) => { event.preventDefault(); void loadCatalog(catalogQuery); }}>
+                    <label htmlFor="catalog-query" className="sr-only">搜索游戏</label>
+                    <IconSearch />
+                    <input id="catalog-query" type="search" aria-label="搜索游戏" value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="搜索游戏名称或关键词…" />
                     <button type="submit">搜索</button>
-                  </div>
-                </form>
-              </div>
-              <div className="hero-art" aria-hidden="true"><i /><i /><i /></div>
-            </div> : null}
-            {!selectedGame ? <h2 className="catalog-heading">游戏目录</h2> : null}
-            {error ? <div className="error-banner" role="alert">{error}</div> : null}
-            {selectedGame ? (
-              <article className="game-detail">
-                <div className="game-detail-topbar">
-                  <button className="text-button" type="button" onClick={() => { setSelectedGame(null); setSelectedGamePosts([]); }}>← 返回游戏库</button>
-                  <div className="game-detail-actions">
-                    <button type="button" className="copilot-inline-btn" onClick={() => askInDrawer(`请介绍一下《${selectedGame.name}》的核心玩法、亮点和版本区别`)}>
-                      ✦ 问小蓝盒这款游戏
+                  </form>
+                </header>
+              ) : null}
+              {error ? <div className="error-banner" role="alert">{error}</div> : null}
+              {selectedGame ? (
+                <article className="xlh-game-detail-grid">
+                  <div className="xlh-game-detail-main">
+                    <button className="xlh-back-link" type="button" onClick={() => { setSelectedGame(null); setSelectedGamePosts([]); }}>
+                      <IconArrowLeft />
+                      <span>返回游戏库</span>
                     </button>
-                    <button type="button" className="secondary-btn" onClick={() => openCreatePost(selectedGame.id)}>
-                      + 发这篇游戏的帖子
-                    </button>
-                  </div>
-                </div>
-                <h1>{selectedGame.name}</h1>
-                <p className="game-detail-summary">{selectedGame.description || selectedGame.summary}</p>
-                <p className="game-detail-meta">{selectedGame.developer || '未知开发商'} · {selectedGame.releaseDate || '待定'}</p>
-                <div className="edition-list">{selectedGame.editions?.map((edition) => <div key={edition.id}><strong>{edition.name}</strong><span>{edition.price ? `${edition.price.currency} ${(edition.price.amountMinor / 100).toFixed(2)}` : '暂未定价'}</span></div>)}</div>
-                <section className="game-related-posts" aria-label="相关社区讨论">
-                  <div className="game-related-header">
-                    <h2>相关社区讨论</h2>
-                    <button type="button" className="text-button" onClick={() => openCreatePost(selectedGame.id)}>去发帖 →</button>
-                  </div>
-                  {selectedGamePosts.length === 0 ? (
-                    <p className="empty-state compact">这款游戏还没有玩家帖子，欢迎抢先分享体验。</p>
-                  ) : (
-                    <div className="game-related-list">
-                      {selectedGamePosts.map((post) => (
-                        <button
-                          key={post.id}
-                          type="button"
-                          className="game-related-post-item"
-                          onClick={() => {
-                            setPendingCommunityPost(post);
-                            navigate('community');
-                          }}
-                        >
-                          <strong>{post.title}</strong>
-                          <span>{post.author.displayName} · 评论 {post.commentCount} · 赞 {post.reactionCounts.like ?? 0}</span>
-                        </button>
-                      ))}
+                    <div className="xlh-game-hero-card">
+                      <GameCoverTile name={selectedGame.name} coverUrl={selectedGame.coverUrl} size="banner" />
+                      <div className="xlh-game-hero-body">
+                        <div className="xlh-game-hero-head">
+                          <div>
+                            <h1>{selectedGame.name}</h1>
+                            <p className="game-detail-meta">{selectedGame.developer || '未知开发商'} · {selectedGame.releaseDate || '发售日期待定'}</p>
+                          </div>
+                          <div className="game-detail-actions">
+                            <button type="button" className="copilot-inline-btn" onClick={() => askInDrawer(`请介绍一下《${selectedGame.name}》的核心玩法、亮点和版本区别`)}>
+                              <IconSparkles />
+                              <span>问小蓝盒这款游戏</span>
+                            </button>
+                            <button type="button" className="secondary-btn" onClick={() => openCreatePost(selectedGame.id)}>
+                              <IconPenLine />
+                              <span>发帖讨论</span>
+                            </button>
+                          </div>
+                        </div>
+                        <p className="game-detail-summary">{selectedGame.description || selectedGame.summary}</p>
+                      </div>
                     </div>
-                  )}
-                </section>
-              </article>
-            ) : catalogLoading || detailLoading ? <p className="empty-state">正在加载游戏目录…</p> : games.length === 0 ? <p className="empty-state">没有找到游戏。</p> : (
-              <div className="game-grid">{games.map((game) => <button className="game-card" type="button" key={game.id} onClick={() => void openGame(game.slug)}><span className="game-cover">{game.name.slice(0, 1)}</span><strong>{game.name}</strong><span>{game.summary || '查看游戏详情'}</span><small>{game.owned ? '已拥有' : formatPrice(game)}</small></button>)}</div>
-            )}
+
+                    <section className="xlh-editions-section" aria-label="版本与参考定价">
+                      <h2>版本与参考价格</h2>
+                      <div className="edition-list">
+                        {selectedGame.editions?.map((edition) => (
+                          <div key={edition.id} className="xlh-edition-row">
+                            <strong>{edition.name}</strong>
+                            <span className="xlh-tabular-price">
+                              {edition.price ? `${edition.price.currency} ${(edition.price.amountMinor / 100).toFixed(2)}` : '暂未定价'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  </div>
+
+                  <aside className="xlh-game-detail-rail" aria-label="相关社区讨论">
+                    <div className="xlh-rail-card">
+                      <div className="xlh-rail-card-head">
+                        <h2>相关社区讨论</h2>
+                        <button type="button" className="xlh-rail-more" onClick={() => openCreatePost(selectedGame.id)}>去发帖 →</button>
+                      </div>
+                      {selectedGamePosts.length === 0 ? (
+                        <p className="empty-state compact">这款游戏还没有玩家帖子，欢迎抢先分享体验。</p>
+                      ) : (
+                        <div className="game-related-list">
+                          {selectedGamePosts.map((post) => (
+                            <button
+                              key={post.id}
+                              type="button"
+                              className="game-related-post-item"
+                              onClick={() => {
+                                setPendingCommunityPost(post);
+                                navigate('community');
+                              }}
+                            >
+                              <strong>{post.title}</strong>
+                              <span>{post.author.displayName} · 评论 {post.commentCount} · 赞 {post.reactionCounts.like ?? 0}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </aside>
+                </article>
+              ) : catalogLoading || detailLoading ? <p className="empty-state">正在加载游戏目录…</p> : games.length === 0 ? <p className="empty-state">没有找到游戏。</p> : (
+                <div className="xlh-game-grid">
+                  {games.map((game) => (
+                    <button className="xlh-library-card" type="button" key={game.id} onClick={() => void openGame(game.slug)}>
+                      <GameCoverTile name={game.name} coverUrl={game.coverUrl} size="banner" />
+                      <div className="xlh-library-card-body">
+                        <strong>{game.name}</strong>
+                        <p>{game.summary || '查看游戏版本价格与玩家讨论'}</p>
+                        <div className="xlh-library-card-foot">
+                          <span>{game.developer || '收录游戏'}</span>
+                          <small className="xlh-tabular-price">{game.owned ? '已拥有' : formatPrice(game)}</small>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         ) : null}
 
@@ -933,6 +1003,11 @@ export default function App() {
             onCreatePost={(prefillId) => openCreatePost(prefillId)}
             onActivePostChange={setActiveCommunityPost}
             onAskAssistant={askInDrawer}
+            onOpenGame={(slug) => {
+              navigate('discover');
+              void openGame(slug);
+            }}
+            onBrowseGames={() => navigate('discover')}
           />
         ) : null}
 

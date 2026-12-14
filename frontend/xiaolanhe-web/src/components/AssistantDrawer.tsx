@@ -1,6 +1,7 @@
 import { FormEvent, KeyboardEvent, lazy, Suspense, useEffect, useRef } from 'react';
 import type { ChatFeedbackRating, ChatFeedbackReason } from '../lib/api';
 import type { ConversationRecord } from '../lib/conversationStore';
+import { IconClose, IconMaximize, IconPlus, IconSparkles } from './ui/primitives';
 
 const ChatMessageList = lazy(() => import('./ChatMessageList'));
 
@@ -93,7 +94,7 @@ export default function AssistantDrawer({
           aria-label="打开游戏助手"
           onClick={onOpen}
         >
-          <span className="copilot-fab-spark" aria-hidden="true">✦</span>
+          <IconSparkles className="copilot-fab-svg" />
           <span>问小蓝盒</span>
           {loading ? <span className="copilot-fab-pulse" aria-label="正在生成中" /> : null}
         </button>
@@ -103,7 +104,9 @@ export default function AssistantDrawer({
         <aside className="copilot-drawer" aria-label="游戏助手侧边抽屉">
           <header className="copilot-drawer-header">
             <div className="copilot-drawer-title">
-              <span className="copilot-fab-spark" aria-hidden="true">✦</span>
+              <span className="copilot-drawer-logo" aria-hidden="true">
+                <IconSparkles />
+              </span>
               <div>
                 <strong>小蓝盒助手</strong>
                 <small>{conversation?.title || '新对话'}</small>
@@ -111,13 +114,15 @@ export default function AssistantDrawer({
             </div>
             <div className="copilot-drawer-actions">
               <button type="button" className="drawer-icon-btn" title="新建对话" aria-label="抽屉内新建对话" onClick={onNewChat}>
-                新对话
+                <IconPlus />
+                <span>新对话</span>
               </button>
               <button type="button" className="drawer-icon-btn" title="展开到全屏助手" aria-label="展开到全屏助手" onClick={onExpandFullScreen}>
-                全屏 ↗
+                <IconMaximize />
+                <span>全屏</span>
               </button>
               <button type="button" className="drawer-icon-btn close" title="收起" aria-label="关闭助手抽屉" onClick={onClose}>
-                ×
+                <IconClose />
               </button>
             </div>
           </header>

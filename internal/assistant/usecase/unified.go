@@ -564,12 +564,24 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	}
 
 	// Tier 3: Deterministic hard-constraint filtering for game recommendations.
+	// Only enforce catalog-only refusal when no external web/KB/forum evidence exists;
+	// otherwise allow synthesis to recommend directly from retrieved web/KB evidence
+	// when the small local catalog has no matching games.
 	if decision.Tier == entity.TierPlanning && decision.SkillID == "recommend_games" {
-		evalResult := EvaluateCatalogCandidates(outcome.CatalogGames, eff, outcome.EvidenceBySlug)
-		encoded, _ := json.Marshal(evalResult)
-		request.Plan = string(encoded)
-		if len(evalResult.Eligible) == 0 {
-			request.Notes = append(request.Notes, "经确定性硬约束校验（已拥有/预算上限/支持平台），当前站内候选无完全满足全部硬条件的游戏；请诚实说明暂无完全符合项，可附带解释被排除原因或建议放宽条件。")
+		hasExternal := hasNonCatalogEvidence(outcome.Evidence)
+		if len(outcome.CatalogGames) > 0 {
+			evalResult := EvaluateCatalogCandidates(outcome.CatalogGames, eff, outcome.EvidenceBySlug)
+			encoded, _ := json.Marshal(evalResult)
+			request.Plan = string(encoded)
+			if len(evalResult.Eligible) == 0 {
+				if hasExternal {
+					request.Notes = append(request.Notes, "站内目录暂无完全符合条件的游戏，请直接基于已检索到的联网与社区证据为用户推荐合适游戏并附带引用，无需拒绝推荐。")
+				} else {
+					request.Notes = append(request.Notes, "经确定性硬约束校验（已拥有/预算上限/支持平台），当前站内候选无完全满足全部硬条件的游戏；请诚实说明暂无完全符合项，可附带解释被排除原因或建议放宽条件。")
+				}
+			}
+		} else if !hasExternal {
+			request.Notes = append(request.Notes, "当前站内目录与外部检索均未命中候选游戏，请如实说明并建议补充偏好或开启深度搜索。")
 		}
 	}
 
@@ -583,6 +595,15 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	})
 
 	return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
+}
+
+func hasNonCatalogEvidence(items []entity.Evidence) bool {
+	for _, ev := range items {
+		if strings.ToLower(strings.TrimSpace(ev.Source)) != "catalog" {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *UnifiedAssistant) handleCatalogFact(
