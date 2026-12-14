@@ -125,6 +125,24 @@ type DeepSearchOutcome struct {
 	MissingFacets []string
 }
 
+type DeepSearchRunner interface {
+	BudgetLimit() entity.BudgetLimit
+	Execute(
+		ctx context.Context,
+		message string,
+		contextText string,
+		eff entity.EffectiveConstraints,
+		userID int64,
+		budget *Budget,
+		store *EvidenceStore,
+		emit func(legacy.ProgressEvent),
+	) (DeepSearchOutcome, error)
+}
+
+func (c DeepSearchConfig) WithDefaults() DeepSearchConfig {
+	return c.withDefaults()
+}
+
 type DeepSearchExecutor struct {
 	planner   DeepSearchPlannerNode
 	extractor PageContentExtractorNode

@@ -58,7 +58,7 @@ type UnifiedConfig struct {
 type UnifiedAssistant struct {
 	triage       TriageAndPlanNode
 	replan       CorrectiveReplanNode
-	deepSearch   *DeepSearchExecutor
+	deepSearch   DeepSearchRunner
 	fastFetcher  WebPageFetcher
 	retriever    *ParallelRetriever
 	catalog      CatalogRetriever
@@ -107,8 +107,8 @@ func (a *UnifiedAssistant) WithCorrectiveReplan(node CorrectiveReplanNode) *Unif
 	return a
 }
 
-func (a *UnifiedAssistant) WithDeepSearch(executor *DeepSearchExecutor) *UnifiedAssistant {
-	a.deepSearch = executor
+func (a *UnifiedAssistant) WithDeepSearch(runner DeepSearchRunner) *UnifiedAssistant {
+	a.deepSearch = runner
 	return a
 }
 

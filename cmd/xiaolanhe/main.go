@@ -256,26 +256,37 @@ func main() {
 		},
 	)
 	deepSearchNodes := assistantagent.NewDeepSearchNodes(structuredChatModel)
-	deepSearchExecutor := assistantuc.NewDeepSearchExecutor(
+	deepSearchCfg := assistantuc.DeepSearchConfig{
+		OverallTimeout:     cfg.DeepSearch.Timeout,
+		SearchTimeout:      cfg.DeepSearch.WebTimeout,
+		SearchMaxResults:   cfg.DeepSearch.MaxResults,
+		MaxRounds:          cfg.DeepSearch.MaxRounds,
+		PerRoundFetch:      cfg.DeepSearch.PerRoundFetch,
+		MaxFetchedPages:    cfg.DeepSearch.MaxFetchedPages,
+		MaxModelCalls:      cfg.DeepSearch.MaxModelCalls,
+		MaxToolCalls:       cfg.DeepSearch.MaxToolCalls,
+		PassthroughChars:   cfg.WebFetch.PassthroughChars,
+		ExtractTargetChars: cfg.WebFetch.ExtractTargetChars,
+		ExtractTimeout:     cfg.WebFetch.ArkTimeout,
+		WebEnabled:         cfg.SearchEnabled,
+	}
+	webPageFetchAdapter := assistantagent.NewWebPageFetchAdapter(chainFetcher)
+	deepSearchFallback := assistantuc.NewDeepSearchExecutor(
 		deepSearchNodes,
 		deepSearchNodes,
 		parallelRetriever,
 		webAdapter,
-		assistantagent.NewWebPageFetchAdapter(chainFetcher),
-		assistantuc.DeepSearchConfig{
-			OverallTimeout:     cfg.DeepSearch.Timeout,
-			SearchTimeout:      cfg.DeepSearch.WebTimeout,
-			SearchMaxResults:   cfg.DeepSearch.MaxResults,
-			MaxRounds:          cfg.DeepSearch.MaxRounds,
-			PerRoundFetch:      cfg.DeepSearch.PerRoundFetch,
-			MaxFetchedPages:    cfg.DeepSearch.MaxFetchedPages,
-			MaxModelCalls:      cfg.DeepSearch.MaxModelCalls,
-			MaxToolCalls:       cfg.DeepSearch.MaxToolCalls,
-			PassthroughChars:   cfg.WebFetch.PassthroughChars,
-			ExtractTargetChars: cfg.WebFetch.ExtractTargetChars,
-			ExtractTimeout:     cfg.WebFetch.ArkTimeout,
-			WebEnabled:         cfg.SearchEnabled,
-		},
+		webPageFetchAdapter,
+		deepSearchCfg,
+	)
+	deepSearchRunner := assistantagent.NewReActDeepSearchAgent(
+		structuredChatModel,
+		deepSearchNodes,
+		parallelRetriever,
+		webAdapter,
+		webPageFetchAdapter,
+		deepSearchFallback,
+		deepSearchCfg,
 	)
 	unifiedAssistant, assistantErr := assistantuc.NewUnifiedAssistant(
 		assistantagent.NewTriageNode(structuredChatModel),
@@ -307,7 +318,7 @@ func main() {
 	}, fastNaiveFetcher, nil)
 	unifiedAssistant.WithWorkingState(assistantRedis).
 		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(structuredChatModel)).
-		WithDeepSearch(deepSearchExecutor).
+		WithDeepSearch(deepSearchRunner).
 		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain))
 	chatService := usecase.NewChat(store, unifiedAssistant)
 	memoryStore := assistantmysql.NewMemoryStore(db)
