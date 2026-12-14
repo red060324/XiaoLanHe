@@ -44,6 +44,15 @@ type InferredPreferences struct {
 	UpdatedAt          *time.Time `json:"updatedAt,omitempty"`
 }
 
+type PreferenceDelta struct {
+	AddGenres       []string `json:"addGenres,omitempty"`
+	RemoveGenres    []string `json:"removeGenres,omitempty"`
+	AddPlatforms    []string `json:"addPlatforms,omitempty"`
+	RemovePlatforms []string `json:"removePlatforms,omitempty"`
+	AddDisliked     []string `json:"addDisliked,omitempty"`
+	RemoveDisliked  []string `json:"removeDisliked,omitempty"`
+}
+
 type EffectiveConstraints struct {
 	Region          string
 	RegionSource    ConstraintSource
@@ -73,8 +82,6 @@ type PendingDisambiguation struct {
 
 type WorkingState struct {
 	SchemaVersion         int                    `json:"schemaVersion"`
-	ActiveGameSlug        string                 `json:"activeGameSlug,omitempty"`
-	ActiveGameName        string                 `json:"activeGameName,omitempty"`
 	PendingDisambiguation *PendingDisambiguation `json:"pendingDisambiguation,omitempty"`
 	ConstraintOverrides   ConstraintOverrides    `json:"constraintOverrides,omitempty"`
 	UpdatedAt             time.Time              `json:"updatedAt,omitempty"`

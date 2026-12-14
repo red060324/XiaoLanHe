@@ -84,7 +84,7 @@ func (a *ArkSearch) SearchWithLimit(ctx context.Context, query string, limit int
 	}
 
 	prompt := fmt.Sprintf(
-		"请使用联网搜索查询：%s\n仅基于真实检索到的网页，输出 JSON 对象：{\"results\":[{\"title\":\"网页标题\",\"url\":\"网页完整URL\",\"summary\":\"该网页与查询最相关的核心事实与数据摘要（150-350字）\",\"publishedAt\":\"发布时间或空字符串\"}]}，最多返回 %d 条，不要输出多余解释。",
+		"请使用联网搜索查询：%s\n要求：\n1. 仅基于真实检索到的网页，最多返回 %d 条高相关权威结果（优先官方商店、官网、Wiki 与主流媒体）；\n2. summary 需保留具体数字、价格币种、版本号与日期（150-350字），且 summary 与 title 内部如需使用引号请一律改用中文书名号或直角引号「」，避免未转义英文双引号破坏 JSON；\n3. 仅输出严格 JSON 对象，不要输出代码块或解释：{\"results\":[{\"title\":\"网页标题\",\"url\":\"网页完整URL\",\"summary\":\"核心事实与数据摘要\",\"publishedAt\":\"发布时间或空字符串\"}]}",
 		query,
 		limit,
 	)
@@ -95,7 +95,7 @@ func (a *ArkSearch) SearchWithLimit(ctx context.Context, query string, limit int
 		"tools": []map[string]any{
 			{
 				"type":        "web_search",
-				"max_keyword": 2,
+				"max_keyword": 3,
 			},
 		},
 		"input": []map[string]any{

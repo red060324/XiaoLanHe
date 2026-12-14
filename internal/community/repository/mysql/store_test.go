@@ -47,11 +47,12 @@ func TestListPostsBindsRepeatedParametersAndScansNullableGame(t *testing.T) {
 		where p.status='published' and (?=0 or p.game_id=?)
 			and (?=0 or (p.created_at,p.id)<(?,?))
 			and (?='' or instr(lower(p.title),lower(?))>0 or instr(lower(p.content),lower(?))>0)
+			and (?='' or json_contains(p.topics, json_quote(?)))
 		order by p.created_at desc,p.id desc limit ?`
 	mock.ExpectQuery(query).
-		WithArgs(int64(7), int64(7), int64(7), int64(9), int64(9), int64(5), created, int64(5), "%guide", "%guide", "%guide", 11).
+		WithArgs(int64(7), int64(7), int64(7), int64(9), int64(9), int64(5), created, int64(5), "%guide", "%guide", "%guide", "", "", 11).
 		WillReturnRows(sqlmock.NewRows(postColumnNames()).
-			AddRow(12, 3, "author", "Author", nil, nil, nil, "title", "body", "published", created, created, 2, 1, 2, 3, true, false, true))
+			AddRow(12, 3, "author", "Author", nil, nil, nil, "title", "body", "[]", "published", created, created, 2, 1, 2, 3, true, false, true))
 
 	posts, err := store.ListPosts(context.Background(), filter)
 	if err != nil {
@@ -182,9 +183,9 @@ func TestCreatePostPropagatesLastInsertIDError(t *testing.T) {
 	want := errors.New("last insert id")
 	mock.ExpectBegin()
 	mock.ExpectExec(`
-		insert into community_post(author_id,game_id,title,content)
-		values (?,nullif(?,0),?,?)`).
-		WithArgs(int64(3), int64(0), "title", "body").
+			insert into community_post(author_id,game_id,title,content,topics)
+			values (?,nullif(?,0),?,?,?)`).
+		WithArgs(int64(3), int64(0), "title", "body", "[]").
 		WillReturnResult(errorResult{lastInsertIDErr: want})
 	mock.ExpectRollback()
 
@@ -203,13 +204,13 @@ func TestCreatePostReconcilesAmbiguousCommit(t *testing.T) {
 	}{
 		{
 			name:   "committed exact identity",
-			rows:   sqlmock.NewRows(postColumnNames()).AddRow(61, 3, "author", "Author", nil, nil, nil, "title", "body", "published", time.Now(), time.Now(), 0, 0, 0, 0, false, false, false),
+			rows:   sqlmock.NewRows(postColumnNames()).AddRow(61, 3, "author", "Author", nil, nil, nil, "title", "body", "[]", "published", time.Now(), time.Now(), 0, 0, 0, 0, false, false, false),
 			wantOK: true,
 		},
 		{name: "not committed", rows: sqlmock.NewRows(postColumnNames()), wantReason: "connection lost during commit"},
 		{
 			name:       "mismatch",
-			rows:       sqlmock.NewRows(postColumnNames()).AddRow(61, 4, "other", "Other", nil, nil, nil, "title", "body", "published", time.Now(), time.Now(), 0, 0, 0, 0, false, false, false),
+			rows:       sqlmock.NewRows(postColumnNames()).AddRow(61, 4, "other", "Other", nil, nil, nil, "title", "body", "[]", "published", time.Now(), time.Now(), 0, 0, 0, 0, false, false, false),
 			wantReason: "durable identity mismatch",
 		},
 	} {
@@ -218,8 +219,8 @@ func TestCreatePostReconcilesAmbiguousCommit(t *testing.T) {
 			commitErr := errors.New("connection lost during commit")
 			mock.ExpectBegin()
 			mock.ExpectExec(`
-			insert into community_post(author_id,game_id,title,content)
-			values (?,nullif(?,0),?,?)`).WithArgs(int64(3), int64(0), "title", "body").WillReturnResult(sqlmock.NewResult(61, 1))
+			insert into community_post(author_id,game_id,title,content,topics)
+			values (?,nullif(?,0),?,?,?)`).WithArgs(int64(3), int64(0), "title", "body", "[]").WillReturnResult(sqlmock.NewResult(61, 1))
 			mock.ExpectCommit().WillReturnError(commitErr)
 			mock.ExpectBegin()
 			mock.ExpectQuery(postByIDQuery()).WithArgs(int64(3), int64(3), int64(3), int64(61), true).WillReturnRows(test.rows)
@@ -260,12 +261,12 @@ func TestDeletePostChecksRowsAffected(t *testing.T) {
 
 func TestUpdatePostMapsMissingAndAllowsExistingNoOp(t *testing.T) {
 	query := `
-		update community_post set game_id=nullif(?,0),title=?,content=?,updated_at=current_timestamp(6)
+		update community_post set game_id=nullif(?,0),title=?,content=?,topics=?,updated_at=current_timestamp(6)
 		where id=? and status<>'deleted'`
 
 	t.Run("missing", func(t *testing.T) {
 		store, mock := newMockStore(t)
-		mock.ExpectExec(query).WithArgs(int64(0), "title", "body", int64(31)).
+		mock.ExpectExec(query).WithArgs(int64(0), "title", "body", "[]", int64(31)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`select exists(select 1 from community_post where id=? and status<>'deleted')`).
 			WithArgs(int64(31)).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
@@ -279,7 +280,7 @@ func TestUpdatePostMapsMissingAndAllowsExistingNoOp(t *testing.T) {
 	t.Run("existing no-op", func(t *testing.T) {
 		store, mock := newMockStore(t)
 		now := time.Date(2026, 9, 7, 5, 6, 7, 0, time.UTC)
-		mock.ExpectExec(query).WithArgs(int64(0), "title", "body", int64(32)).
+		mock.ExpectExec(query).WithArgs(int64(0), "title", "body", "[]", int64(32)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`select exists(select 1 from community_post where id=? and status<>'deleted')`).
 			WithArgs(int64(32)).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -290,7 +291,7 @@ func TestUpdatePostMapsMissingAndAllowsExistingNoOp(t *testing.T) {
 		where p.id=? and p.status<>'deleted' and (? or p.status='published')`).
 			WithArgs(int64(9), int64(9), int64(9), int64(32), true).
 			WillReturnRows(sqlmock.NewRows(postColumnNames()).
-				AddRow(32, 9, "author", "Author", nil, nil, nil, "title", "body", "published", now, now, 0, 0, 0, 0, false, false, false))
+				AddRow(32, 9, "author", "Author", nil, nil, nil, "title", "body", "[]", "published", now, now, 0, 0, 0, 0, false, false, false))
 
 		post, err := store.UpdatePost(context.Background(), 32, 9, entity.PostDraft{Title: "title", Content: "body"})
 		if err != nil || post.ID != 32 {
@@ -391,7 +392,7 @@ func TestModerationMapsMissingAndAllowsExistingNoOp(t *testing.T) {
 		left join game g on g.id=p.game_id
 		where p.id=? and p.status<>'deleted' and (? or p.status='published')`).
 					WithArgs(int64(0), int64(0), int64(0), int64(52), true).
-					WillReturnRows(sqlmock.NewRows(postColumnNames()).AddRow(52, 4, "author", "Author", nil, nil, nil, "title", "body", "hidden", time.Now(), time.Now(), 0, 0, 0, 0, false, false, false))
+					WillReturnRows(sqlmock.NewRows(postColumnNames()).AddRow(52, 4, "author", "Author", nil, nil, nil, "title", "body", "[]", "hidden", time.Now(), time.Now(), 0, 0, 0, 0, false, false, false))
 			} else {
 				mock.ExpectQuery(`
 		select c.id,c.post_id,c.author_id,u.user_name,coalesce(u.display_name,''),c.content,c.status,c.created_at,c.updated_at
@@ -547,9 +548,9 @@ func TestAmbiguousAutocommitWriteClassification(t *testing.T) {
 func TestUpdatePostReturnsUnknownForAmbiguousAutocommitErrorWithoutReplay(t *testing.T) {
 	store, mock := newMockStore(t)
 	mock.ExpectExec(`
-		update community_post set game_id=nullif(?,0),title=?,content=?,updated_at=current_timestamp(6)
+		update community_post set game_id=nullif(?,0),title=?,content=?,topics=?,updated_at=current_timestamp(6)
 		where id=? and status<>'deleted'`).
-		WithArgs(int64(0), "title", "body", int64(31)).
+		WithArgs(int64(0), "title", "body", "[]", int64(31)).
 		WillReturnError(io.ErrUnexpectedEOF)
 
 	_, err := store.UpdatePost(context.Background(), 31, 9, entity.PostDraft{Title: "title", Content: "body"})
@@ -562,9 +563,9 @@ func TestUpdatePostPreservesDeterministicWriteError(t *testing.T) {
 	store, mock := newMockStore(t)
 	want := &drivermysql.MySQLError{Number: 1452, Message: "foreign key constraint"}
 	mock.ExpectExec(`
-		update community_post set game_id=nullif(?,0),title=?,content=?,updated_at=current_timestamp(6)
+		update community_post set game_id=nullif(?,0),title=?,content=?,topics=?,updated_at=current_timestamp(6)
 		where id=? and status<>'deleted'`).
-		WithArgs(int64(9), "title", "body", int64(31)).
+		WithArgs(int64(9), "title", "body", "[]", int64(31)).
 		WillReturnError(want)
 
 	_, err := store.UpdatePost(context.Background(), 31, 9, entity.PostDraft{GameID: 9, Title: "title", Content: "body"})
@@ -737,7 +738,7 @@ func TestRequireExistingAffectedDistinguishesNoOpFromMissing(t *testing.T) {
 func postColumnNames() []string {
 	return []string{
 		"id", "author_id", "user_name", "display_name", "game_id", "slug", "game_name",
-		"title", "content", "status", "created_at", "updated_at", "comment_count",
+		"title", "content", "topics", "status", "created_at", "updated_at", "comment_count",
 		"likes", "helpful", "funny", "viewer_like", "viewer_helpful", "viewer_funny",
 	}
 }

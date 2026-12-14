@@ -134,3 +134,33 @@ func TestParallelRetrieverAllFailed(t *testing.T) {
 		t.Fatalf("expected AllSourcesFailed=true, got %+v", outcome)
 	}
 }
+
+func TestParallelRetrieverChargesToolBudgetOnlyForWeb(t *testing.T) {
+	game := catalogentity.Game{
+		ID: 1, Slug: "hollow-knight", Name: "空洞骑士",
+		Editions: []catalogentity.Edition{{Name: "标准版", Prices: []catalogentity.Price{{AmountMinor: 5800, Currency: "CNY", Region: "CN"}}}},
+	}
+	webStub := stubWebRetriever{items: []legacy.Evidence{
+		{Source: "web", Title: "Steam Guide", Content: "Guide", URL: "https://store.steampowered.com/app/367520/"},
+	}}
+	retriever := NewParallelRetriever(
+		&stubCatalogRetriever{res: catalog.DetailedSearchResult{Items: []catalogentity.Game{game}}},
+		&stubKnowledgeRetriever{items: []legacy.Evidence{{Source: "lightrag", Title: "kb", Content: "kb fact"}}},
+		nil,
+		webStub,
+		ParallelRetrievalConfig{WebEnabled: true},
+	)
+	budget, err := NewBudget(entity.BudgetLimit{ModelCalls: 6, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := []entity.QueryUnit{
+		{ID: "q1", Text: "空洞骑士", Sources: []entity.QuerySource{entity.SourceCatalog, entity.SourceLightRAG, entity.SourceWeb}, LightRAGMode: entity.LightRAGMix, Freshness: "stable"},
+	}
+	if _, err := retriever.Execute(context.Background(), units, entity.EffectiveConstraints{Region: "CN", Currency: "CNY"}, 1, budget, NewEvidenceStore()); err != nil {
+		t.Fatal(err)
+	}
+	if budget.Usage().ToolCalls != 1 {
+		t.Fatalf("expected only 1 external web tool call charged (not catalog/lightrag), got %d", budget.Usage().ToolCalls)
+	}
+}

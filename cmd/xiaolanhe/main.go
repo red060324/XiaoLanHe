@@ -16,6 +16,7 @@ import (
 	account "github.com/red060324/XiaoLanHe/internal/account/usecase"
 	einoadapter "github.com/red060324/XiaoLanHe/internal/adapter/eino"
 	mysqladapter "github.com/red060324/XiaoLanHe/internal/adapter/mysql"
+	"github.com/red060324/XiaoLanHe/internal/adapter/steamprice"
 	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	"github.com/red060324/XiaoLanHe/internal/adapter/websearch"
 	assistantagent "github.com/red060324/XiaoLanHe/internal/assistant/agent/eino"
@@ -234,7 +235,7 @@ func main() {
 	accountService := account.NewService(accountmysql.NewStore(db), password.Bcrypt{}, 7*24*time.Hour)
 	catalogService := catalog.NewService(catalogmysql.NewStore(db))
 	communityService := community.NewService(communitymysql.NewStore(db), catalogService)
-	nodes := einoadapter.NewModelNodes(answerChatModel, cfg.AIModel, cfg.PlanningPrompt, cfg.DirectPrompt, cfg.SynthesisPrompt)
+	nodes := einoadapter.NewModelNodes(answerChatModel, cfg.AIModel, cfg.DirectPrompt, cfg.SynthesisPrompt)
 	registry, registryErr := assistantskill.Load(assistantentity.BudgetLimit{
 		ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,
 		Delegations: cfg.AdvancedAI.MaxDelegations, TimeoutMilliseconds: cfg.AdvancedAI.OverallTimeout.Milliseconds(),
@@ -279,6 +280,10 @@ func main() {
 		webPageFetchAdapter,
 		deepSearchCfg,
 	)
+	steamPriceClient := steamprice.NewClient(
+		steamprice.Config{},
+		steamprice.NewRedisCache(redisConnection, cfg.Redis.KeyPrefix),
+	)
 	deepSearchRunner := assistantagent.NewReActDeepSearchAgent(
 		structuredChatModel,
 		deepSearchNodes,
@@ -287,7 +292,7 @@ func main() {
 		webPageFetchAdapter,
 		deepSearchFallback,
 		deepSearchCfg,
-	)
+	).WithLivePriceSearcher(steamPriceClient)
 	unifiedAssistant, assistantErr := assistantuc.NewUnifiedAssistant(
 		assistantagent.NewTriageNode(structuredChatModel),
 		parallelRetriever,
@@ -319,7 +324,8 @@ func main() {
 	unifiedAssistant.WithWorkingState(assistantRedis).
 		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(structuredChatModel)).
 		WithDeepSearch(deepSearchRunner).
-		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain))
+		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain)).
+		WithLivePriceSearcher(steamPriceClient)
 	chatService := usecase.NewChat(store, unifiedAssistant).
 		WithTitleGenerator(assistantagent.NewTitleNode(structuredChatModel))
 	memoryStore := assistantmysql.NewMemoryStore(db)

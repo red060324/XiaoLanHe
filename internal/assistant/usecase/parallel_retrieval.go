@@ -148,7 +148,9 @@ func (r *ParallelRetriever) Execute(
 	}
 
 	for _, t := range tasks {
-		if budget != nil {
+		// Only external web searches consume tool-call budget; internal MySQL/LightRAG
+		// lookups are bounded by per-source timeouts and query-unit limits.
+		if budget != nil && t.source == entity.SourceWeb {
 			if err := budget.TakeTool(ctx); err != nil {
 				mu.Lock()
 				sourceErrors[string(t.source)] = "budget_exceeded"

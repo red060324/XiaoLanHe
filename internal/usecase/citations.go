@@ -3,6 +3,7 @@ package usecase
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -34,28 +35,52 @@ type MessageMetadata struct {
 	Progress   []ProgressEvent `json:"progress,omitempty"`
 }
 
-const externalWebPromptPrefix = "[外网资讯，非站内售价]"
+var internalWebPromptPrefixes = []string{
+	"[外网资讯，非站内售价]",
+	"[外网权威正文，非站内售价]",
+}
 
-// CitationRenumberer transforms inline [ev_X] markers into 1-based [1]..[K]
-// markers in order of first appearance, strips unissued [ev_99] markers, and
-// handles arbitrary token boundaries during SSE streaming.
+type citationRef struct {
+	isID     bool
+	id       string
+	oneBased int
+}
+
+type bracketParseKind int
+
+const (
+	bracketNotCitation bracketParseKind = iota
+	bracketNeedMore
+	bracketCitation
+)
+
+// CitationRenumberer transforms inline [1], [1, 2] / [1、2], and legacy [ev_X]
+// markers into sequential 1-based [1]..[K] markers in order of first appearance,
+// strips out-of-range markers (e.g. [99], [ev_99]), leaves fenced and inline
+// code spans untouched, and handles arbitrary token boundaries during SSE streaming.
 type CitationRenumberer struct {
-	valid         map[string]Evidence
+	byOneBased    []Evidence
+	byID          map[string]Evidence
 	assignedIndex map[string]int
 	ordered       []Citation
 	pending       string
+	inFence       bool
+	inlineTickLen int
 }
 
 func NewCitationRenumberer(evidence []Evidence) *CitationRenumberer {
-	valid := make(map[string]Evidence, len(evidence))
+	byOneBased := make([]Evidence, len(evidence))
+	copy(byOneBased, evidence)
+	byID := make(map[string]Evidence, len(evidence))
 	for _, ev := range evidence {
 		if id := strings.TrimSpace(ev.ID); id != "" {
-			valid[id] = ev
+			byID[id] = ev
 		}
 	}
 	return &CitationRenumberer{
-		valid:         valid,
-		assignedIndex: make(map[string]int, len(valid)),
+		byOneBased:    byOneBased,
+		byID:          byID,
+		assignedIndex: make(map[string]int, len(evidence)),
 	}
 }
 
@@ -88,89 +113,278 @@ func (r *CitationRenumberer) Citations() []Citation {
 	return out
 }
 
+func (r *CitationRenumberer) resolveRef(ref citationRef) (Evidence, string, bool) {
+	if ref.isID {
+		ev, ok := r.byID[ref.id]
+		if !ok {
+			return Evidence{}, "", false
+		}
+		return ev, "id:" + ref.id, true
+	}
+	if ref.oneBased < 1 || ref.oneBased > len(r.byOneBased) {
+		return Evidence{}, "", false
+	}
+	ev := r.byOneBased[ref.oneBased-1]
+	if id := strings.TrimSpace(ev.ID); id != "" {
+		return ev, "id:" + id, true
+	}
+	return ev, fmt.Sprintf("pos:%d", ref.oneBased), true
+}
+
 func (r *CitationRenumberer) drain(eof bool) string {
 	if r.pending == "" {
 		return ""
 	}
-	const prefix = "[ev_"
 	var out strings.Builder
 	s := r.pending
 	pos := 0
 
 	for pos < len(s) {
-		rel := strings.IndexByte(s[pos:], '[')
-		if rel < 0 {
+		if r.inFence {
+			rel := strings.IndexByte(s[pos:], '`')
+			if rel < 0 {
+				out.WriteString(s[pos:])
+				pos = len(s)
+				break
+			}
+			if rel > 0 {
+				out.WriteString(s[pos : pos+rel])
+				pos += rel
+			}
+			k := countBackticks(s[pos:])
+			if pos+k == len(s) && !eof {
+				break
+			}
+			out.WriteString(s[pos : pos+k])
+			pos += k
+			if k >= 3 {
+				r.inFence = false
+			}
+			continue
+		}
+
+		if r.inlineTickLen > 0 {
+			relTick := strings.IndexByte(s[pos:], '`')
+			relBreak := strings.Index(s[pos:], "\n\n")
+			if relBreak >= 0 && (relTick < 0 || relBreak < relTick) {
+				out.WriteString(s[pos : pos+relBreak+2])
+				pos += relBreak + 2
+				r.inlineTickLen = 0
+				continue
+			}
+			if relTick < 0 {
+				if !eof && strings.HasSuffix(s[pos:], "\n") {
+					out.WriteString(s[pos : len(s)-1])
+					pos = len(s) - 1
+					break
+				}
+				out.WriteString(s[pos:])
+				pos = len(s)
+				break
+			}
+			if relTick > 0 {
+				out.WriteString(s[pos : pos+relTick])
+				pos += relTick
+			}
+			k := countBackticks(s[pos:])
+			if pos+k == len(s) && !eof {
+				break
+			}
+			out.WriteString(s[pos : pos+k])
+			pos += k
+			if k == r.inlineTickLen {
+				r.inlineTickLen = 0
+			}
+			continue
+		}
+
+		relSpecial := strings.IndexAny(s[pos:], "`[")
+		if relSpecial < 0 {
 			out.WriteString(s[pos:])
 			pos = len(s)
 			break
 		}
-		openIdx := pos + rel
-		if openIdx > pos {
-			out.WriteString(s[pos:openIdx])
-			pos = openIdx
+		if relSpecial > 0 {
+			out.WriteString(s[pos : pos+relSpecial])
+			pos += relSpecial
 		}
 
-		rem := s[openIdx:]
-		mismatch := false
-		for i := 1; i < len(rem) && i < len(prefix); i++ {
-			if rem[i] != prefix[i] {
-				mismatch = true
+		if s[pos] == '`' {
+			k := countBackticks(s[pos:])
+			if pos+k == len(s) && !eof {
 				break
 			}
-		}
-		if mismatch {
-			out.WriteByte('[')
-			pos = openIdx + 1
+			out.WriteString(s[pos : pos+k])
+			pos += k
+			if k >= 3 {
+				r.inFence = true
+			} else {
+				r.inlineTickLen = k
+			}
 			continue
 		}
-		if len(rem) <= len(prefix) {
-			if eof {
-				out.WriteString(rem)
-				pos = len(s)
-			}
+
+		// s[pos] == '['
+		kind, refs, endLen := parseBracketCitation(s[pos:], eof)
+		if kind == bracketNeedMore {
 			break
 		}
-
-		// rem starts with "[ev_" and has at least 1 byte after prefix.
-		if rem[len(prefix)] < '1' || rem[len(prefix)] > '9' {
+		if kind == bracketNotCitation {
 			out.WriteByte('[')
-			pos = openIdx + 1
+			pos++
 			continue
 		}
 
-		j := len(prefix) + 1
-		for j < len(rem) && rem[j] >= '0' && rem[j] <= '9' && (j-len(prefix)) <= 12 {
-			j++
-		}
-		if j == len(rem) {
-			if eof {
-				out.WriteString(rem)
-				pos = len(s)
+		pos += endLen
+		for _, ref := range refs {
+			if ev, key, ok := r.resolveRef(ref); ok {
+				idx, exists := r.assignedIndex[key]
+				if !exists {
+					idx = len(r.ordered) + 1
+					r.assignedIndex[key] = idx
+					r.ordered = append(r.ordered, buildCitation(idx, ev))
+				}
+				out.WriteString(fmt.Sprintf("[%d]", idx))
 			}
-			break
-		}
-		if rem[j] != ']' || (j-len(prefix)) > 12 {
-			out.WriteByte('[')
-			pos = openIdx + 1
-			continue
-		}
-
-		// Matched complete "[ev_<digits>]" token.
-		id := rem[1:j]
-		pos = openIdx + j + 1
-		if ev, ok := r.valid[id]; ok {
-			idx, exists := r.assignedIndex[id]
-			if !exists {
-				idx = len(r.ordered) + 1
-				r.assignedIndex[id] = idx
-				r.ordered = append(r.ordered, buildCitation(idx, ev))
-			}
-			out.WriteString(fmt.Sprintf("[%d]", idx))
 		}
 	}
 
 	r.pending = s[pos:]
 	return out.String()
+}
+
+func countBackticks(s string) int {
+	k := 0
+	for k < len(s) && s[k] == '`' {
+		k++
+	}
+	return k
+}
+
+func parseBracketCitation(rem string, eof bool) (bracketParseKind, []citationRef, int) {
+	if len(rem) <= 1 {
+		if eof {
+			return bracketNotCitation, nil, 0
+		}
+		return bracketNeedMore, nil, 0
+	}
+
+	// Branch A: Legacy [ev_<digits>]
+	const evPrefix = "[ev_"
+	if rem[1] == 'e' {
+		for i := 1; i < len(rem) && i < len(evPrefix); i++ {
+			if rem[i] != evPrefix[i] {
+				return bracketNotCitation, nil, 0
+			}
+		}
+		if len(rem) <= len(evPrefix) {
+			if eof {
+				return bracketNotCitation, nil, 0
+			}
+			return bracketNeedMore, nil, 0
+		}
+		if rem[len(evPrefix)] < '1' || rem[len(evPrefix)] > '9' {
+			return bracketNotCitation, nil, 0
+		}
+		j := len(evPrefix) + 1
+		for j < len(rem) && rem[j] >= '0' && rem[j] <= '9' && (j-len(evPrefix)) <= 12 {
+			j++
+		}
+		if j == len(rem) {
+			if eof {
+				return bracketNotCitation, nil, 0
+			}
+			return bracketNeedMore, nil, 0
+		}
+		if rem[j] != ']' || (j-len(evPrefix)) > 12 {
+			return bracketNotCitation, nil, 0
+		}
+		endLen := j + 1
+		if len(rem) == endLen && !eof {
+			return bracketNeedMore, nil, 0
+		}
+		if len(rem) > endLen && rem[endLen] == '(' {
+			return bracketNotCitation, nil, 0
+		}
+		return bracketCitation, []citationRef{{isID: true, id: rem[1:j]}}, endLen
+	}
+
+	// Branch B: 1-based numeric [1], [12], or multi-citations [1, 2] / [1、2]
+	if rem[1] < '1' || rem[1] > '9' {
+		return bracketNotCitation, nil, 0
+	}
+
+	const chineseComma = "、"
+	j := 1
+	var refs []citationRef
+	for {
+		if j >= len(rem) {
+			if eof {
+				return bracketNotCitation, nil, 0
+			}
+			return bracketNeedMore, nil, 0
+		}
+		if rem[j] < '1' || rem[j] > '9' {
+			return bracketNotCitation, nil, 0
+		}
+		numStart := j
+		j++
+		for j < len(rem) && rem[j] >= '0' && rem[j] <= '9' {
+			j++
+		}
+		digits := j - numStart
+		// Keep citation indices 1..99 (1-2 digits) so 4-digit years like [2026] stay literal.
+		if digits > 2 {
+			return bracketNotCitation, nil, 0
+		}
+		if j == len(rem) {
+			if eof {
+				return bracketNotCitation, nil, 0
+			}
+			return bracketNeedMore, nil, 0
+		}
+		n, err := strconv.Atoi(rem[numStart:j])
+		if err != nil || n < 1 {
+			return bracketNotCitation, nil, 0
+		}
+		refs = append(refs, citationRef{oneBased: n})
+		if len(refs) > 8 {
+			return bracketNotCitation, nil, 0
+		}
+
+		for j < len(rem) && rem[j] == ' ' {
+			j++
+		}
+		if j == len(rem) {
+			if eof {
+				return bracketNotCitation, nil, 0
+			}
+			return bracketNeedMore, nil, 0
+		}
+		if rem[j] == ']' {
+			endLen := j + 1
+			if len(rem) == endLen && !eof {
+				return bracketNeedMore, nil, 0
+			}
+			if len(rem) > endLen && rem[endLen] == '(' {
+				return bracketNotCitation, nil, 0
+			}
+			return bracketCitation, refs, endLen
+		}
+		if rem[j] == ',' {
+			j++
+		} else if strings.HasPrefix(rem[j:], chineseComma) {
+			j += len(chineseComma)
+		} else {
+			if !eof && len(rem)-j < len(chineseComma) && strings.HasPrefix(chineseComma, rem[j:]) {
+				return bracketNeedMore, nil, 0
+			}
+			return bracketNotCitation, nil, 0
+		}
+		for j < len(rem) && rem[j] == ' ' {
+			j++
+		}
+	}
 }
 
 func buildCitation(index int, ev Evidence) Citation {
@@ -237,8 +451,17 @@ func normalizeCitationSource(source, safeURL string) string {
 
 func cleanCitationSnippet(content string, maxRunes int) string {
 	trimmed := strings.TrimSpace(content)
-	if strings.HasPrefix(trimmed, externalWebPromptPrefix) {
-		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, externalWebPromptPrefix))
+	for {
+		stripped := false
+		for _, pfx := range internalWebPromptPrefixes {
+			if strings.HasPrefix(trimmed, pfx) {
+				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, pfx))
+				stripped = true
+			}
+		}
+		if !stripped {
+			break
+		}
 	}
 	collapsed := strings.Join(strings.Fields(trimmed), " ")
 	if maxRunes <= 0 || utf8.RuneCountInString(collapsed) <= maxRunes {

@@ -631,7 +631,7 @@ func TestEmbeddedAlterTableContractsParse(t *testing.T) {
 			t.Errorf("%s produced incomplete ALTER contract: %+v", entry.version, contract)
 		}
 	}
-	if alters != 7 {
+	if alters != 8 {
 		t.Fatalf("ALTER TABLE migration count=%d", alters)
 	}
 }

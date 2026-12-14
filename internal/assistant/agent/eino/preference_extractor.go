@@ -14,14 +14,23 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
-const preferenceExtractInstruction = `You are XiaoLanHe's L3 Long-Term Preference Extractor.
-Extract only durable, user-expressed gaming preferences from the conversation. Return exactly one strict JSON object:
-{"favoriteGenres":["..."],"preferredPlatforms":["..."],"dislikedTags":["..."]}
-Rules:
-1. Only extract durable preferences explicitly stated or strongly repeated by the user (never infer budget, region, or private PII).
-2. Keep each array concise (<= 6 items).
-3. If no new durable preference is present, return {"favoriteGenres":[],"preferredPlatforms":[],"dislikedTags":[]}.
-4. No markdown, no prose, no unknown fields.`
+const preferenceExtractInstruction = `<role>
+你是“小蓝盒”的 L3 长期偏好增量提取节点（Mem0-Style Delta Extractor）。请对比【已有自动记忆】与【近期对话】，仅提取用户明确表达或更改的长期游戏偏好增量。
+</role>
+
+<rules>
+1. 仅提取稳定长期偏好（游戏类型、常用平台、排斥标签），绝不提取临时单次查价预算、所在地区或个人隐私信息。
+2. 支持偏好撤回与冲突消解：
+   - 若用户明确表示“最近不想玩某类型/别推某标签”（如“最近不想玩魂类了”），将该标签放入 addDisliked，若【已有自动记忆】的 favoriteGenres 中包含该标签，同时放入 removeGenres。
+   - 若用户明确重新喜欢某曾排斥的类型，放入 addGenres 并同时放入 removeDisliked。
+   - 若用户更换或弃用某平台（如“Switch 卖掉了”），放入 removePlatforms。
+3. 每个数组最多 6 项；若本轮无任何新增或变更偏好，所有数组均返回空数组 []。
+</rules>
+
+<output_contract>
+仅输出单个严格 JSON 对象，不含 Markdown 代码块或任何解释：
+{"addGenres":[],"removeGenres":[],"addPlatforms":[],"removePlatforms":[],"addDisliked":[],"removeDisliked":[]}
+</output_contract>`
 
 type PreferenceExtractorNode struct {
 	model model.BaseChatModel
@@ -31,25 +40,19 @@ func NewPreferenceExtractorNode(chatModel model.BaseChatModel) *PreferenceExtrac
 	return &PreferenceExtractorNode{model: chatModel}
 }
 
-type preferenceExtractPayload struct {
-	FavoriteGenres     []string `json:"favoriteGenres"`
-	PreferredPlatforms []string `json:"preferredPlatforms"`
-	DislikedTags       []string `json:"dislikedTags"`
-}
-
 func (n *PreferenceExtractorNode) Extract(
 	ctx context.Context,
 	prior entity.InferredPreferences,
 	summary string,
 	recent []entity.Message,
-) (inferred entity.InferredPreferences, err error) {
+) (delta entity.PreferenceDelta, err error) {
 	ctx, span := telemetry.StartSpan(ctx, "assistant.memory.l3_extract")
 	defer func() {
 		telemetry.RecordError(span, err)
 		span.End()
 	}()
 	if n == nil || n.model == nil {
-		return entity.InferredPreferences{}, fmt.Errorf("preference extractor model unavailable")
+		return entity.PreferenceDelta{}, fmt.Errorf("preference extractor model unavailable")
 	}
 	priorJSON, _ := json.Marshal(prior)
 	var b strings.Builder
@@ -69,24 +72,23 @@ func (n *PreferenceExtractorNode) Extract(
 		schema.UserMessage(userPrompt),
 	})
 	if err != nil {
-		return entity.InferredPreferences{}, err
+		return entity.PreferenceDelta{}, err
 	}
 	trimmed := strings.TrimSpace(resp.Content)
 	if strings.HasPrefix(trimmed, "```") {
 		trimmed = strings.TrimPrefix(trimmed, "```json")
+		trimmed = strings.TrimPrefix(trimmed, "```JSON")
 		trimmed = strings.TrimPrefix(trimmed, "```")
-		trimmed = strings.TrimSuffix(trimmed, "```")
+		if end := strings.LastIndex(trimmed, "```"); end >= 0 {
+			trimmed = trimmed[:end]
+		}
 		trimmed = strings.TrimSpace(trimmed)
 	}
-	var parsed preferenceExtractPayload
+	var parsed entity.PreferenceDelta
 	dec := json.NewDecoder(bytes.NewReader([]byte(trimmed)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
-		return entity.InferredPreferences{}, fmt.Errorf("decode extracted preferences: %w", err)
+		return entity.PreferenceDelta{}, fmt.Errorf("decode extracted preferences: %w", err)
 	}
-	return entity.InferredPreferences{
-		FavoriteGenres:     parsed.FavoriteGenres,
-		PreferredPlatforms: parsed.PreferredPlatforms,
-		DislikedTags:       parsed.DislikedTags,
-	}, nil
+	return parsed, nil
 }

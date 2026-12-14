@@ -18,7 +18,25 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Return ONLY one raw JSON object (no markdown fences, no prose, no unknown fields) matching this exact schema:
+const triageInstruction = `<role>
+你是“小蓝盒”的意图分流与检索规划节点（Triage & Query Planner）。请将用户输入、会话历史与可信策略解析为单个严格 JSON 对象，供下游检索器与合成节点使用。
+</role>
+
+<tier_rules>
+1. T0_DIRECT：仅限寒暄问候、连通性测试（"test"、"你好"、"hi"）、追问澄清，或完全不涉及具体游戏的通用游戏概念/黑话解释（如“肉鸽是什么类型”、“TTK是什么意思”）。凡提到任何具体游戏作品（查价、介绍、玩法、版本、对比、推荐），一律进入 T1/T2/T3，不得使用 T0_DIRECT。T0_DIRECT 必须设置 "units": [] 且 "skillId": "generic_qa"。
+2. T1_CATALOG_FACT：针对单款具体游戏的价格、各区售价（国区/港区/台区/美区/日区/欧区等）、版本区别、史低或库存查询。填写 "targetGameQuery"（仅当用户明确确认 L1 工作态中的 pendingDisambiguation 候选时才填 "confirmCandidateSlug"），并设置 "units": []。
+3. T2_RESEARCH：具体游戏的详细介绍、核心玩法、角色/Boss攻略、补丁改动、最新资讯或玩家口碑。生成 1~2 条聚焦子查询（多维度复杂问题最多 4 条；全部 requiredFacets 去重总数 <= 8）。遇到“说详细点”、“它各区多少钱”、“展开讲讲”等省略指代时，严格依据【会话历史与摘要】补全实体到 resolvedQuery 与查询词中。当 webEnabled 为 true 且涉及外部游戏信息或实时动态时，sources 应包含 "web"。仅当 sources 含 "lightrag" 时设置 lightragMode。
+4. T3_PLANNING：多款游戏横向对比、个性化游戏推荐或配队/阵容规划。生成 1~4 条正交子查询，对应设置 skillId 为 "recommend_games" 或 "build_team"（双游戏对比可用 "research_guide" 或 "recommend_games"）。
+</tier_rules>
+
+<query_strategy>
+- 先短后宽：每条 unit.text 控制在 3~5 个核心关键词（<= 100 字符），保留官方游戏名与核心维度词，避免 8 词以上整句堆砌导致零召回。
+- 对比题正交拆解：比较 A 与 B 两款及以上作品时，按实体拆分为互不重叠的独立子查询（例如 q1 查 A 核心机制与现状，q2 查 B 核心机制与现状；确需玩家横向体感时最多补 1 条简短 "A B 对比"），不要生成重复的 "A vs B"。
+- 字段契约：requiredFacets 只能使用简短 ASCII snake_case 英文词（如 ["mechanics", "modes", "price"]）或空数组 []，不得填入中文。
+</query_strategy>
+
+<output_contract>
+仅输出单个合法 JSON 对象，不含 Markdown 代码块、解释文字或未定义字段：
 {
   "schemaVersion": 2,
   "tier": "T0_DIRECT" | "T1_CATALOG_FACT" | "T2_RESEARCH" | "T3_PLANNING",
@@ -26,13 +44,13 @@ const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Retu
   "skillId": "generic_qa" | "research_guide" | "recommend_games" | "build_team",
   "skillVersion": "1.0.0",
   "responseMode": "chat" | "qa" | "guide" | "ranked_recommendation" | "team_plan",
-  "resolvedQuery": "resolved user query in 1-500 chars",
-  "targetGameQuery": "game name (only for T1_CATALOG_FACT)",
-  "confirmCandidateSlug": "slug (only when confirming pending disambiguation)",
+  "resolvedQuery": "结合上下文消解指代后的完整用户问题（1-500字）",
+  "targetGameQuery": "目标游戏名称（仅 T1_CATALOG_FACT 填写）",
+  "confirmCandidateSlug": "候选 slug（仅确认 pendingDisambiguation 时填写）",
   "units": [
     {
       "id": "q1",
-      "text": "search query <= 100 chars",
+      "text": "3-5个核心关键词",
       "sources": ["catalog", "lightrag", "forum", "web"],
       "lightragMode": "mix",
       "freshness": "stable" | "recent",
@@ -40,17 +58,7 @@ const triageInstruction = `You are XiaoLanHe's Triage & Query Planner Node. Retu
     }
   ]
 }
-Field note: requiredFacets must be short ASCII snake_case tokens only (e.g. ["mechanics", "modes"]), or empty []. Never put Chinese words inside requiredFacets.
-Tier rules:
-- T0_DIRECT: greeting, test/ping ("test", "你好", "hi"), small talk, clarification, OR general well-known gaming concept/intro questions (e.g. "Apex Legends 是什么", "肉鸽是什么类型") that do not require store price, live patch notes, or detailed walkthrough lookup. MUST set "units": [] and skillId "generic_qa".
-- T1_CATALOG_FACT: exact store price, edition, availability, or ownership query for a game. Set targetGameQuery (or confirmCandidateSlug) and "units": [].
-- T2_RESEARCH: detailed game guide, boss/mechanics, patch notes, latest news, or community discussion. Provide 1-2 focused, entity-rich units for normal questions (up to 4 only for multi-part comparisons; total unique requiredFacets <= 8). For vague follow-ups like "说详细点" or "展开讲讲", resolve the active game/topic from session context into 1-2 targeted official/wiki/mechanics queries (e.g. "<Game> 核心玩法 角色机制 游戏模式"). Include "web" in sources when webEnabled is true and external/latest info helps. Only set lightragMode ("mix"|"hybrid"|"local"|"global") when "lightrag" is in sources.
-- T3_PLANNING: ranked game recommendation, comparison, or team build. Provide 1-4 units.
-Search query strategy:
-- Start short and broad: keep each unit "text" concise (3-5 core keywords, no long 8+ word keyword stuffing or full sentences). Match the user's language naturally (or concise English for overseas official/wiki terms).
-- Orthogonal comparison decomposition: when comparing 2+ games/items, do NOT emit duplicate "A vs B" queries. Split into balanced, non-overlapping per-entity units (e.g., Unit 1 for Entity A core mechanics/status, Unit 2 for Entity B core mechanics/status; add at most 1 concise head-to-head unit like "A B 对比" only when 3+ units are appropriate).
-- Distinct boundaries: every unit must cover a distinct entity or facet with no overlap.
-Resolve pronouns using session context and working state into resolvedQuery.`
+</output_contract>`
 
 type TriageNode struct {
 	model model.BaseChatModel
@@ -333,20 +341,7 @@ func fallbackTriage(
 			ResponseMode:  "chat",
 			ResolvedQuery: trimmed,
 		}
-	case containsAny(lower, "多少钱", "价格", "售价", "现价", "标准版", "豪华版", "有没有卖", "站内", "price", "cost", "edition"):
-		target := trimmed
-		if workingState.ActiveGameSlug != "" && containsAny(lower, "它", "这款", "那款", "标准版", "豪华版") && !strings.Contains(trimmed, "《") {
-			return entity.TriageDecision{
-				SchemaVersion:        2,
-				Tier:                 entity.TierCatalogFact,
-				Intent:               "catalog_price",
-				SkillID:              "generic_qa",
-				SkillVersion:         "1.0.0",
-				ResponseMode:         "qa",
-				ResolvedQuery:        trimmed,
-				ConfirmCandidateSlug: workingState.ActiveGameSlug,
-			}
-		}
+	case containsAny(lower, "多少钱", "价格", "售价", "现价", "各区", "国区", "港区", "美区", "日区", "台区", "标准版", "豪华版", "有没有卖", "站内", "price", "cost", "edition"):
 		return entity.TriageDecision{
 			SchemaVersion:   2,
 			Tier:            entity.TierCatalogFact,
@@ -355,7 +350,7 @@ func fallbackTriage(
 			SkillVersion:    "1.0.0",
 			ResponseMode:    "qa",
 			ResolvedQuery:   trimmed,
-			TargetGameQuery: extractGameQueryHint(target),
+			TargetGameQuery: extractGameQueryHint(trimmed),
 		}
 	case containsAny(lower, "推荐", "recommend", "比较", "compare", "换一款", "找同类"):
 		return entity.TriageDecision{
@@ -462,6 +457,32 @@ func sourceList(m map[entity.QuerySource]bool) []entity.QuerySource {
 		}
 	}
 	return out
+}
+
+const maxStructuredOutputBytes = 32 << 10
+
+func fallbackText(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
+}
+
+func truncateRunes(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return value
+}
+
+func containsAny(value string, candidates ...string) bool {
+	for _, candidate := range candidates {
+		if strings.Contains(value, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 func modeList(m map[entity.LightRAGMode]bool) []entity.LightRAGMode {

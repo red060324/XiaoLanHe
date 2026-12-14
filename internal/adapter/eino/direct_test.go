@@ -24,7 +24,7 @@ func TestModelNodesStreamAnswer(t *testing.T) {
 				schema.AssistantMessage("好", nil),
 			}), nil
 		}}
-		stream, err := NewModelNodes(fake, "qwen", "route", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{Route: usecase.RouteDirect, Message: "hi"})
+		stream, err := NewModelNodes(fake, "qwen", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{Route: usecase.RouteDirect, Message: "hi"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,7 @@ func TestModelNodesStreamAnswer(t *testing.T) {
 		fake := &fakeChatModel{stream: func([]*schema.Message) (*schema.StreamReader[*schema.Message], error) {
 			return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("", nil)}), nil
 		}}
-		stream, err := NewModelNodes(fake, "qwen", "route", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{Route: usecase.RouteDirect, Message: "hi"})
+		stream, err := NewModelNodes(fake, "qwen", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{Route: usecase.RouteDirect, Message: "hi"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestModelNodesStreamAnswer(t *testing.T) {
 	t.Run("propagates stream creation error", func(t *testing.T) {
 		want := errors.New("provider failed")
 		fake := &fakeChatModel{stream: func([]*schema.Message) (*schema.StreamReader[*schema.Message], error) { return nil, want }}
-		_, err := NewModelNodes(fake, "qwen", "route", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{Route: usecase.RouteDirect, Message: "hi"})
+		_, err := NewModelNodes(fake, "qwen", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{Route: usecase.RouteDirect, Message: "hi"})
 		if !errors.Is(err, want) {
 			t.Fatalf("err=%v", err)
 		}
@@ -73,7 +73,7 @@ func TestModelNodesStreamAnswer(t *testing.T) {
 		fake := &fakeChatModel{stream: func([]*schema.Message) (*schema.StreamReader[*schema.Message], error) {
 			return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("answer", nil)}), nil
 		}}
-		stream, err := NewModelNodes(fake, "qwen", "route", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{
+		stream, err := NewModelNodes(fake, "qwen", "direct", "synthesis").StreamAnswer(context.Background(), usecase.AnswerRequest{
 			Route:    usecase.RouteEvidence,
 			Message:  "q",
 			Evidence: []usecase.Evidence{{Source: "catalog", Title: "Game", Content: "fact", URL: "/api/games/example-game"}},

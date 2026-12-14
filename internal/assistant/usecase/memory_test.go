@@ -65,6 +65,24 @@ func TestMemoryServiceRefresh(t *testing.T) {
 		}
 	})
 
+	t.Run("truncates multi-line markdown summary cleanly on newline boundary", func(t *testing.T) {
+		mdCfg := config
+		mdCfg.SummaryCap = 26
+		store := &memoryStoreFake{candidate: candidate, needed: true}
+		node := &summaryNodeFake{summary: "### 已确认事实\n- 艾尔登法环\n### 当前有效约束\n- 预算两百以内不买恐怖游戏"}
+		service, err := NewMemoryService(store, node, mdCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Refresh(context.Background(), 7); err != nil {
+			t.Fatal(err)
+		}
+		const want = "### 已确认事实\n- 艾尔登法环"
+		if store.update.summary != want {
+			t.Fatalf("summary=%q, want %q", store.update.summary, want)
+		}
+	})
+
 	t.Run("does nothing below threshold", func(t *testing.T) {
 		store := &memoryStoreFake{}
 		node := &summaryNodeFake{summary: "unused"}

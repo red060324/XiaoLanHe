@@ -2,9 +2,11 @@ package usecase
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -60,6 +62,7 @@ type UnifiedAssistant struct {
 	replan       CorrectiveReplanNode
 	deepSearch   DeepSearchRunner
 	fastFetcher  WebPageFetcher
+	livePrice    LivePriceSearcher
 	retriever    *ParallelRetriever
 	catalog      CatalogRetriever
 	answerer     legacy.AnswerNode
@@ -117,6 +120,13 @@ func (a *UnifiedAssistant) WithDeepSearch(runner DeepSearchRunner) *UnifiedAssis
 // highest-authority web results without incurring cloud fetch or extra LLM calls.
 func (a *UnifiedAssistant) WithFastWebFetcher(fetcher WebPageFetcher) *UnifiedAssistant {
 	a.fastFetcher = fetcher
+	return a
+}
+
+// WithLivePriceSearcher attaches an external storefront multi-region price
+// searcher (e.g. Steam Storefront API with Redis read-through cache).
+func (a *UnifiedAssistant) WithLivePriceSearcher(searcher LivePriceSearcher) *UnifiedAssistant {
+	a.livePrice = searcher
 	return a
 }
 
@@ -217,6 +227,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 
 	// Tier 4: Explicit bounded multi-round Deep Search loop.
 	if input.DeepSearch && a.deepSearch != nil {
+		a.clearPendingDisambiguation(runCtx, input.SessionKey, &working)
 		eff := entity.MergeEffectiveConstraints(
 			entity.ConstraintOverrides{},
 			working.ConstraintOverrides,
@@ -341,6 +352,12 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		},
 	}
 
+	// PendingDisambiguation is strictly a 1-turn state: if this turn did not
+	// route to T1_CATALOG_FACT, clear any stale pending disambiguation in Redis.
+	if decision.Tier != entity.TierCatalogFact {
+		a.clearPendingDisambiguation(runCtx, input.SessionKey, &working)
+	}
+
 	// Tier 0: Direct chat or clarification.
 	if decision.Tier == entity.TierDirect {
 		return request, budget, runCtx, cancel, decision.Tier, nil, nil
@@ -376,17 +393,17 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		return append([]legacy.ProgressEvent(nil), progressLog...)
 	}
 
-	// Tier 1: Authoritative catalog fact & fuzzy disambiguation (short-circuits LightRAG).
+	// Tier 1: Authoritative catalog fact, multi-region live price & fuzzy disambiguation.
 	if decision.Tier == entity.TierCatalogFact {
 		emitProgress(legacy.ProgressEvent{
 			StepID: "t1-catalog",
 			Phase:  "search",
 			Status: "running",
 			Round:  1,
-			Title:  "正在查询站内游戏目录与实时价格…",
+			Title:  "正在查询站内目录与多地区实时价格…",
 			Detail: firstNonEmpty(decision.TargetGameQuery, decision.ConfirmCandidateSlug),
 		})
-		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, eff, input.UserID, working, evidenceStore)
+		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, input.Message, eff, input.UserID, working, budget, evidenceStore)
 		if catErr != nil {
 			cancel()
 			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, catErr
@@ -400,7 +417,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			Status: "done",
 			Round:  1,
 			Count:  len(catEvidence),
-			Title:  fmt.Sprintf("站内目录核查完成（命中 %d 条资料）", len(catEvidence)),
+			Title:  fmt.Sprintf("游戏目录与价格核查完成（命中 %d 条资料）", len(catEvidence)),
 		})
 		request.Notes = append(request.Notes, catNotes...)
 		request.Evidence = append(request.Evidence, catEvidence...)
@@ -606,31 +623,120 @@ func hasNonCatalogEvidence(items []entity.Evidence) bool {
 	return false
 }
 
+func (a *UnifiedAssistant) clearPendingDisambiguation(ctx context.Context, sessionKey string, working *entity.WorkingState) {
+	if working == nil || working.PendingDisambiguation == nil {
+		return
+	}
+	working.PendingDisambiguation = nil
+	working.UpdatedAt = time.Now().UTC()
+	if a.workingState != nil && sessionKey != "" {
+		_ = a.workingState.SaveWorkingState(ctx, sessionKey, *working)
+	}
+}
+
+func (a *UnifiedAssistant) lookupSteamMultiRegionEvidence(
+	ctx context.Context,
+	gameQuery string,
+	messageHint string,
+	budget *Budget,
+	store *EvidenceStore,
+) (legacy.Evidence, bool) {
+	if a.livePrice == nil || strings.TrimSpace(gameQuery) == "" {
+		return legacy.Evidence{}, false
+	}
+	if budget != nil {
+		if err := budget.TakeTool(ctx); err != nil {
+			return legacy.Evidence{}, false
+		}
+	}
+	quote, found, err := a.livePrice.LookupMultiRegion(ctx, gameQuery, messageHint)
+	if err != nil || !found {
+		return legacy.Evidence{}, false
+	}
+	stored := store.Add(entity.Evidence{
+		Source:  "web",
+		Title:   fmt.Sprintf("%s - Steam 多地区实时价格", quote.Title),
+		Content: quote.Formatted,
+		URL:     quote.StoreURL,
+		Score:   0.98,
+	})
+	return legacy.Evidence{
+		ID:      stored.ID,
+		Source:  stored.Source,
+		Title:   stored.Title,
+		Content: stored.Content,
+		URL:     stored.URL,
+		Score:   stored.Score,
+	}, true
+}
+
+func (a *UnifiedAssistant) fallbackCatalogWebPriceSearch(
+	ctx context.Context,
+	targetQuery string,
+	eff entity.EffectiveConstraints,
+	userID int64,
+	budget *Budget,
+	store *EvidenceStore,
+) []legacy.Evidence {
+	if !a.config.WebEnabled || a.retriever == nil || strings.TrimSpace(targetQuery) == "" {
+		return nil
+	}
+	if budget != nil && budget.Remaining().ToolCalls <= 0 {
+		return nil
+	}
+	webUnit := entity.QueryUnit{
+		ID:        "t1_price_web_fallback",
+		Text:      strings.TrimSpace(targetQuery) + " 各区 价格 售价",
+		Sources:   []entity.QuerySource{entity.SourceWeb},
+		Freshness: "recent",
+	}
+	webOut, err := a.retriever.Execute(ctx, []entity.QueryUnit{webUnit}, eff, userID, budget, store)
+	if err != nil || len(webOut.Evidence) == 0 {
+		return nil
+	}
+	ranked := RankAndCapWebEvidence(webOut.Evidence, 5, 2)
+	out := make([]legacy.Evidence, 0, len(ranked))
+	for _, ev := range ranked {
+		out = append(out, legacy.Evidence{
+			ID:      ev.ID,
+			Source:  ev.Source,
+			Title:   ev.Title,
+			Content: ev.Content,
+			URL:     ev.URL,
+			Score:   ev.Score,
+		})
+	}
+	return out
+}
+
 func (a *UnifiedAssistant) handleCatalogFact(
 	ctx context.Context,
 	decision entity.TriageDecision,
+	inputMessage string,
 	eff entity.EffectiveConstraints,
 	userID int64,
 	working entity.WorkingState,
+	budget *Budget,
 	store *EvidenceStore,
 ) (entity.WorkingState, []string, []legacy.Evidence, error) {
 	updated := working
 	updated.SchemaVersion = 1
 	updated.UpdatedAt = time.Now().UTC()
+	messageHint := firstNonEmpty(decision.ResolvedQuery, inputMessage)
 
-	// Case A: Confirmed slug from pending disambiguation or active game.
+	// Case A: Confirmed slug from pending 1-turn disambiguation.
 	if slug := strings.TrimSpace(decision.ConfirmCandidateSlug); slug != "" {
+		updated.PendingDisambiguation = nil
 		game, err := a.catalog.Get(ctx, slug, eff.Region, eff.Currency, userID)
 		if err != nil {
 			if errors.Is(err, catalog.ErrNotFound) {
-				updated.PendingDisambiguation = nil
+				if liveEv, ok := a.lookupSteamMultiRegionEvidence(ctx, firstNonEmpty(decision.TargetGameQuery, slug), messageHint, budget, store); ok {
+					return updated, []string{"站内目录暂未收录该条目，已通过 Steam 官方商店实时查询多地区当前售价。"}, []legacy.Evidence{liveEv}, nil
+				}
 				return updated, []string{"站内目录未找到该游戏条目，请直接告知用户站内暂未收录。"}, nil, nil
 			}
 			return updated, nil, nil, err
 		}
-		updated.ActiveGameSlug = game.Slug
-		updated.ActiveGameName = game.Name
-		updated.PendingDisambiguation = nil
 		stored := store.Add(entity.Evidence{
 			Source:  "catalog",
 			Title:   game.Name,
@@ -638,14 +744,18 @@ func (a *UnifiedAssistant) handleCatalogFact(
 			URL:     "/api/games/" + url.PathEscape(game.Slug),
 			Score:   1.0,
 		})
-		return updated, nil, []legacy.Evidence{{
+		evidence := []legacy.Evidence{{
 			ID:      stored.ID,
 			Source:  stored.Source,
 			Title:   stored.Title,
 			Content: stored.Content,
 			URL:     stored.URL,
 			Score:   stored.Score,
-		}}, nil
+		}}
+		if liveEv, ok := a.lookupSteamMultiRegionEvidence(ctx, game.Name, messageHint, budget, store); ok {
+			evidence = append(evidence, liveEv)
+		}
+		return updated, nil, evidence, nil
 	}
 
 	// Case B: Search detailed with exact -> alias -> fuzzy disambiguation.
@@ -663,8 +773,6 @@ func (a *UnifiedAssistant) handleCatalogFact(
 	switch res.Disambiguation.Status {
 	case catalogentity.DisambiguationExact:
 		game := *res.Disambiguation.Exact
-		updated.ActiveGameSlug = game.Slug
-		updated.ActiveGameName = game.Name
 		updated.PendingDisambiguation = nil
 		stored := store.Add(entity.Evidence{
 			Source:  "catalog",
@@ -673,14 +781,18 @@ func (a *UnifiedAssistant) handleCatalogFact(
 			URL:     "/api/games/" + url.PathEscape(game.Slug),
 			Score:   1.0,
 		})
-		return updated, nil, []legacy.Evidence{{
+		evidence := []legacy.Evidence{{
 			ID:      stored.ID,
 			Source:  stored.Source,
 			Title:   stored.Title,
 			Content: stored.Content,
 			URL:     stored.URL,
 			Score:   stored.Score,
-		}}, nil
+		}}
+		if liveEv, ok := a.lookupSteamMultiRegionEvidence(ctx, firstNonEmpty(game.Name, decision.TargetGameQuery), messageHint, budget, store); ok {
+			evidence = append(evidence, liveEv)
+		}
+		return updated, nil, evidence, nil
 
 	case catalogentity.DisambiguationConfirmSingle:
 		cand := res.Disambiguation.Candidates[0]
@@ -713,6 +825,16 @@ func (a *UnifiedAssistant) handleCatalogFact(
 
 	default:
 		updated.PendingDisambiguation = nil
+		// Step 1: Live multi-region Steam Storefront price lookup.
+		if liveEv, ok := a.lookupSteamMultiRegionEvidence(ctx, decision.TargetGameQuery, messageHint, budget, store); ok {
+			note := "站内游戏目录暂未收录该条目，已通过 Steam 官方商店实时获取多地区当前售价（国区/港区/台区/美区/日区等）；请按地区清晰对比展示现价、原价与折扣。"
+			return updated, []string{note}, []legacy.Evidence{liveEv}, nil
+		}
+		// Step 2: Automatic web_search fallback for non-Steam exclusives (e.g. Switch/PS5) or unreachable Steam API.
+		if webEv := a.fallbackCatalogWebPriceSearch(ctx, decision.TargetGameQuery, eff, userID, budget, store); len(webEv) > 0 {
+			note := "站内目录与 Steam 商店均未直接命中该条目，已自动补充外部联网价格参考；请基于检索证据说明对应平台与地区售价并附带引用角标。"
+			return updated, []string{note}, webEv, nil
+		}
 		note := fmt.Sprintf("经站内游戏目录核查，未找到与 %q 匹配的在售条目。请明确告知用户“站内暂未找到该游戏的匹配条目或报价”，不要编造价格。", decision.TargetGameQuery)
 		return updated, []string{note}, nil, nil
 	}
@@ -923,6 +1045,95 @@ func truncateMarkdownRunes(raw string, maxRunes int) string {
 		return strings.TrimSpace(cut[:idx]) + "\n…"
 	}
 	return strings.TrimSpace(cut) + "…"
+}
+
+type runIDContextKey struct{}
+
+const ResearchEvidenceUnavailableNote = "所有检索来源暂时不可用，当前没有可验证证据。请明确告知用户这一限制，只提供不依赖未核实事实的有限回答，并且不要生成引用。"
+
+func runIDFromContext(ctx context.Context) string {
+	value, _ := ctx.Value(runIDContextKey{}).(string)
+	if value == "" {
+		return "unavailable"
+	}
+	return value
+}
+
+type advancedStream struct {
+	legacy.AnswerStream
+	ctx           context.Context
+	route, runID  string
+	tier          string
+	budget        *Budget
+	started       time.Time
+	ttftMS        int64
+	evidenceCount int
+	hasPlan       bool
+	progress      []legacy.ProgressEvent
+	cancel        context.CancelFunc
+	ttftOnce      sync.Once
+	closeOnce     sync.Once
+	finishOnce    sync.Once
+}
+
+func (s *advancedStream) Route() string { return s.route }
+
+func (s *advancedStream) Citations() []legacy.Citation {
+	if cs, ok := s.AnswerStream.(legacy.CitedStream); ok {
+		return cs.Citations()
+	}
+	return nil
+}
+
+func (s *advancedStream) Progress() []legacy.ProgressEvent {
+	return append([]legacy.ProgressEvent(nil), s.progress...)
+}
+
+func (s *advancedStream) Recv() (string, error) {
+	chunk, err := s.AnswerStream.Recv()
+	if err == nil && chunk != "" {
+		s.ttftOnce.Do(func() {
+			elapsed := time.Since(s.started)
+			s.ttftMS = elapsed.Milliseconds()
+			metricRoute := s.tier
+			if metricRoute == "" {
+				metricRoute = s.route
+			}
+			RecordAssistantTTFT(metricRoute, elapsed)
+		})
+	}
+	if err != nil {
+		s.closeWithError(err)
+	}
+	return chunk, err
+}
+
+func (s *advancedStream) Close() {
+	s.closeOnce.Do(s.AnswerStream.Close)
+	s.closeWithError(context.Canceled)
+}
+
+func (s *advancedStream) closeWithError(err error) {
+	s.finishOnce.Do(func() {
+		outcome := "ok"
+		stopReason := "complete"
+		errorClass := "none"
+		if err != nil && !errors.Is(err, io.EOF) {
+			outcome, stopReason, errorClass = "error", StopReason(err), ErrorClass(err)
+		}
+		LogRunEvent(s.ctx, "assistant.run", s.runID, "unified_assistant", "stream_answer", outcome, stopReason, s.started, s.budget.Usage(), slog.String("error_class", errorClass), slog.String("tier", s.tier), slog.String("route", s.route), slog.Int64("ttft_ms", s.ttftMS), slog.Int("evidence_count", s.evidenceCount), slog.Bool("has_plan", s.hasPlan))
+		s.cancel()
+	})
+}
+
+func newAgentRunID() (string, error) {
+	var value [16]byte
+	if _, err := io.ReadFull(rand.Reader, value[:]); err != nil {
+		return "", err
+	}
+	value[6] = value[6]&0x0f | 0x40
+	value[8] = value[8]&0x3f | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", value[:4], value[4:6], value[6:8], value[8:10], value[10:]), nil
 }
 
 var _ legacy.Assistant = (*UnifiedAssistant)(nil)

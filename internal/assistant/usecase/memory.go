@@ -80,10 +80,7 @@ func (s *MemoryService) Refresh(ctx context.Context, sessionID int64) error {
 		outcome = "invalid"
 		return refreshErr
 	}
-	runes := []rune(summary)
-	if len(runes) > s.config.SummaryCap {
-		summary = string(runes[:s.config.SummaryCap])
-	}
+	summary = truncateSummarySafely(summary, s.config.SummaryCap)
 	updated, err := s.store.UpdateSummary(refreshCtx, sessionID, candidate.PriorWatermark, candidate.ThroughMessageID, summary, s.config.PromptVersion)
 	refreshErr = err
 	switch {
@@ -95,6 +92,23 @@ func (s *MemoryService) Refresh(ctx context.Context, sessionID int64) error {
 		outcome = "stale"
 	}
 	return refreshErr
+}
+
+func truncateSummarySafely(summary string, capRunes int) string {
+	if capRunes <= 0 {
+		return ""
+	}
+	runes := []rune(summary)
+	if len(runes) <= capRunes {
+		return summary
+	}
+	head := string(runes[:capRunes])
+	if nl := strings.LastIndexByte(head, '\n'); nl > 0 {
+		if trimmed := strings.TrimSpace(head[:nl]); trimmed != "" {
+			return trimmed
+		}
+	}
+	return head
 }
 
 func summaryErrorClass(err error) string {

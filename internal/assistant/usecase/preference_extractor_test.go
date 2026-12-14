@@ -41,16 +41,16 @@ func (s *stubInferredPrefStore) SaveInferredPreferences(_ context.Context, _ int
 
 type stubExtractorNode struct {
 	calls  atomic.Int32
-	result entity.InferredPreferences
+	result entity.PreferenceDelta
 }
 
-func (s *stubExtractorNode) Extract(_ context.Context, _ entity.InferredPreferences, _ string, _ []entity.Message) (entity.InferredPreferences, error) {
+func (s *stubExtractorNode) Extract(_ context.Context, _ entity.InferredPreferences, _ string, _ []entity.Message) (entity.PreferenceDelta, error) {
 	s.calls.Add(1)
 	return s.result, nil
 }
 
 func TestPreferenceExtractorSkipsAnonymousAndOptOutUsers(t *testing.T) {
-	node := &stubExtractorNode{result: entity.InferredPreferences{FavoriteGenres: []string{"RPG"}}}
+	node := &stubExtractorNode{result: entity.PreferenceDelta{AddGenres: []string{"RPG"}}}
 	store := &stubInferredPrefStore{
 		found: true,
 		profile: entity.Profile{
@@ -90,21 +90,26 @@ func TestPreferenceExtractorSkipsAnonymousAndOptOutUsers(t *testing.T) {
 }
 
 func TestPreferenceExtractorMergesAndRespectsMidFlightOptOutRace(t *testing.T) {
-	node := &stubExtractorNode{result: entity.InferredPreferences{
-		FavoriteGenres:     []string{"Roguelike", "RPG", "rpg"},
-		PreferredPlatforms: []string{"Steam Deck"},
-		DislikedTags:       []string{"恐怖"},
+	node := &stubExtractorNode{result: entity.PreferenceDelta{
+		AddGenres:       []string{"Roguelike", "RPG", "rpg"},
+		AddPlatforms:    []string{"Steam Deck"},
+		RemovePlatforms: []string{"Switch"},
+		AddDisliked:     []string{"恐怖", "Soulslike"},
 	}}
 	store := &stubInferredPrefStore{
 		found: true,
 		profile: entity.Profile{
 			AutoMemoryEnabled: true,
-			Inferred:          entity.InferredPreferences{FavoriteGenres: []string{"Metroidvania"}},
+			Inferred: entity.InferredPreferences{
+				FavoriteGenres:     []string{"Metroidvania", "Soulslike"},
+				PreferredPlatforms: []string{"Switch", "PC"},
+				DislikedTags:       []string{"RPG"},
+			},
 		},
 		allowSave: true,
 	}
 	extractor := NewPreferenceExtractor(
-		stubExtractionSessionReader{userID: 7, recent: []entity.Message{{Role: "user", Content: "我用 Steam Deck 玩肉鸽，不喜欢恐怖游戏"}}},
+		stubExtractionSessionReader{userID: 7, recent: []entity.Message{{Role: "user", Content: "我卖了 Switch 换 Steam Deck 玩肉鸽和 RPG，最近不想玩魂类和恐怖游戏了"}}},
 		store,
 		node,
 		PreferenceExtractorConfig{},
@@ -115,8 +120,24 @@ func TestPreferenceExtractorMergesAndRespectsMidFlightOptOutRace(t *testing.T) {
 	if node.calls.Load() != 1 || store.saveCalls.Load() != 1 {
 		t.Fatalf("expected 1 extract and 1 save, got %d/%d", node.calls.Load(), store.saveCalls.Load())
 	}
+	// Soulslike should be evicted from FavoriteGenres via AddDisliked mutual exclusion;
+	// RPG should be evicted from DislikedTags via AddGenres mutual exclusion;
+	// Switch should be removed via RemovePlatforms.
 	if len(store.lastSaved.FavoriteGenres) != 3 || store.lastSaved.UpdatedAt == nil {
-		t.Fatalf("unexpected merged inferred preferences: %+v", store.lastSaved)
+		t.Fatalf("unexpected merged FavoriteGenres: %+v", store.lastSaved)
+	}
+	for _, g := range store.lastSaved.FavoriteGenres {
+		if g == "Soulslike" {
+			t.Fatalf("Soulslike should have been evicted from FavoriteGenres when added to DislikedTags: %+v", store.lastSaved)
+		}
+	}
+	for _, d := range store.lastSaved.DislikedTags {
+		if d == "RPG" {
+			t.Fatalf("RPG should have been evicted from DislikedTags when added to FavoriteGenres: %+v", store.lastSaved)
+		}
+	}
+	if len(store.lastSaved.PreferredPlatforms) != 2 || store.lastSaved.PreferredPlatforms[0] != "PC" || store.lastSaved.PreferredPlatforms[1] != "Steam Deck" {
+		t.Fatalf("unexpected merged PreferredPlatforms: %+v", store.lastSaved.PreferredPlatforms)
 	}
 
 	// Mid-flight opt-out race: store rejects write atomically.

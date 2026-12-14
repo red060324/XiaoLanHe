@@ -19,7 +19,7 @@ type InferredPreferenceStore interface {
 }
 
 type PreferenceExtractorNode interface {
-	Extract(ctx context.Context, prior entity.InferredPreferences, summary string, recent []entity.Message) (entity.InferredPreferences, error)
+	Extract(ctx context.Context, prior entity.InferredPreferences, summary string, recent []entity.Message) (entity.PreferenceDelta, error)
 }
 
 type PreferenceExtractorConfig struct {
@@ -130,17 +130,55 @@ func (e *PreferenceExtractor) ExtractForSession(ctx context.Context, sessionDBID
 	return nil
 }
 
-func mergeInferredPreferences(prior, extracted entity.InferredPreferences, cfg PreferenceExtractorConfig, now time.Time) entity.InferredPreferences {
+func mergeInferredPreferences(prior entity.InferredPreferences, delta entity.PreferenceDelta, cfg PreferenceExtractorConfig, now time.Time) entity.InferredPreferences {
+	// Bidirectional mutual exclusion:
+	// - Adding a tag to DislikedTags automatically evicts it from FavoriteGenres.
+	// - Explicitly adding a genre to FavoriteGenres evicts it from DislikedTags
+	//   (unless the same turn also added it to DislikedTags, where exclusion wins).
+	removeFromGenres := append(append([]string(nil), delta.RemoveGenres...), delta.AddDisliked...)
+	effectiveAddGenres := filterOutTags(delta.AddGenres, removeFromGenres)
+	removeFromDisliked := append(append([]string(nil), delta.RemoveDisliked...), effectiveAddGenres...)
+
 	return entity.InferredPreferences{
-		FavoriteGenres:     mergeBoundedTags(prior.FavoriteGenres, extracted.FavoriteGenres, cfg.MaxGenres),
-		PreferredPlatforms: mergeBoundedTags(prior.PreferredPlatforms, extracted.PreferredPlatforms, cfg.MaxPlatforms),
-		DislikedTags:       mergeBoundedTags(prior.DislikedTags, extracted.DislikedTags, cfg.MaxDisliked),
+		FavoriteGenres:     applyTagDelta(prior.FavoriteGenres, effectiveAddGenres, removeFromGenres, cfg.MaxGenres),
+		PreferredPlatforms: applyTagDelta(prior.PreferredPlatforms, delta.AddPlatforms, delta.RemovePlatforms, cfg.MaxPlatforms),
+		DislikedTags:       applyTagDelta(prior.DislikedTags, delta.AddDisliked, removeFromDisliked, cfg.MaxDisliked),
 		UpdatedAt:          &now,
 	}
 }
 
-func mergeBoundedTags(prior, incoming []string, limit int) []string {
-	seen := make(map[string]bool, len(prior)+len(incoming))
+func tagKeySet(items []string) map[string]bool {
+	set := make(map[string]bool, len(items))
+	for _, raw := range items {
+		if k := strings.ToLower(strings.TrimSpace(raw)); k != "" {
+			set[k] = true
+		}
+	}
+	return set
+}
+
+func filterOutTags(items, excluded []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	blocked := tagKeySet(excluded)
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || blocked[strings.ToLower(trimmed)] {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func applyTagDelta(prior, additions, removals []string, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	removed := tagKeySet(removals)
+	seen := make(map[string]bool, len(prior)+len(additions))
 	out := make([]string, 0, limit)
 	appendList := func(items []string) {
 		for _, raw := range items {
@@ -149,7 +187,7 @@ func mergeBoundedTags(prior, incoming []string, limit int) []string {
 				continue
 			}
 			key := strings.ToLower(trimmed)
-			if seen[key] {
+			if removed[key] || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -161,7 +199,7 @@ func mergeBoundedTags(prior, incoming []string, limit int) []string {
 	}
 	appendList(prior)
 	if len(out) < limit {
-		appendList(incoming)
+		appendList(additions)
 	}
 	return out
 }

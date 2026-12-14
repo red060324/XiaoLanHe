@@ -233,12 +233,12 @@ func (r replaySessionReader) LoadSessionContextForExtraction(_ context.Context, 
 
 type replayExtractorNode struct {
 	calls atomic.Int32
-	prefs entity.InferredPreferences
+	delta entity.PreferenceDelta
 }
 
-func (r *replayExtractorNode) Extract(_ context.Context, _ entity.InferredPreferences, _ string, _ []entity.Message) (entity.InferredPreferences, error) {
+func (r *replayExtractorNode) Extract(_ context.Context, _ entity.InferredPreferences, _ string, _ []entity.Message) (entity.PreferenceDelta, error) {
 	r.calls.Add(1)
-	return r.prefs, nil
+	return r.delta, nil
 }
 
 func sampleCatalogGames() []catalogentity.Game {
@@ -551,7 +551,7 @@ func buildAutoMemoryCases() []ReplayCase {
 				}
 				// Verify background extractor respects opt-in & freeze.
 				store := &replayProfileStore{profile: explicit, found: true, allowSave: idx != 10}
-				node := &replayExtractorNode{prefs: entity.InferredPreferences{FavoriteGenres: []string{"Roguelike"}}}
+				node := &replayExtractorNode{delta: entity.PreferenceDelta{AddGenres: []string{"Roguelike"}}}
 				extractor := assistantuc.NewPreferenceExtractor(
 					replaySessionReader{userID: int64(idx), recent: []entity.Message{{Role: "user", Content: "我爱玩肉鸽"}}},
 					store,
@@ -589,8 +589,6 @@ func buildDirectAndWorkingStateCases() []ReplayCase {
 				ret := assistantuc.NewParallelRetriever(cat, nil, nil, nil, assistantuc.ParallelRetrievalConfig{})
 				ans := &replayAnswerer{reply: "你好！有什么游戏问题随时问我。"}
 				ws := &replayWorkingState{state: entity.WorkingState{
-					ActiveGameSlug: "elden-ring",
-					ActiveGameName: "艾尔登法环",
 					ConstraintOverrides: entity.ConstraintOverrides{
 						Hard: entity.Constraints{
 							Region: "HK",

@@ -16,14 +16,21 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-const correctiveReplanInstruction = `You are XiaoLanHe's Corrective Replan Node.
-Some required facets were not covered in the first retrieval pass. Return exactly one strict JSON object:
-{"units":[{"id":"u_retry_1","text":"...","sources":["catalog","lightrag"],"lightragMode":"hybrid","freshness":"evergreen","requiredFacets":["..."]}]}
-Rules:
-1. Return 1 to 2 QueryUnits targeting ONLY the missingFacets (or any under-covered entity in a comparison).
-2. NEVER use any source listed in failedSources or absent from allowedSources.
-3. Progressively narrow focus: keep each query short (3-6 core keywords), targeted at the specific missing facet or alternative synonyms, without repeating the initial broad query.
-4. No markdown, no prose, no unknown fields.`
+const correctiveReplanInstruction = `<role>
+你是“小蓝盒”的纠偏补搜规划节点（Corrective Replan Node）。首轮检索未能覆盖部分必需维度（missingFacets），请针对缺口生成精准补搜计划。
+</role>
+
+<rules>
+1. 仅针对 missingFacets（或对比题中证据不足的那一方实体）生成 1~2 条 QueryUnit。
+2. 只能从 allowedSources 中选择数据源，严禁使用 failedSources 中已失败的数据源；仅当 sources 包含 "lightrag" 时填写 lightragMode。
+3. 渐进收窄关键词：每条 text 保持 3~6 个精准核心词（可换用官方译名、英文原名或细分机制同义词），不要原样重复首轮宽泛查询。
+4. freshness 只能取 "stable" 或 "recent"。
+</rules>
+
+<output_contract>
+仅输出单个严格 JSON 对象，不含 Markdown 代码块或任何解释：
+{"units":[{"id":"u_retry_1","text":"精准补搜词","sources":["lightrag","web"],"lightragMode":"hybrid","freshness":"stable","requiredFacets":["mechanics"]}]}
+</output_contract>`
 
 type CorrectiveReplanNode struct {
 	model model.BaseChatModel
@@ -144,8 +151,8 @@ func parseCorrectiveUnits(raw string, healthySources map[entity.QuerySource]bool
 		if u.ID == "" {
 			u.ID = fmt.Sprintf("u_retry_%d", idx+1)
 		}
-		if u.Freshness == "" {
-			u.Freshness = "evergreen"
+		if u.Freshness != "stable" && u.Freshness != "recent" {
+			u.Freshness = "stable"
 		}
 		if hasLightRAG {
 			if u.LightRAGMode == "" || !allowedModes[u.LightRAGMode] {
@@ -173,7 +180,7 @@ func fallbackCorrectiveUnits(query string, missingFacets []string, healthySource
 			Text:           rewritten,
 			Sources:        []entity.QuerySource{entity.SourceLightRAG},
 			LightRAGMode:   defaultLightRAGMode(allowedModes),
-			Freshness:      "evergreen",
+			Freshness:      "stable",
 			RequiredFacets: append([]string(nil), missingFacets...),
 		}}
 	}
@@ -182,7 +189,7 @@ func fallbackCorrectiveUnits(query string, missingFacets []string, healthySource
 			ID:             "u_retry_1",
 			Text:           rewritten,
 			Sources:        []entity.QuerySource{entity.SourceCatalog},
-			Freshness:      "evergreen",
+			Freshness:      "stable",
 			RequiredFacets: append([]string(nil), missingFacets...),
 		}}
 	}

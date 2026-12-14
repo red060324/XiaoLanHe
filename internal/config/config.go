@@ -24,8 +24,6 @@ type Config struct {
 	AIStructuredTemperature float32
 	AITimeout               time.Duration
 	DirectPrompt            string
-	PlanningPrompt          string
-	ResearchPrompt          string
 	SynthesisPrompt         string
 	ResearchTimeout         time.Duration
 	ResearchToolTimeout     time.Duration
@@ -233,14 +231,6 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	planningPrompt, err := os.ReadFile(env("XLH_PLANNING_PROMPT_FILE", "prompts/main-agent-planning.md"))
-	if err != nil {
-		return Config{}, err
-	}
-	researchPrompt, err := os.ReadFile(env("XLH_RESEARCH_PROMPT_FILE", "prompts/search-agent-decomposition.md"))
-	if err != nil {
-		return Config{}, err
-	}
 	synthesisPrompt, err := os.ReadFile(env("XLH_SYNTHESIS_PROMPT_FILE", "prompts/synthesis.md"))
 	if err != nil {
 		return Config{}, err
@@ -258,8 +248,6 @@ func Load() (Config, error) {
 		AIStructuredTemperature: structuredTemp,
 		AITimeout:               timeout,
 		DirectPrompt:            string(prompt),
-		PlanningPrompt:          string(planningPrompt),
-		ResearchPrompt:          string(researchPrompt),
 		SynthesisPrompt:         string(synthesisPrompt),
 		ResearchTimeout:         researchTimeout,
 		ResearchToolTimeout:     researchToolTimeout,
@@ -573,7 +561,7 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	if cfg.OverallTimeout, err = positiveDuration("XLH_ASSISTANT_TOTAL_TIMEOUT", "30s"); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if cfg.MaxModelCalls, err = positiveInt("XLH_ASSISTANT_MAX_MODEL_CALLS", 4); err != nil {
+	if cfg.MaxModelCalls, err = positiveInt("XLH_ASSISTANT_MAX_MODEL_CALLS", 6); err != nil {
 		return AdvancedAIConfig{}, err
 	}
 	if cfg.MaxToolCalls, err = positiveInt("XLH_ASSISTANT_MAX_TOOL_CALLS", 8); err != nil {

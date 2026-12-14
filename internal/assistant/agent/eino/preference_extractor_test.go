@@ -12,21 +12,21 @@ import (
 func TestPreferenceExtractorNodeStrictJSON(t *testing.T) {
 	fake := &replanFakeModel{
 		generate: func(_ context.Context, _ []*schema.Message) (*schema.Message, error) {
-			return schema.AssistantMessage(`{"favoriteGenres":["肉鸽"],"preferredPlatforms":["PC"],"dislikedTags":["恐怖"]}`, nil), nil
+			return schema.AssistantMessage(`{"addGenres":["肉鸽"],"removeGenres":["魂类"],"addPlatforms":["PC"],"removePlatforms":[],"addDisliked":["恐怖","魂类"],"removeDisliked":[]}`, nil), nil
 		},
 	}
 	node := NewPreferenceExtractorNode(fake)
-	got, err := node.Extract(context.Background(), entity.InferredPreferences{}, "", []entity.Message{{Role: "user", Content: "我喜欢PC肉鸽，不玩恐怖"}})
+	got, err := node.Extract(context.Background(), entity.InferredPreferences{}, "", []entity.Message{{Role: "user", Content: "我喜欢PC肉鸽，不玩恐怖和魂类了"}})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if len(got.FavoriteGenres) != 1 || got.FavoriteGenres[0] != "肉鸽" || len(got.DislikedTags) != 1 {
-		t.Fatalf("unexpected extracted prefs: %+v", got)
+	if len(got.AddGenres) != 1 || got.AddGenres[0] != "肉鸽" || len(got.RemoveGenres) != 1 || got.RemoveGenres[0] != "魂类" || len(got.AddDisliked) != 2 {
+		t.Fatalf("unexpected extracted delta: %+v", got)
 	}
 
 	badFake := &replanFakeModel{
 		generate: func(_ context.Context, _ []*schema.Message) (*schema.Message, error) {
-			return schema.AssistantMessage(`{"favoriteGenres":[],"unknownField":true}`, nil), nil
+			return schema.AssistantMessage(`{"addGenres":[],"unknownField":true}`, nil), nil
 		},
 	}
 	if _, err := NewPreferenceExtractorNode(badFake).Extract(context.Background(), entity.InferredPreferences{}, "", nil); err == nil {

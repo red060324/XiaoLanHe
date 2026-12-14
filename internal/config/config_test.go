@@ -14,8 +14,6 @@ func TestLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XLH_DIRECT_PROMPT_FILE", promptPath)
-	t.Setenv("XLH_PLANNING_PROMPT_FILE", promptPath)
-	t.Setenv("XLH_RESEARCH_PROMPT_FILE", promptPath)
 	t.Setenv("XLH_SYNTHESIS_PROMPT_FILE", promptPath)
 	t.Setenv("XLH_DATABASE_URL", "xlh:test@tcp(localhost:3306)/xiaolanhe")
 	t.Setenv("XLH_AI_API_KEY", "key")
@@ -122,7 +120,7 @@ func TestLoadAdvancedAI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Enabled || cfg.LightRAG.BaseURL != "http://lightrag:9621" || !cfg.LightRAG.AllowInsecure || cfg.LightRAG.Workspace != "xiaolanhe_v1" || cfg.LightRAG.CoreVersion != "1.5.7" || cfg.LightRAG.APIVersion != "0344" || cfg.LightRAG.FencePath != "/rebuild-fence" || cfg.LightRAG.FenceGeneration != "test-generation" || cfg.LightRAG.FenceContractSHA256 != "sha256:"+strings.Repeat("a", 64) || cfg.LightRAG.Timeout != 15*time.Second || cfg.LightRAG.QueryTimeout != 6*time.Second || cfg.OverallTimeout != 30*time.Second || cfg.MaxModelCalls != 4 || cfg.MaxToolCalls != 8 || cfg.MaxDelegations != 3 || cfg.CopilotMaxIterations != 4 || cfg.PlanningTimeout != 15*time.Second || cfg.PlanningMaxIterations != 4 || cfg.PlanningMaxToolCalls != 4 || cfg.SummaryTimeout != 10*time.Second || cfg.SummaryThreshold != 8_000 || cfg.SummaryCap != 2_000 || cfg.RecentWindow != 10 || cfg.SummaryPromptVersion != "summary-v1" {
+	if !cfg.Enabled || cfg.LightRAG.BaseURL != "http://lightrag:9621" || !cfg.LightRAG.AllowInsecure || cfg.LightRAG.Workspace != "xiaolanhe_v1" || cfg.LightRAG.CoreVersion != "1.5.7" || cfg.LightRAG.APIVersion != "0344" || cfg.LightRAG.FencePath != "/rebuild-fence" || cfg.LightRAG.FenceGeneration != "test-generation" || cfg.LightRAG.FenceContractSHA256 != "sha256:"+strings.Repeat("a", 64) || cfg.LightRAG.Timeout != 15*time.Second || cfg.LightRAG.QueryTimeout != 6*time.Second || cfg.OverallTimeout != 30*time.Second || cfg.MaxModelCalls != 6 || cfg.MaxToolCalls != 8 || cfg.MaxDelegations != 3 || cfg.CopilotMaxIterations != 4 || cfg.PlanningTimeout != 15*time.Second || cfg.PlanningMaxIterations != 4 || cfg.PlanningMaxToolCalls != 4 || cfg.SummaryTimeout != 10*time.Second || cfg.SummaryThreshold != 8_000 || cfg.SummaryCap != 2_000 || cfg.RecentWindow != 10 || cfg.SummaryPromptVersion != "summary-v1" {
 		t.Fatalf("config=%+v", cfg)
 	}
 	t.Run("defaults to HTTPS", func(t *testing.T) {
@@ -166,7 +164,7 @@ func TestLoadAdvancedAI(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
 		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
 		setLightRAGFenceEnv(t)
-		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second || value.LightRAG.QueryTimeout != 6*time.Second || value.MaxModelCalls != 4 {
+		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second || value.LightRAG.QueryTimeout != 6*time.Second || value.MaxModelCalls != 6 {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})
@@ -243,7 +241,7 @@ func loadWithTestPrompts(t *testing.T) (Config, error) {
 	if err := os.WriteFile(promptPath, []byte("prompt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"XLH_DIRECT_PROMPT_FILE", "XLH_PLANNING_PROMPT_FILE", "XLH_RESEARCH_PROMPT_FILE", "XLH_SYNTHESIS_PROMPT_FILE"} {
+	for _, key := range []string{"XLH_DIRECT_PROMPT_FILE", "XLH_SYNTHESIS_PROMPT_FILE"} {
 		t.Setenv(key, promptPath)
 	}
 	t.Setenv("XLH_DATABASE_URL", "xlh:test@tcp(localhost:3306)/xiaolanhe")

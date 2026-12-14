@@ -298,4 +298,52 @@ func TestReActDeepSearchAgent(t *testing.T) {
 			t.Fatalf("expected fallback to be called once; called=%d evidence=%#v", fb.called.Load(), outcome.Evidence)
 		}
 	})
+
+	t.Run("binds all active tool schemas to model and enriches catalog_lookup with live multi-region price", func(t *testing.T) {
+		chatModel := &reactScriptedModel{
+			responses: []*schema.Message{
+				{
+					Role: schema.Assistant,
+					ToolCalls: []schema.ToolCall{
+						{ID: "c1", Function: schema.FunctionCall{Name: "catalog_lookup", Arguments: `{"query":"黑神话：悟空"}`}},
+					},
+				},
+				schema.AssistantMessage("已查明各区价格", nil),
+			},
+		}
+		liveStub := reactStubLivePrice{
+			quote: assistant.LiveGamePriceQuote{
+				Platform:  "steam",
+				AppID:     2358720,
+				Title:     "黑神话：悟空",
+				StoreURL:  "https://store.steampowered.com/app/2358720/",
+				Formatted: "国区 ¥ 268.00 | 港区 HK$ 298.00 | 美区 $59.99",
+			},
+			found: true,
+		}
+		agent := NewReActDeepSearchAgent(chatModel, nil, nil, &reactStubWebSearcher{}, &reactStubFetcher{}, nil, assistant.DeepSearchConfig{
+			WebEnabled:     true,
+			OverallTimeout: 5 * time.Second,
+		}).WithLivePriceSearcher(liveStub)
+
+		outcome, err := agent.Execute(context.Background(), "黑神话各区多少钱", "", entity.EffectiveConstraints{}, 1, mustReactBudget(t, agent.BudgetLimit()), assistant.NewEvidenceStore(), nil)
+		if err != nil {
+			t.Fatalf("Execute err=%v", err)
+		}
+		if len(chatModel.seenToolInfo) != 3 {
+			t.Fatalf("expected web_search + web_fetch + catalog_lookup tool infos bound to model, got %d", len(chatModel.seenToolInfo))
+		}
+		if len(outcome.Evidence) != 1 || !strings.Contains(outcome.Evidence[0].Content, "HK$ 298.00") {
+			t.Fatalf("expected multi-region Steam quote in evidence, got %#v", outcome.Evidence)
+		}
+	})
+}
+
+type reactStubLivePrice struct {
+	quote assistant.LiveGamePriceQuote
+	found bool
+}
+
+func (s reactStubLivePrice) LookupMultiRegion(_ context.Context, _, _ string) (assistant.LiveGamePriceQuote, bool, error) {
+	return s.quote, s.found, nil
 }
