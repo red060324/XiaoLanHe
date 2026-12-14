@@ -7,7 +7,9 @@ import (
 
 	knowledgeentity "github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	knowledge "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // KnowledgeSearcher is the minimal read-only search contract consumed by SearchAdapter.
@@ -25,13 +27,22 @@ func NewSearchAdapter(service KnowledgeSearcher) *SearchAdapter {
 // Ensure *knowledge.Service satisfies KnowledgeSearcher at compile time.
 var _ KnowledgeSearcher = (*knowledge.Service)(nil)
 
-func (a *SearchAdapter) SearchEvidence(ctx context.Context, query, gameCode, regionCode, mode string, limit int) ([]legacy.Evidence, error) {
+func (a *SearchAdapter) SearchEvidence(ctx context.Context, query, gameCode, regionCode, mode string, limit int) (evidence []legacy.Evidence, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.lightrag.search",
+		attribute.String("lightrag.mode", mode),
+		attribute.Int("lightrag.limit", limit),
+	)
+	defer func() {
+		span.SetAttributes(attribute.Int("lightrag.results", len(evidence)))
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	result, err := a.service.Search(ctx, knowledgeentity.SearchInput{Query: query, Mode: knowledgeentity.Mode(mode), GameCode: gameCode, RegionCode: regionCode, Limit: limit})
 	if err != nil {
 		return nil, err
 	}
 	ranked := rerankByKindQuota(result.Items, limit)
-	evidence := make([]legacy.Evidence, 0, len(ranked))
+	evidence = make([]legacy.Evidence, 0, len(ranked))
 	for _, item := range ranked {
 		// Official /query/data references identify the managed file_source but do
 		// not provide a dereferenceable URL. Keep the verified source key as the

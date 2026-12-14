@@ -10,6 +10,7 @@ import (
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
 const summaryInstruction = `你是会话摘要节点。请输出严格 JSON 对象（不含 Markdown 代码块或多余说明），固定包含四个字符串数组字段：
@@ -26,12 +27,17 @@ type SummaryNode struct{ model model.BaseChatModel }
 func NewSummaryNode(chatModel model.BaseChatModel) *SummaryNode {
 	return &SummaryNode{model: chatModel}
 }
-func (s *SummaryNode) Summarize(ctx context.Context, candidate entity.SummaryCandidate) (string, error) {
+func (s *SummaryNode) Summarize(ctx context.Context, candidate entity.SummaryCandidate) (summary string, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.memory.summary")
+	defer func() {
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	response, err := s.model.Generate(ctx, []*schema.Message{schema.SystemMessage(summaryInstruction), schema.UserMessage(assistant.SummaryInput(candidate))})
 	if err != nil {
 		return "", err
 	}
-	summary := strings.TrimSpace(response.Content)
+	summary = strings.TrimSpace(response.Content)
 	if summary == "" {
 		return "", errors.New("summary model returned empty content")
 	}

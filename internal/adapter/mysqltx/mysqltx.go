@@ -12,6 +12,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	platformtelemetry "github.com/red060324/XiaoLanHe/internal/platform/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const (
@@ -68,17 +70,24 @@ func Run[T any](ctx context.Context, db *sql.DB, fn func(*sql.Tx) (T, error)) (T
 // RunWithOptions is Run with an injectable retry policy. Every failed attempt is
 // explicitly rolled back and discarded before a retry starts a new transaction.
 func RunWithOptions[T any](ctx context.Context, db *sql.DB, options Options, fn func(*sql.Tx) (T, error)) (result T, resultErr error) {
+	ctx, span := platformtelemetry.StartSpan(ctx, "mysql.transaction")
 	started := time.Now()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			telemetry.ObserveMySQLOperation(platformmetrics.MySQLOperationObservation{
 				Operation: "transaction", Outcome: "error", Duration: time.Since(started),
 			})
+			span.SetAttributes(attribute.String("mysql.outcome", "panic"))
+			span.End()
 			panic(recovered)
 		}
+		outcome := transactionOutcome(resultErr)
 		telemetry.ObserveMySQLOperation(platformmetrics.MySQLOperationObservation{
-			Operation: "transaction", Outcome: transactionOutcome(resultErr), Duration: time.Since(started),
+			Operation: "transaction", Outcome: outcome, Duration: time.Since(started),
 		})
+		span.SetAttributes(attribute.String("mysql.outcome", outcome))
+		platformtelemetry.RecordError(span, resultErr)
+		span.End()
 	}()
 
 	var zero T

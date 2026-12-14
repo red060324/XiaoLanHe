@@ -2,17 +2,22 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/propagation"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
@@ -29,7 +34,7 @@ type Config struct {
 	SampleRatio  float64
 }
 
-// Setup initializes the process-wide OpenTelemetry TracerProvider.
+// Setup initializes the process-wide OpenTelemetry TracerProvider and LoggerProvider.
 // When Enabled is false, it installs a zero-overhead noop provider and never
 // initiates network traffic.
 func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error) {
@@ -47,8 +52,11 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 		sampleRatio = 1.0
 	}
 
-	opts := []otlptracehttp.Option{
+	traceOpts := []otlptracehttp.Option{
 		otlptracehttp.WithTimeout(3 * time.Second),
+	}
+	logOpts := []otlploghttp.Option{
+		otlploghttp.WithTimeout(3 * time.Second),
 	}
 	endpoint := strings.TrimRight(strings.TrimSpace(cfg.OTLPEndpoint), "/")
 	if endpoint != "" {
@@ -56,16 +64,20 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 		if err != nil || parsed.Host == "" {
 			return nil, fmt.Errorf("parse OTLP endpoint: %w", err)
 		}
-		opts = append(opts, otlptracehttp.WithEndpoint(parsed.Host))
+		traceOpts = append(traceOpts, otlptracehttp.WithEndpoint(parsed.Host))
+		logOpts = append(logOpts, otlploghttp.WithEndpoint(parsed.Host))
 		if parsed.Path != "" && parsed.Path != "/" {
-			opts = append(opts, otlptracehttp.WithURLPath(strings.TrimRight(parsed.Path, "/")+"/v1/traces"))
+			basePath := strings.TrimRight(parsed.Path, "/")
+			traceOpts = append(traceOpts, otlptracehttp.WithURLPath(basePath+"/v1/traces"))
+			logOpts = append(logOpts, otlploghttp.WithURLPath(basePath+"/v1/logs"))
 		}
 		if parsed.Scheme == "http" {
-			opts = append(opts, otlptracehttp.WithInsecure())
+			traceOpts = append(traceOpts, otlptracehttp.WithInsecure())
+			logOpts = append(logOpts, otlploghttp.WithInsecure())
 		}
 	}
 
-	exporter, err := otlptracehttp.New(ctx, opts...)
+	traceExporter, err := otlptracehttp.New(ctx, traceOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("create OTLP trace exporter: %w", err)
 	}
@@ -80,7 +92,7 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 	}
 
 	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter,
+		sdktrace.WithBatcher(traceExporter,
 			sdktrace.WithBatchTimeout(2*time.Second),
 			sdktrace.WithExportTimeout(3*time.Second),
 		),
@@ -92,7 +104,29 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 		propagation.TraceContext{},
 		propagation.Baggage{},
 	))
-	return tp.Shutdown, nil
+
+	var lp *sdklog.LoggerProvider
+	if logExporter, logErr := otlploghttp.New(ctx, logOpts...); logErr == nil {
+		lp = sdklog.NewLoggerProvider(
+			sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter,
+				sdklog.WithExportInterval(2*time.Second),
+				sdklog.WithExportTimeout(3*time.Second),
+			)),
+			sdklog.WithResource(res),
+		)
+		global.SetLoggerProvider(lp)
+	}
+
+	return func(shutdownCtx context.Context) error {
+		var errs []error
+		if tp != nil {
+			errs = append(errs, tp.Shutdown(shutdownCtx))
+		}
+		if lp != nil {
+			errs = append(errs, lp.Shutdown(shutdownCtx))
+		}
+		return errors.Join(errs...)
+	}, nil
 }
 
 // Tracer returns the shared XiaoLanHe tracer backed by the active global provider.
@@ -124,6 +158,63 @@ func TraceIDFromContext(ctx context.Context) string {
 		return ""
 	}
 	return sc.TraceID().String()
+}
+
+// NewSlogHandler returns a TraceContext-enriched slog.Handler that always writes
+// to primary (e.g. stderr) and, when OTLP export is enabled, also ships structured
+// logs to the OpenTelemetry LoggerProvider (e.g. Grafana Loki via OTLP/HTTP).
+func NewSlogHandler(primary slog.Handler, otelEnabled bool, serviceName string) slog.Handler {
+	enriched := NewTraceContextHandler(primary)
+	if !otelEnabled {
+		return enriched
+	}
+	name := strings.TrimSpace(serviceName)
+	if name == "" {
+		name = "xiaolanhe"
+	}
+	otelHandler := otelslog.NewHandler(name)
+	return &multiHandler{handlers: []slog.Handler{enriched, otelHandler}}
+}
+
+type multiHandler struct {
+	handlers []slog.Handler
+}
+
+func (m *multiHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	for _, h := range m.handlers {
+		if h.Enabled(ctx, level) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *multiHandler) Handle(ctx context.Context, rec slog.Record) error {
+	var errs []error
+	for _, h := range m.handlers {
+		if h.Enabled(ctx, rec.Level) {
+			if err := h.Handle(ctx, rec.Clone()); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *multiHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	next := make([]slog.Handler, len(m.handlers))
+	for i, h := range m.handlers {
+		next[i] = h.WithAttrs(attrs)
+	}
+	return &multiHandler{handlers: next}
+}
+
+func (m *multiHandler) WithGroup(name string) slog.Handler {
+	next := make([]slog.Handler, len(m.handlers))
+	for i, h := range m.handlers {
+		next[i] = h.WithGroup(name)
+	}
+	return &multiHandler{handlers: next}
 }
 
 // TraceContextHandler wraps an slog.Handler and automatically attaches trace_id

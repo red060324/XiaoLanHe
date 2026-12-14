@@ -11,6 +11,8 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const deepSearchDecomposeSystemPrompt = `你是小蓝盒游戏助手的深度搜索规划器。
@@ -43,7 +45,13 @@ func (n *DeepSearchNodes) Decompose(
 	message, contextText string,
 	maxQueries int,
 	budget *assistant.Budget,
-) (assistant.DeepSearchPlan, error) {
+) (plan assistant.DeepSearchPlan, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.deep_search.decompose", attribute.Int("max_queries", maxQueries))
+	defer func() {
+		span.SetAttributes(attribute.Int("sub_queries", len(plan.SubQueries)))
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if n == nil || n.model == nil {
 		return assistant.FallbackDeepSearchPlan(message), nil
 	}
@@ -88,7 +96,13 @@ func (n *DeepSearchNodes) FollowUpQueries(
 	priorQueries []string,
 	maxQueries int,
 	budget *assistant.Budget,
-) ([]string, error) {
+) (queries []string, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.deep_search.followup", attribute.Int("missing_facets", len(missingFacets)))
+	defer func() {
+		span.SetAttributes(attribute.Int("followup_queries", len(queries)))
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if n == nil || n.model == nil || len(missingFacets) == 0 {
 		return nil, nil
 	}
@@ -141,7 +155,13 @@ func (n *DeepSearchNodes) ExtractRelevant(
 	subQuery, pageTitle, rawMarkdown string,
 	targetChars int,
 	budget *assistant.Budget,
-) (string, error) {
+) (extracted string, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.deep_search.extract_page", attribute.Int("target_chars", targetChars))
+	defer func() {
+		span.SetAttributes(attribute.Int("extracted_runes", utf8.RuneCountInString(extracted)))
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if n == nil || n.model == nil {
 		return "", nil
 	}
@@ -167,7 +187,7 @@ func (n *DeepSearchNodes) ExtractRelevant(
 	if err != nil || resp == nil {
 		return "", err
 	}
-	extracted := strings.TrimSpace(resp.Content)
+	extracted = strings.TrimSpace(resp.Content)
 	maxAllowed := targetChars + 500
 	if utf8.RuneCountInString(extracted) > maxAllowed {
 		extracted = assistant.TruncateOnParagraphBoundary(extracted, maxAllowed)

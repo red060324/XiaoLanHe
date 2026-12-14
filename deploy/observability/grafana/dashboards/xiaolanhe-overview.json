@@ -103,6 +103,34 @@
           "legendFormat": "FlashSale {{outcome}}/s"
         }
       ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "User Feedback (Thumbs Up / Down by Reason)",
+      "gridPos": { "x": 0, "y": 24, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum by (rating, reason) (increase(xiaolanhe_assistant_feedback_total[1h]))",
+          "legendFormat": "{{rating}} / {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "MySQL & LightRAG Operations by Outcome (req/s)",
+      "gridPos": { "x": 12, "y": 24, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum by (operation, outcome) (rate(xiaolanhe_mysql_operations_total[5m]))",
+          "legendFormat": "MySQL {{operation}} / {{outcome}}"
+        },
+        {
+          "expr": "sum by (operation, outcome) (rate(xiaolanhe_lightrag_requests_total[5m]))",
+          "legendFormat": "LightRAG {{operation}} / {{outcome}}"
+        }
+      ]
     }
   ]
 }

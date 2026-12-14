@@ -61,7 +61,6 @@ func main() {
 		slog.Error("load configuration", "error", err)
 		os.Exit(1)
 	}
-	slog.SetDefault(slog.New(telemetry.NewTraceContextHandler(slog.NewTextHandler(os.Stderr, nil))))
 	shutdownTelemetry, telErr := telemetry.Setup(context.Background(), telemetry.Config{
 		Enabled:      cfg.Observability.Enabled,
 		OTLPEndpoint: cfg.Observability.OTLPEndpoint,
@@ -69,8 +68,10 @@ func main() {
 		SampleRatio:  cfg.Observability.SampleRatio,
 	})
 	if telErr != nil {
+		slog.SetDefault(slog.New(telemetry.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil), false, cfg.Observability.ServiceName)))
 		slog.Warn("initialize telemetry degraded; continuing with noop tracing", "error", telErr)
 	} else {
+		slog.SetDefault(slog.New(telemetry.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil), cfg.Observability.Enabled, cfg.Observability.ServiceName)))
 		defer func() {
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer shutdownCancel()

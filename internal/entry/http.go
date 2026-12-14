@@ -106,6 +106,7 @@ func tracingMiddleware() app.HandlerFunc {
 		spanCtx, span := telemetry.StartSpan(ctx, method+" "+path,
 			attribute.String("http.method", method),
 			attribute.String("http.route", path),
+			attribute.String("http.request_id", httpx.RequestID(c)),
 		)
 		defer span.End()
 		if traceID := telemetry.TraceIDFromContext(spanCtx); traceID != "" {

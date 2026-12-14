@@ -11,6 +11,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
 const preferenceExtractInstruction = `You are XiaoLanHe's L3 Long-Term Preference Extractor.
@@ -41,7 +42,12 @@ func (n *PreferenceExtractorNode) Extract(
 	prior entity.InferredPreferences,
 	summary string,
 	recent []entity.Message,
-) (entity.InferredPreferences, error) {
+) (inferred entity.InferredPreferences, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.memory.l3_extract")
+	defer func() {
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if n == nil || n.model == nil {
 		return entity.InferredPreferences{}, fmt.Errorf("preference extractor model unavailable")
 	}
