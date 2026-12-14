@@ -20,9 +20,9 @@ const correctiveReplanInstruction = `You are XiaoLanHe's Corrective Replan Node.
 Some required facets were not covered in the first retrieval pass. Return exactly one strict JSON object:
 {"units":[{"id":"u_retry_1","text":"...","sources":["catalog","lightrag"],"lightragMode":"hybrid","freshness":"evergreen","requiredFacets":["..."]}]}
 Rules:
-1. Return 1 to 2 QueryUnits targeting ONLY the missingFacets.
+1. Return 1 to 2 QueryUnits targeting ONLY the missingFacets (or any under-covered entity in a comparison).
 2. NEVER use any source listed in failedSources or absent from allowedSources.
-3. Rewrite queries with broader or alternative keywords/synonyms.
+3. Progressively narrow focus: keep each query short (3-6 core keywords), targeted at the specific missing facet or alternative synonyms, without repeating the initial broad query.
 4. No markdown, no prose, no unknown fields.`
 
 type CorrectiveReplanNode struct {
