@@ -159,4 +159,67 @@ func TestArkSearchAndFallback(t *testing.T) {
 			t.Fatal("searxng should not be called when mode=ark")
 		}
 	})
+
+	t.Run("auto fallback gets independent timeout window even after primary exhausts parent deadline", func(t *testing.T) {
+		arkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(200 * time.Millisecond):
+				w.WriteHeader(http.StatusGatewayTimeout)
+			case <-r.Context().Done():
+			}
+		}))
+		defer arkSrv.Close()
+
+		searxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(80 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[{"title":"Fallback Hit","url":"https://igm.gg/fb","content":"fresh fallback snippet","engine":"bing"}]}`))
+		}))
+		defer searxSrv.Close()
+
+		primary := NewArkSearch(ArkConfig{Enabled: true, BaseURL: arkSrv.URL, APIKey: "k", Timeout: time.Second})
+		secondary := NewSearXNGWithLimit(true, searxSrv.URL, time.Second, 5)
+		fb := NewFallbackSearch(true, "auto", primary, secondary)
+		fb.fallbackTimeout = 500 * time.Millisecond
+
+		// Parent context expires in 60ms while primary is still running; fallback must still get its own 500ms budget.
+		parentCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancel()
+
+		res, err := fb.SearchWithLimit(parentCtx, "apex pubg", 2)
+		if err != nil {
+			t.Fatalf("expected fallback to succeed with independent timeout, got err=%v", err)
+		}
+		if !res.Degraded || res.Provider != "searxng" || len(res.Items) != 1 {
+			t.Fatalf("unexpected fallback result: %#v", res)
+		}
+	})
+
+	t.Run("auto fallback does not run when parent context is explicitly canceled", func(t *testing.T) {
+		parentCtx, cancel := context.WithCancel(context.Background())
+
+		arkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			cancel()
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer arkSrv.Close()
+
+		searxCalled := false
+		searxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			searxCalled = true
+			_, _ = w.Write([]byte(`{"results":[{"title":"R","url":"https://a.com","content":"c"}]}`))
+		}))
+		defer searxSrv.Close()
+
+		primary := NewArkSearch(ArkConfig{Enabled: true, BaseURL: arkSrv.URL, APIKey: "k", Timeout: time.Second})
+		secondary := NewSearXNGWithLimit(true, searxSrv.URL, time.Second, 5)
+		fb := NewFallbackSearch(true, "auto", primary, secondary)
+
+		if _, err := fb.SearchWithLimit(parentCtx, "apex pubg", 2); err == nil {
+			t.Fatal("expected error on canceled context")
+		}
+		if searxCalled {
+			t.Fatal("searxng must not be called after explicit context cancellation")
+		}
+	})
 }

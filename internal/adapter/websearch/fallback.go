@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
@@ -12,19 +13,23 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
+const defaultFallbackTimeout = 4 * time.Second
+
 type FallbackSearch struct {
-	enabled  bool
-	mode     string
-	primary  usecase.WebSearchClient
-	fallback usecase.WebSearchClient
+	enabled         bool
+	mode            string
+	primary         usecase.WebSearchClient
+	fallback        usecase.WebSearchClient
+	fallbackTimeout time.Duration
 }
 
 func NewFallbackSearch(enabled bool, mode string, primary, fallback usecase.WebSearchClient) *FallbackSearch {
 	return &FallbackSearch{
-		enabled:  enabled,
-		mode:     mode,
-		primary:  primary,
-		fallback: fallback,
+		enabled:         enabled,
+		mode:            mode,
+		primary:         primary,
+		fallback:        fallback,
+		fallbackTimeout: defaultFallbackTimeout,
 	}
 }
 
@@ -60,17 +65,28 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 	}
 	platformmetrics.Default().RecordWebSearch(f.mode, "primary_error")
 
-	if f.mode != "auto" || f.fallback == nil || ctx.Err() != nil {
+	if f.mode != "auto" || f.fallback == nil || errors.Is(ctx.Err(), context.Canceled) {
 		return usecase.WebSearchResult{}, err
 	}
+
+	timeout := f.fallbackTimeout
+	if timeout <= 0 {
+		timeout = defaultFallbackTimeout
+	}
+	// Primary search may have consumed most or all of the shared WebTimeout budget
+	// before failing. Give the fallback provider an independent timeout window
+	// while preserving trace/log context values (still respecting explicit cancel above).
+	fbCtx, fbCancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer fbCancel()
 
 	slog.WarnContext(ctx, "primary web search failed; falling back to secondary provider",
 		"event", "assistant.web_search",
 		"mode", f.mode,
 		"outcome", "fallback",
+		"fallback_timeout_ms", timeout.Milliseconds(),
 		"error_summary", sanitizeSearchErr(err),
 	)
-	fbRes, fbErr := runClientWithLimit(ctx, f.fallback, query, limit)
+	fbRes, fbErr := runClientWithLimit(fbCtx, f.fallback, query, limit)
 	if fbErr != nil {
 		platformmetrics.Default().RecordWebSearch("searxng", "fallback_error")
 		return usecase.WebSearchResult{}, err
