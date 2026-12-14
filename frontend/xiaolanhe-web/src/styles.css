@@ -239,7 +239,7 @@ button {
   display: grid;
   gap: 28px;
   align-content: start;
-  padding-bottom: 44px;
+  padding-bottom: 72px;
 }
 
 .message-row {
@@ -427,11 +427,22 @@ button {
 }
 
 .composer-shell {
+  position: relative;
   display: grid;
   justify-items: center;
-  padding: 16px 28px 22px;
+  padding: 12px 28px 24px;
   background: #eff3f8;
-  border-top: 1px solid rgba(203, 213, 225, 0.55);
+}
+
+.composer-shell::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -28px;
+  height: 28px;
+  background: linear-gradient(to bottom, rgba(239, 243, 248, 0), #eff3f8);
+  pointer-events: none;
 }
 
 .composer-card {
@@ -440,9 +451,10 @@ button {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 12px 14px;
-  border: 1px solid #b5c6de;
-  border-radius: 16px;
+  border: 1px solid #d5dfec;
+  border-radius: 20px;
   background: #fff;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
 }
 
 .composer-actions-bar {
@@ -1813,9 +1825,9 @@ a.citation-source-card:hover {
   white-space: nowrap;
 }
 
-/* Assistant Message Feedback Bar */
+/* Assistant Message Feedback Bar (Codex / Doubao minimal icon toolbar) */
 .message-feedback-wrap {
-  margin-top: 12px;
+  margin-top: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1824,45 +1836,43 @@ a.citation-source-card:hover {
 .message-feedback-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px;
 }
 
-.feedback-btn {
+.feedback-icon-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid #dbe4f0;
-  background: #ffffff;
-  color: #475569;
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.feedback-btn:hover {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
-  color: #1e293b;
+.feedback-icon-btn:hover {
+  background: rgba(148, 163, 184, 0.18);
+  color: #0f172a;
 }
 
-.feedback-btn.active-up {
-  background: #ecfdf5;
-  border-color: #6ee7b7;
-  color: #047857;
+.feedback-icon-btn.active-copy,
+.feedback-icon-btn.active-up {
+  color: #059669;
+  background: rgba(16, 185, 129, 0.12);
 }
 
-.feedback-btn.active-down {
-  background: #fef2f2;
-  border-color: #fca5a5;
-  color: #b91c1c;
+.feedback-icon-btn.active-down {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
 }
 
 .feedback-thanks {
+  margin-left: 4px;
   font-size: 12px;
-  color: #64748b;
+  color: #94a3b8;
 }
 
 .feedback-reason-chips {
