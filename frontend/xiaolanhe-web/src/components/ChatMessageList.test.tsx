@@ -147,4 +147,72 @@ describe('ChatMessageList', () => {
     expect(container.querySelector('pre')).toBeNull();
     expect(screen.getAllByRole('link', { name: '引用 1：Apex 核心机制' })).toHaveLength(3);
   });
+
+  it('hides inline citations and source bar while streaming and reveals them once complete', () => {
+    const messages: ConversationMessage[] = [
+      {
+        id: 'a-stream',
+        role: 'assistant',
+        content: 'Apex Legends 支持三人小队大逃杀 [1]，包含 Mixtape 混战模式 [2]。',
+        citations: [
+          { index: 1, id: 'ev_1', source: 'web', title: 'EA Official', url: 'https://help.ea.com/apex', domain: 'help.ea.com' },
+          { index: 2, id: 'ev_2', source: 'web', title: 'Apex Wiki', url: 'https://apexlegends.wiki.gg', domain: 'apexlegends.wiki.gg' }
+        ]
+      }
+    ];
+
+    const { rerender, container } = render(<ChatMessageList messages={messages} loading={true} />);
+    expect(container.textContent).not.toContain('[1]');
+    expect(container.textContent).not.toContain('[2]');
+    expect(screen.queryByRole('link', { name: /引用 1/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /参考来源/ })).toBeNull();
+
+    rerender(<ChatMessageList messages={messages} loading={false} />);
+    expect(screen.getByRole('link', { name: '引用 1：EA Official' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '引用 2：Apex Wiki' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /参考来源（2）/ })).toBeInTheDocument();
+  });
+
+  it('supports thumbs-up, thumbs-down, and dislike reason feedback after streaming finishes', () => {
+    const calls: Array<{ id: string; rating: string; reason?: string }> = [];
+    const onFeedback = (id: string, rating: 'up' | 'down' | 'none', reason?: string) => {
+      calls.push({ id, rating, reason });
+    };
+    const baseMsg: ConversationMessage = {
+      id: 'a-fb',
+      role: 'assistant',
+      content: 'Apex Legends 是免费大逃杀射击游戏。'
+    };
+
+    // Hidden while streaming
+    const { rerender } = render(<ChatMessageList messages={[baseMsg]} loading={true} onFeedback={onFeedback} />);
+    expect(screen.queryByRole('button', { name: '赞同该回答' })).toBeNull();
+
+    // Visible once complete; clicking again cancels
+    rerender(<ChatMessageList messages={[baseMsg]} loading={false} onFeedback={onFeedback} />);
+    fireEvent.click(screen.getByRole('button', { name: '赞同该回答' }));
+    expect(calls[0]).toEqual({ id: 'a-fb', rating: 'up', reason: '' });
+
+    rerender(
+      <ChatMessageList
+        messages={[{ ...baseMsg, feedback: { rating: 'up' } }]}
+        loading={false}
+        onFeedback={onFeedback}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '赞同该回答' }));
+    expect(calls[1]).toEqual({ id: 'a-fb', rating: 'none', reason: '' });
+
+    // Clicking dislike reveals reason chips
+    fireEvent.click(screen.getByRole('button', { name: '点踩该回答' }));
+    rerender(
+      <ChatMessageList
+        messages={[{ ...baseMsg, feedback: { rating: 'down' } }]}
+        loading={false}
+        onFeedback={onFeedback}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '信息不准确' }));
+    expect(calls[calls.length - 1]).toEqual({ id: 'a-fb', rating: 'down', reason: 'inaccurate' });
+  });
 });

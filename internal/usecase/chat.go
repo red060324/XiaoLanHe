@@ -22,6 +22,22 @@ type MetadataConversationStore interface {
 	SaveMessageWithMetadata(ctx context.Context, sessionID int64, messageKey, role, content, model string, metadata MessageMetadata) error
 }
 
+type ChatFeedbackInput struct {
+	SessionID string
+	MessageID string
+	UserID    int64
+	Rating    string
+	Reason    string
+	Comment   string
+}
+
+type FeedbackStore interface {
+	SaveFeedback(ctx context.Context, in ChatFeedbackInput) error
+	DeleteFeedback(ctx context.Context, sessionID, messageID string) error
+}
+
+var ErrInvalidFeedback = errors.New("invalid chat feedback")
+
 type MemoryRefresher interface {
 	Refresh(context.Context, int64) error
 }
@@ -110,6 +126,39 @@ func NewChat(store ConversationStore, assistant Assistant) *Chat {
 func (c *Chat) WithMemory(memory MemoryRefresher) *Chat {
 	c.memory = memory
 	return c
+}
+
+func (c *Chat) SubmitFeedback(ctx context.Context, in ChatFeedbackInput) error {
+	in.SessionID = strings.TrimSpace(in.SessionID)
+	in.MessageID = strings.TrimSpace(in.MessageID)
+	in.Rating = strings.ToLower(strings.TrimSpace(in.Rating))
+	in.Reason = strings.ToLower(strings.TrimSpace(in.Reason))
+	in.Comment = strings.TrimSpace(in.Comment)
+
+	if in.MessageID == "" || len(in.MessageID) > 64 || len(in.SessionID) > 64 {
+		return ErrInvalidFeedback
+	}
+	if in.Rating == "none" || in.Rating == "clear" {
+		if store, ok := c.store.(FeedbackStore); ok {
+			return store.DeleteFeedback(ctx, in.SessionID, in.MessageID)
+		}
+		return nil
+	}
+	if in.Rating != "up" && in.Rating != "down" {
+		return ErrInvalidFeedback
+	}
+	switch in.Reason {
+	case "", "inaccurate", "missing_source", "bad_format", "off_topic", "other":
+	default:
+		in.Reason = "other"
+	}
+	if len([]rune(in.Comment)) > 500 {
+		in.Comment = string([]rune(in.Comment)[:500])
+	}
+	if store, ok := c.store.(FeedbackStore); ok {
+		return store.SaveFeedback(ctx, in)
+	}
+	return nil
 }
 
 func (c *Chat) Run(ctx context.Context, in ChatInput) (ChatResult, error) {

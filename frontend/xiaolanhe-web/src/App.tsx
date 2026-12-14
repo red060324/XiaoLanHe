@@ -3,6 +3,8 @@ import AccountSettings from './components/AccountSettings';
 import CommercePage, { createCommerceIdempotencyKeys } from './components/CommercePage';
 import CommunityPage from './components/CommunityPage';
 import {
+  ChatFeedbackRating,
+  ChatFeedbackReason,
   CitationItem,
   Game,
   SearchProgressEvent,
@@ -13,7 +15,8 @@ import {
   login,
   logout,
   register,
-  streamChatMessage
+  streamChatMessage,
+  submitChatFeedback
 } from './lib/api';
 import {
   buildConversationTitle,
@@ -24,6 +27,7 @@ import {
 } from './lib/conversationStore';
 
 const ChatMessageList = lazy(() => import('./components/ChatMessageList'));
+const COMMERCE_UI_ENABLED = false;
 
 const suggestedQuestions = [
   ['新手攻略', '我刚开始玩《游戏名》，前几小时应该做什么？'],
@@ -159,7 +163,7 @@ export default function App() {
   }, [activeConversation, conversations]);
 
 	useEffect(() => {
-		if (view !== 'commerce' && view !== 'orders') return;
+		if (!COMMERCE_UI_ENABLED || (view !== 'commerce' && view !== 'orders')) return;
 		let active = true;
 		setPurchaseGames([]);
 		setError(null);
@@ -505,6 +509,32 @@ export default function App() {
 		}
 	}
 
+  function handleMessageFeedback(messageId: string, rating: ChatFeedbackRating, reason?: ChatFeedbackReason) {
+    const convId = activeConversation?.id;
+    const sessionId = activeConversation?.sessionId;
+    if (!convId) return;
+    setConversations((current) =>
+      current.map((conversation) =>
+        conversation.id === convId
+          ? {
+              ...conversation,
+              messages: conversation.messages.map((message) =>
+                message.id === messageId
+                  ? {
+                      ...message,
+                      feedback: rating === 'none' ? undefined : { rating, ...(reason ? { reason } : {}) }
+                    }
+                  : message
+              )
+            }
+          : conversation
+      )
+    );
+    void submitChatFeedback({ sessionId, messageId, rating, reason }).catch(() => {
+      // Keep local feedback state even if telemetry endpoint is transiently unreachable.
+    });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     await submitMessage();
@@ -530,15 +560,19 @@ export default function App() {
             <button className={`nav-item ${view === 'community' ? 'active' : ''}`} aria-current={view === 'community' ? "page" : undefined} type="button" aria-label="游戏社区" onClick={() => navigate('community')}>
               <span className="nav-icon">◎</span><span className="nav-label">游戏社区</span>
             </button>
-            <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
-              <span className="nav-icon">%</span><span className="nav-label">优惠商店</span>
-            </button>
+            {COMMERCE_UI_ENABLED ? (
+              <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
+                <span className="nav-icon">%</span><span className="nav-label">优惠商店</span>
+              </button>
+            ) : null}
             <button className={`nav-item primary ${view === 'assistant' ? 'active' : ''}`} aria-current={view === 'assistant' ? "page" : undefined} type="button" aria-label="游戏助手" onClick={() => navigate('assistant')}>
               <span className="nav-icon"><NewChatIcon /></span><span className="nav-label">游戏助手</span>
             </button>
-            <button className={`nav-item ${view === 'orders' ? 'active' : ''}`} aria-current={view === 'orders' ? "page" : undefined} type="button" aria-label="我的订单" onClick={() => navigate('orders')}>
-              <span className="nav-icon">▤</span><span className="nav-label">我的订单</span>
-            </button>
+            {COMMERCE_UI_ENABLED ? (
+              <button className={`nav-item ${view === 'orders' ? 'active' : ''}`} aria-current={view === 'orders' ? "page" : undefined} type="button" aria-label="我的订单" onClick={() => navigate('orders')}>
+                <span className="nav-icon">▤</span><span className="nav-label">我的订单</span>
+              </button>
+            ) : null}
             <button className={`nav-item ${view === 'account' ? 'active' : ''}`} aria-current={view === 'account' ? "page" : undefined} type="button" aria-label="账号" onClick={() => navigate('account')}>
               <span className="nav-icon">○</span><span className="nav-label">账号</span>
             </button>
@@ -578,7 +612,7 @@ export default function App() {
             {hasMessages && activeConversation ? (
               <section className="conversation-stage" aria-label="聊天消息" ref={conversationStageRef}>
                 <Suspense fallback={<div className="message-render-loading" role="status">正在加载对话…</div>}>
-                  <ChatMessageList messages={activeConversation.messages} loading={loading} />
+                  <ChatMessageList messages={activeConversation.messages} loading={loading} onFeedback={handleMessageFeedback} />
                 </Suspense>
               </section>
             ) : null}
@@ -635,7 +669,7 @@ export default function App() {
             </div> : null}
             {!selectedGame ? <div className="discovery-links" aria-label="快捷入口">
               <button type="button" onClick={() => navigate('community')}><strong>玩家讨论</strong><span>看攻略、心得和版本讨论</span></button>
-              <button type="button" onClick={() => navigate('commerce')}><strong>找优惠</strong><span>查看活动与可用优惠券</span></button>
+              {COMMERCE_UI_ENABLED ? <button type="button" onClick={() => navigate('commerce')}><strong>找优惠</strong><span>查看活动与可用优惠券</span></button> : null}
               <button type="button" onClick={() => navigate('assistant')}><strong>问攻略</strong><span>向游戏助手提问</span></button>
             </div> : null}
             {!selectedGame ? <h2 className="catalog-heading">游戏目录</h2> : null}
@@ -655,7 +689,7 @@ export default function App() {
 
         {view === 'community' ? <CommunityPage user={user} games={games} onRequireLogin={() => navigate('account')} /> : null}
 
-		{view === 'commerce' || view === 'orders' ? <section className="page-stage commerce-route-stage">{error ? <div className="error-banner" role="alert">{error}</div> : null}<CommercePage initialTab={view === 'orders' ? 'orders' : 'deals'} user={user} games={purchaseGames} idempotencyKeys={commerceKeysRef.current} onRequireLogin={() => navigate('account')} onOwned={() => void loadCatalog(catalogQuery)} onTabChange={(tab) => setView(tab === 'orders' ? 'orders' : 'commerce')} /></section> : null}
+		{COMMERCE_UI_ENABLED && (view === 'commerce' || view === 'orders') ? <section className="page-stage commerce-route-stage">{error ? <div className="error-banner" role="alert">{error}</div> : null}<CommercePage initialTab={view === 'orders' ? 'orders' : 'deals'} user={user} games={purchaseGames} idempotencyKeys={commerceKeysRef.current} onRequireLogin={() => navigate('account')} onOwned={() => void loadCatalog(catalogQuery)} onTabChange={(tab) => setView(tab === 'orders' ? 'orders' : 'commerce')} /></section> : null}
 
         {view === 'account' ? (
           <section className="page-stage auth-stage">

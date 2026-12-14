@@ -43,4 +43,42 @@ func TestTriageNodeDecodesFencedJSONAndRoutesDirectFallback(t *testing.T) {
 			t.Fatalf("decision=%#v reason=%q err=%v", decision, reason, err)
 		}
 	})
+
+	t.Run("normalizes Chinese requiredFacets and leftover lightragMode without invalid_contract fallback", func(t *testing.T) {
+		model := &scriptedModel{responses: []*schema.Message{
+			schema.AssistantMessage(`{
+				"schemaVersion": 2,
+				"tier": "T2_RESEARCH",
+				"intent": "game_guide",
+				"skillId": "research_guide",
+				"skillVersion": "1.0.0",
+				"responseMode": "guide",
+				"resolvedQuery": "详细介绍 Apex Legends 的核心玩法与机制",
+				"units": [
+					{
+						"id": "q1",
+						"text": "Apex Legends 核心玩法 传奇角色 游戏模式",
+						"sources": ["web"],
+						"lightragMode": "mix",
+						"freshness": "stable",
+						"requiredFacets": ["核心玩法", "mechanics", "角色体系"]
+					}
+				]
+			}`, nil),
+		}}
+		budget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+		decision, reason, err := NewTriageNode(model).Triage(context.Background(), "详细介绍下", "用户: apex是什么？", entity.WorkingState{}, allSources, allModes, true, budget)
+		if err != nil || reason != "" || decision.Tier != entity.TierResearch {
+			t.Fatalf("decision=%#v reason=%q err=%v", decision, reason, err)
+		}
+		if len(decision.Units) != 1 || decision.Units[0].Text != "Apex Legends 核心玩法 传奇角色 游戏模式" {
+			t.Fatalf("expected rewritten Apex query to be preserved, got %#v", decision.Units)
+		}
+		if decision.Units[0].LightRAGMode != "" {
+			t.Fatalf("expected non-lightrag unit to clear lightragMode, got %q", decision.Units[0].LightRAGMode)
+		}
+		if len(decision.Units[0].RequiredFacets) != 1 || decision.Units[0].RequiredFacets[0] != "mechanics" {
+			t.Fatalf("expected Chinese facets filtered and ASCII token kept, got %#v", decision.Units[0].RequiredFacets)
+		}
+	})
 }

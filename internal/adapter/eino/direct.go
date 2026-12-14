@@ -13,15 +13,17 @@ import (
 const emptyReply = "您好，请再说具体一点，我好帮您。"
 
 type directStream struct {
-	stream     *schema.StreamReader[*schema.Message]
-	model      string
-	suffix     string
-	suffixFn   func(string) string
-	renumberer *usecase.CitationRenumberer
-	full       strings.Builder
-	emit       bool
-	wrote      bool
-	flushed    bool
+	stream               *schema.StreamReader[*schema.Message]
+	model                string
+	suffix               string
+	suffixFn             func(string) string
+	renumberer           *usecase.CitationRenumberer
+	stripOrphanCitations bool
+	pendingBracket       string
+	full                 strings.Builder
+	emit                 bool
+	wrote                bool
+	flushed              bool
 }
 
 func (s *directStream) Recv() (string, error) {
@@ -29,6 +31,15 @@ func (s *directStream) Recv() (string, error) {
 		message, err := s.stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if s.stripOrphanCitations && s.pendingBracket != "" {
+					tail := orphanCitationPattern.ReplaceAllString(s.pendingBracket, "")
+					s.pendingBracket = ""
+					if tail != "" {
+						s.wrote = true
+						s.full.WriteString(tail)
+						return tail, nil
+					}
+				}
 				if s.renumberer != nil && !s.flushed {
 					s.flushed = true
 					tail := s.renumberer.Flush()
@@ -58,6 +69,17 @@ func (s *directStream) Recv() (string, error) {
 			chunk := message.Content
 			if s.renumberer != nil {
 				chunk = s.renumberer.Push(chunk)
+				if chunk == "" {
+					continue
+				}
+			} else if s.stripOrphanCitations {
+				combined := s.pendingBracket + chunk
+				s.pendingBracket = ""
+				if openIdx := strings.LastIndexByte(combined, '['); openIdx >= 0 && strings.IndexByte(combined[openIdx:], ']') < 0 && len(combined)-openIdx <= 12 {
+					s.pendingBracket = combined[openIdx:]
+					combined = combined[:openIdx]
+				}
+				chunk = orphanCitationPattern.ReplaceAllString(combined, "")
 				if chunk == "" {
 					continue
 				}

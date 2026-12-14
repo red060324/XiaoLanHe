@@ -701,3 +701,24 @@ export async function streamChatMessage(
     ...(progressSteps.length > 0 ? { progress: progressSteps } : {})
   };
 }
+
+export type ChatFeedbackRating = 'up' | 'down' | 'none';
+export type ChatFeedbackReason = '' | 'inaccurate' | 'missing_source' | 'bad_format' | 'off_topic' | 'other';
+
+export async function submitChatFeedback(payload: {
+  sessionId?: string;
+  messageId: string;
+  rating: ChatFeedbackRating;
+  reason?: ChatFeedbackReason;
+  comment?: string;
+}): Promise<void> {
+  const response = await fetch('/api/chat/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    throw new Error(`feedback HTTP ${response.status}`);
+  }
+}

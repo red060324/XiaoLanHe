@@ -12,6 +12,8 @@ import (
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const correctiveReplanInstruction = `You are XiaoLanHe's Corrective Replan Node.
@@ -44,7 +46,16 @@ func (n *CorrectiveReplanNode) Replan(
 	allowedModes map[entity.LightRAGMode]bool,
 	webEnabled bool,
 	budget *assistant.Budget,
-) ([]entity.QueryUnit, string, error) {
+) (units []entity.QueryUnit, reason string, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.replan", attribute.Int("missing_facets", len(missingFacets)))
+	defer func() {
+		span.SetAttributes(
+			attribute.Int("replan_units", len(units)),
+			attribute.String("assistant.fallback_reason", reason),
+		)
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
 	if len(missingFacets) == 0 {
 		return nil, "no_missing_facets", nil
 	}
