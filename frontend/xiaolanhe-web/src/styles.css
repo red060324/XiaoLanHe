@@ -43,11 +43,11 @@ button {
 }
 
 .gpt-shell.assistant-view {
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 260px minmax(0, 1fr);
 }
 
 .gpt-shell.assistant-view.sidebar-collapsed {
-  grid-template-columns: 108px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .sidebar {
@@ -1912,4 +1912,738 @@ a.citation-source-card:hover {
   border-color: #ef4444;
   color: #991b1b;
   font-weight: 600;
+}
+
+
+/* ============================================================
+   2026-12-14 Web UI IA Redesign: Topbar, Community, Composer,
+   Game Detail Linkage, Assistant Sidebar & Floating Copilot
+   ============================================================ */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.topbar-create-btn,
+.primary-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.topbar-create-btn:hover,
+.primary-cta:hover {
+  background: #1d4ed8;
+}
+
+.primary-cta:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid #d2dcea;
+  background: #fff;
+  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.secondary-btn:hover {
+  background: #f1f5f9;
+}
+
+.copilot-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.copilot-inline-btn:hover {
+  background: #dbeafe;
+}
+
+/* Assistant Sidebar Polish */
+.sidebar-new-chat {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #dbe4f0;
+  background: #fff;
+  color: #0f172a;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.sidebar-new-chat:hover {
+  background: #eef4fc;
+}
+
+.sidebar-new-chat svg,
+.sidebar-floating-controls svg {
+  width: 17px;
+  height: 17px;
+}
+
+.sidebar-floating-controls {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(8px);
+}
+
+.main-stage {
+  position: relative;
+}
+
+.history-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 14px;
+}
+
+.history-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 10px;
+  transition: background 0.14s ease;
+}
+
+.history-row:hover,
+.history-row.active {
+  background: #e8f0fb;
+}
+
+.history-row .history-item {
+  flex: 1;
+  min-width: 0;
+  padding-right: 52px;
+  background: transparent;
+}
+
+.history-row .history-item:hover {
+  background: transparent;
+}
+
+.history-item-actions {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.history-row:hover .history-item-actions,
+.history-row:focus-within .history-item-actions,
+.history-row.active .history-item-actions {
+  opacity: 1;
+}
+
+.history-action-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.history-action-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+.history-action-btn.danger:hover {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.history-rename-form {
+  width: 100%;
+  padding: 4px 6px;
+}
+
+.history-rename-form input {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #3b82f6;
+  background: #fff;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+/* Feed-First Community & Topics */
+.community-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.community-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #f8fafd;
+  border: 1px solid #e2eaf4;
+}
+
+.topic-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.topic-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #d5e0ee;
+  background: #fff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 500;
+  transition: all 0.14s ease;
+}
+
+.topic-chip:hover {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.topic-chip.active {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+
+.topic-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.community-game-select select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #d5e0ee;
+  background: #fff;
+  color: #1e293b;
+  font-size: 13px;
+}
+
+.community-card-body {
+  width: 100%;
+  text-align: left;
+}
+
+.community-game-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.community-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #eef2f7;
+}
+
+.post-topic-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.post-topic-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.post-topic-badge:hover {
+  background: #dbeafe;
+}
+
+.empty-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 40px 20px;
+  border-radius: 16px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
+}
+
+/* Dedicated Post Composer Page */
+.composer-page-stage {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.composer-page-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.composer-page-header h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.composer-page-header p {
+  margin: 0;
+  color: #64748b;
+  font-size: 14px;
+}
+
+.composer-login-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.composer-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+}
+
+.composer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.composer-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.composer-field-label-row small {
+  font-weight: 400;
+  color: #64748b;
+}
+
+.composer-field input,
+.composer-field select,
+.composer-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  font-size: 14px;
+  font-weight: 400;
+  color: #0f172a;
+}
+
+.composer-field textarea {
+  resize: vertical;
+  line-height: 1.65;
+}
+
+.topic-picker-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.topic-custom-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.topic-custom-input-row input {
+  flex: 1;
+}
+
+.selected-topics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.selected-topic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.selected-topic-pill button {
+  color: #1d4ed8;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.composer-studio-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #eef2f7;
+}
+
+/* Game Detail Linkage */
+.game-detail-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.game-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.game-related-posts {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.game-related-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.game-related-header h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.game-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.game-related-post-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafd;
+  text-align: left;
+}
+
+.game-related-post-item:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.game-related-post-item span {
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+/* Floating Copilot FAB & Right Slide-Over Drawer */
+.copilot-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #1d4ed8, #2563eb);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.34);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.copilot-fab:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 32px rgba(37, 99, 235, 0.42);
+}
+
+.copilot-fab-spark {
+  font-size: 15px;
+}
+
+.copilot-fab-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #fde047;
+}
+
+.copilot-drawer {
+  position: fixed;
+  top: 56px;
+  right: 0;
+  bottom: 0;
+  z-index: 45;
+  width: min(440px, 100vw);
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-left: 1px solid #dbe4f0;
+  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.12);
+}
+
+.copilot-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #e5edf7;
+  background: #f8fafd;
+}
+
+.copilot-drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.copilot-drawer-title strong {
+  display: block;
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.copilot-drawer-title small {
+  display: block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.copilot-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-icon-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid #d5e0ee;
+  background: #fff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.drawer-icon-btn:hover {
+  background: #eef4fc;
+  color: #0f172a;
+}
+
+.drawer-icon-btn.close {
+  width: 28px;
+  padding: 0;
+  font-size: 16px;
+}
+
+.copilot-context-bar {
+  padding: 10px 14px;
+  border-bottom: 1px solid #e5edf7;
+  background: #f0f7ff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copilot-context-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #1e40af;
+}
+
+.copilot-context-label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copilot-context-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.copilot-context-chips button {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #bfdbfe;
+  background: #fff;
+  color: #1d4ed8;
+  font-size: 12px;
+}
+
+.copilot-context-chips button:hover {
+  background: #dbeafe;
+}
+
+.copilot-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 14px 20px;
+}
+
+.copilot-drawer-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px 10px;
+  color: #64748b;
+  font-size: 13.5px;
+}
+
+.copilot-empty-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copilot-empty-prompts button {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #dbe4f0;
+  background: #f8fafd;
+  color: #1e293b;
+  font-size: 13px;
+}
+
+.copilot-empty-prompts button:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.copilot-drawer-footer {
+  padding: 10px 12px 12px;
+  border-top: 1px solid #e5edf7;
+  background: #fff;
+}
+
+.drawer-composer {
+  box-shadow: none;
+  border-color: #cbd5e1;
 }

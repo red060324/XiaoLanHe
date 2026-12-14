@@ -1,0 +1,8 @@
+# Tasks: Web UI IA & Community Topics Redesign
+
+- [x] **T1 (Backend Topics & Auto-Title API)**: Add `migrations/mysql/031_add_community_post_topics.sql`, community `topics` normalization/persistence/`?topic=` filter, and lightweight `TitleNode` + `POST /api/chat/title` (persisting `conversation_session.title`) with Go unit tests.
+- [x] **T2 (Frontend API & Conversation Store)**: Update `lib/api.ts` (`topics`, topic filter, `generateChatTitle`) and `lib/conversationStore.ts` (filler-stripped heuristic title, `customTitle` lock, date-bucket grouping `今天 / 昨天 / 更早`, rename, delete).
+- [x] **T3 (Community Feed & Dedicated Creation Page)**: Build `components/PostComposerPage.tsx` (preset + custom `#话题` tags, game association) and refactor `components/CommunityPage.tsx` into a clean feed-first homepage with topic filter pills and post topic badges.
+- [x] **T4 (Floating Copilot Drawer & Context Linkage)**: Build `components/AssistantDrawer.tsx` (bottom-right launcher + right slide-over drawer sharing active conversation state, context-aware quick prompts for active game/post, and 1-click expand to full-screen without aborting active stream).
+- [x] **T5 (Topbar, Game Library Linkage & Assistant Sidebar Polish)**: Update `App.tsx` and `styles.css` (default `community` home, simplified topbar without duplicate `账号` tab, 0px clean sidebar collapse + date groups + rename/delete, game detail -> related posts + ask Copilot + write post shortcuts) and update frontend tests (`App.test.tsx`, `CommunityPage.test.tsx`).
+- [x] **T6 (Full Verification, Local DB Migration & Live Rebuild)**: Apply migration `031`, run Go tests + `make architecture` + `make web-test` + `make web-build` + `go build`, restart `./xiaolanhe`, and write `report.md`.

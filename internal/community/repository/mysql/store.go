@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,7 +26,7 @@ const communityReconciliationTimeout = 5 * time.Second
 
 const postColumns = `
 	p.id,p.author_id,u.user_name,coalesce(u.display_name,''),p.game_id,g.slug,g.name,
-	p.title,p.content,p.status,p.created_at,p.updated_at,
+	p.title,p.content,coalesce(p.topics, json_array()),p.status,p.created_at,p.updated_at,
 	(select count(*) from community_comment c where c.post_id=p.id and c.status='published'),
 	(select count(*) from community_reaction r where r.post_id=p.id and r.reaction_type='like'),
 	(select count(*) from community_reaction r where r.post_id=p.id and r.reaction_type='helpful'),
@@ -43,11 +44,13 @@ func (s *Store) ListPosts(ctx context.Context, filter community.PostFilter) ([]e
 		where p.status='published' and (?=0 or p.game_id=?)
 			and (?=0 or (p.created_at,p.id)<(?,?))
 			and (?='' or instr(lower(p.title),lower(?))>0 or instr(lower(p.content),lower(?))>0)
+			and (?='' or json_contains(p.topics, json_quote(?)))
 		order by p.created_at desc,p.id desc limit ?`,
 		filter.ViewerID, filter.ViewerID, filter.ViewerID,
 		filter.GameID, filter.GameID,
 		filter.Cursor.ID, cursorTime, filter.Cursor.ID,
-		filter.Query, filter.Query, filter.Query, filter.Limit,
+		filter.Query, filter.Query, filter.Query,
+		filter.Topic, filter.Topic, filter.Limit,
 	)
 	if err != nil {
 		return nil, err
@@ -92,11 +95,15 @@ func getPost(ctx context.Context, queryer communityQueryer, id, viewerID int64, 
 }
 
 func (s *Store) CreatePost(ctx context.Context, authorID int64, draft entity.PostDraft) (entity.Post, error) {
+	topicsJSON, err := marshalTopics(draft.Topics)
+	if err != nil {
+		return entity.Post{}, err
+	}
 	var id int64
 	post, err := mysqltx.Run(ctx, s.db, func(tx *sql.Tx) (entity.Post, error) {
 		result, err := tx.ExecContext(ctx, `
-			insert into community_post(author_id,game_id,title,content)
-			values (?,nullif(?,0),?,?)`, authorID, draft.GameID, draft.Title, draft.Content)
+			insert into community_post(author_id,game_id,title,content,topics)
+			values (?,nullif(?,0),?,?,?)`, authorID, draft.GameID, draft.Title, draft.Content, topicsJSON)
 		if err != nil {
 			return entity.Post{}, err
 		}
@@ -118,10 +125,14 @@ func (s *Store) CreatePost(ctx context.Context, authorID int64, draft entity.Pos
 }
 
 func (s *Store) UpdatePost(ctx context.Context, id, viewerID int64, draft entity.PostDraft) (entity.Post, error) {
+	topicsJSON, err := marshalTopics(draft.Topics)
+	if err != nil {
+		return entity.Post{}, err
+	}
 	contextWasActive := ctx.Err() == nil
 	result, err := s.db.ExecContext(ctx, `
-		update community_post set game_id=nullif(?,0),title=?,content=?,updated_at=current_timestamp(6)
-		where id=? and status<>'deleted'`, draft.GameID, draft.Title, draft.Content, id)
+		update community_post set game_id=nullif(?,0),title=?,content=?,topics=?,updated_at=current_timestamp(6)
+		where id=? and status<>'deleted'`, draft.GameID, draft.Title, draft.Content, topicsJSON, id)
 	if err != nil {
 		if contextWasActive && isAmbiguousAutocommitWriteError(err) {
 			return entity.Post{}, unknownAutocommitWrite(err)
@@ -511,17 +522,21 @@ func scanPost(row scanner) (entity.Post, error) {
 	var post entity.Post
 	var gameID sql.NullInt64
 	var gameSlug, gameName sql.NullString
+	var topicsRaw []byte
 	var status string
 	var like, helpful, funny int64
 	var viewerLike, viewerHelpful, viewerFunny bool
 	err := row.Scan(
 		&post.ID, &post.Author.ID, &post.Author.Username, &post.Author.DisplayName,
-		&gameID, &gameSlug, &gameName, &post.Title, &post.Content, &status,
+		&gameID, &gameSlug, &gameName, &post.Title, &post.Content, &topicsRaw, &status,
 		&post.CreatedAt, &post.UpdatedAt, &post.CommentCount,
 		&like, &helpful, &funny, &viewerLike, &viewerHelpful, &viewerFunny,
 	)
 	if err != nil {
 		return entity.Post{}, err
+	}
+	if len(topicsRaw) > 0 {
+		_ = json.Unmarshal(topicsRaw, &post.Topics)
 	}
 	post.Status = entity.Status(status)
 	if gameID.Valid {
@@ -529,6 +544,17 @@ func scanPost(row scanner) (entity.Post, error) {
 	}
 	post.Reactions = newReactionSummary(like, helpful, funny, viewerLike, viewerHelpful, viewerFunny)
 	return post, nil
+}
+
+func marshalTopics(topics []string) (string, error) {
+	if len(topics) == 0 {
+		return "[]", nil
+	}
+	raw, err := json.Marshal(topics)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 func scanComment(row scanner) (entity.Comment, error) {

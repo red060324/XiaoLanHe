@@ -5,7 +5,6 @@ import {
   Game,
   User,
   createCommunityComment,
-  createCommunityPost,
   deleteCommunityComment,
   deleteCommunityPost,
   getCommunityPost,
@@ -15,11 +14,17 @@ import {
   updateCommunityComment,
   updateCommunityPost
 } from '../lib/api';
+import { PRESET_TOPICS } from './PostComposerPage';
 
 type Props = {
   user: User | null;
   games: Game[];
+  initialPost?: CommunityPost | null;
+  onInitialPostConsumed?: () => void;
   onRequireLogin: () => void;
+  onCreatePost?: (gameId?: string) => void;
+  onActivePostChange?: (post: CommunityPost | null) => void;
+  onAskAssistant?: (prompt: string) => void;
 };
 
 const reactions = [
@@ -28,11 +33,21 @@ const reactions = [
   { type: 'funny' as const, label: '有趣' }
 ];
 
-export default function CommunityPage({ user, games, onRequireLogin }: Props) {
+export default function CommunityPage({
+  user,
+  games,
+  initialPost,
+  onInitialPostConsumed,
+  onRequireLogin,
+  onCreatePost,
+  onActivePostChange,
+  onAskAssistant
+}: Props) {
   const viewerId = user?.id ?? null;
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [nextCursor, setNextCursor] = useState('');
   const [gameId, setGameId] = useState('');
+  const [selectedTopic, setSelectedTopic] = useState('');
   const [selectedPost, setSelectedPost] = useState<CommunityPost | null>(null);
   const [selectedPostViewerId, setSelectedPostViewerId] = useState<string | null | undefined>(viewerId);
   const [comments, setComments] = useState<CommunityComment[]>([]);
@@ -40,6 +55,7 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [postGameId, setPostGameId] = useState('');
+  const [postTopicsText, setPostTopicsText] = useState('');
   const [comment, setComment] = useState('');
   const [editingPost, setEditingPost] = useState(false);
   const [editingComment, setEditingComment] = useState<string | null>(null);
@@ -80,13 +96,28 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
     if (postId) void openPost(postId);
   }, [viewerId]);
 
+  useEffect(() => {
+    onActivePostChange?.(selectedPost);
+  }, [selectedPost, onActivePostChange]);
+
+  useEffect(() => {
+    if (!initialPost) return;
+    selectedPostId.current = initialPost.id;
+    setPosts((current) => [initialPost, ...current.filter((p) => p.id !== initialPost.id)]);
+    setSelectedPost(initialPost);
+    setSelectedPostViewerId(activeViewerId.current);
+    setComments([]);
+    setCommentCursor('');
+    onInitialPostConsumed?.();
+  }, [initialPost, onInitialPostConsumed]);
+
   function isCurrentDetail(postId: string, generation: number, requestViewer: number) {
     return selectedPostId.current === postId
       && detailGeneration.current === generation
       && viewerGeneration.current === requestViewer;
   }
 
-  async function loadPosts(cursor: string, append: boolean, manageStatus = true) {
+  async function loadPosts(cursor: string, append: boolean, manageStatus = true, nextGameId = gameId, nextTopic = selectedTopic) {
     const request = ++postRequest.current;
     const revision = feedRevision.current;
     const requestViewer = viewerGeneration.current;
@@ -95,7 +126,7 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
       setError(null);
     }
     try {
-      const page = await listCommunityPosts(gameId, cursor);
+      const page = await listCommunityPosts(nextGameId, cursor, nextTopic);
       if (request !== postRequest.current || revision !== feedRevision.current || viewerGeneration.current !== requestViewer) return;
       setPosts((current) => append ? [...current, ...page.items] : page.items);
       setNextCursor(page.nextCursor ?? '');
@@ -132,42 +163,6 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
     }
   }
 
-  async function submitPost(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!user) {
-      onRequireLogin();
-      return;
-    }
-    const generation = detailGeneration.current;
-    const requestViewer = viewerGeneration.current;
-    const requestViewerId = activeViewerId.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const created = await createCommunityPost({ gameId: postGameId || undefined, title, content });
-      if (viewerGeneration.current !== requestViewer) return;
-      feedRevision.current++;
-      setPosts((current) => [created, ...current]);
-      setTitle('');
-      setContent('');
-      setPostGameId('');
-      if (generation !== detailGeneration.current) return;
-      setLoading(false);
-      detailRequest.current++;
-      detailGeneration.current++;
-      selectedPostId.current = created.id;
-      setSelectedPostViewerId(requestViewerId);
-      setSelectedPost(created);
-      setComments([]);
-      setCommentCursor('');
-    } catch (requestError) {
-      if (generation === detailGeneration.current && viewerGeneration.current === requestViewer) {
-        setError(messageOf(requestError, '发布失败'));
-        setLoading(false);
-      }
-    }
-  }
-
   async function savePost(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedPost) return;
@@ -177,11 +172,17 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
     const requestViewerId = activeViewerId.current;
     setLoading(true);
     setError(null);
+    const parsedTopics = postTopicsText
+      .split(/[,，\s]+/)
+      .map((item) => item.trim().replace(/^[#＃]+/, ''))
+      .filter(Boolean)
+      .slice(0, 5);
     try {
       const updated = await updateCommunityPost(postId, {
         gameId: postGameId || undefined,
         title,
-        content
+        content,
+        topics: parsedTopics
       });
       if (viewerGeneration.current === requestViewer) {
         feedRevision.current++;
@@ -203,7 +204,19 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
     setTitle(selectedPost.title);
     setContent(selectedPost.content);
     setPostGameId(selectedPost.game?.id ?? '');
+    setPostTopicsText((selectedPost.topics ?? []).join(' '));
     setEditingPost(true);
+  }
+
+  function handleSelectTopic(topic: string) {
+    const nextTopic = selectedTopic === topic ? '' : topic;
+    setSelectedTopic(nextTopic);
+    void loadPosts('', false, true, gameId, nextTopic);
+  }
+
+  function handleSelectGameFilter(nextGameId: string) {
+    setGameId(nextGameId);
+    void loadPosts('', false, true, nextGameId, selectedTopic);
   }
 
   function closePost() {
@@ -369,15 +382,35 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
         <article className="community-detail">
           {editingPost ? (
             <form className="community-form" onSubmit={savePost}>
-              <PostFields games={games} gameId={postGameId} title={title} content={content} onGameId={setPostGameId} onTitle={setTitle} onContent={setContent} />
+              <PostFields games={games} gameId={postGameId} title={title} content={content} topicsText={postTopicsText} onGameId={setPostGameId} onTitle={setTitle} onContent={setContent} onTopicsText={setPostTopicsText} />
               <div className="row-actions"><button type="submit" disabled={loading}>保存</button><button type="button" onClick={() => setEditingPost(false)}>取消</button></div>
             </form>
           ) : (
             <>
               <div className="community-meta">{selectedPost.game?.name ?? '综合讨论'} · {selectedPost.author.displayName} · {formatDate(selectedPost.createdAt)}</div>
               <h1>{selectedPost.title}</h1>
+              {selectedPost.topics && selectedPost.topics.length > 0 ? (
+                <div className="post-topic-tags">
+                  {selectedPost.topics.map((topic) => (
+                    <button key={topic} type="button" className="post-topic-badge" onClick={() => { closePost(); handleSelectTopic(topic); }}>
+                      #{topic}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <p className="community-content">{selectedPost.content}</p>
-              {ownsPost ? <div className="row-actions"><button type="button" onClick={beginPostEdit}>编辑</button><button type="button" onClick={() => void removePost()}>删除</button></div> : null}
+              <div className="row-actions">
+                {onAskAssistant ? (
+                  <button
+                    type="button"
+                    className="copilot-inline-btn"
+                    onClick={() => onAskAssistant(`帮我总结并核实这篇社区帖子的核心要点：「${selectedPost.title}」\n${selectedPost.content.slice(0, 400)}`)}
+                  >
+                    ✦ 问小蓝盒这篇帖子
+                  </button>
+                ) : null}
+                {ownsPost ? <><button type="button" onClick={beginPostEdit}>编辑</button><button type="button" onClick={() => void removePost()}>删除</button></> : null}
+              </div>
             </>
           )}
           <div className="reaction-row" aria-label="帖子反应">
@@ -406,23 +439,87 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
 
   return (
     <section className="page-stage community-stage">
-      <div className="community-heading"><div><h1>游戏社区</h1><p>攻略、体验和版本讨论。</p></div></div>
-      <form className="community-filter" onSubmit={(event) => { event.preventDefault(); void loadPosts('', false); }}>
-        <label htmlFor="community-game-filter">筛选游戏</label>
-        <select id="community-game-filter" value={gameId} onChange={(event) => setGameId(event.target.value)}><option value="">全部游戏</option>{games.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}</select>
-        <button type="submit">筛选</button>
-      </form>
-      <form className="community-form" onSubmit={submitPost}>
-        <h2>发布帖子</h2>
-        <PostFields games={games} gameId={postGameId} title={title} content={content} onGameId={setPostGameId} onTitle={setTitle} onContent={setContent} />
-        {user ? <button type="submit" disabled={loading}>发布</button> : <button type="button" onClick={onRequireLogin}>登录后发布</button>}
-      </form>
+      <div className="community-heading">
+        <div>
+          <h1>玩家社区</h1>
+          <p>攻略心得、避坑评测与版本讨论，发现同好正在聊什么。</p>
+        </div>
+        {onCreatePost ? (
+          <button type="button" className="primary-cta" onClick={() => onCreatePost(gameId || undefined)}>
+            + 发布新帖
+          </button>
+        ) : null}
+      </div>
+
+      <div className="community-toolbar">
+        <div className="topic-filter-bar" role="tablist" aria-label="话题筛选">
+          <button
+            type="button"
+            className={`topic-chip ${selectedTopic === '' ? 'active' : ''}`}
+            aria-pressed={selectedTopic === ''}
+            onClick={() => handleSelectTopic('')}
+          >
+            全部话题
+          </button>
+          {PRESET_TOPICS.map((topic) => (
+            <button
+              key={topic}
+              type="button"
+              className={`topic-chip ${selectedTopic === topic ? 'active' : ''}`}
+              aria-pressed={selectedTopic === topic}
+              onClick={() => handleSelectTopic(topic)}
+            >
+              #{topic}
+            </button>
+          ))}
+          {selectedTopic && !PRESET_TOPICS.includes(selectedTopic as typeof PRESET_TOPICS[number]) ? (
+            <button type="button" className="topic-chip active" aria-pressed="true" onClick={() => handleSelectTopic('')}>
+              #{selectedTopic} ×
+            </button>
+          ) : null}
+        </div>
+        <div className="community-game-select">
+          <label htmlFor="community-game-filter" className="sr-only">筛选游戏</label>
+          <select id="community-game-filter" aria-label="筛选游戏" value={gameId} onChange={(event) => handleSelectGameFilter(event.target.value)}>
+            <option value="">全部游戏</option>
+            {games.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}
+          </select>
+        </div>
+      </div>
+
       {error ? <div className="error-banner" role="alert">{error}</div> : null}
-      {loading && posts.length === 0 ? <p className="empty-state">正在加载社区…</p> : posts.length === 0 ? <p className="empty-state">还没有帖子，来发布第一篇吧。</p> : (
+      {loading && posts.length === 0 ? <p className="empty-state">正在加载社区…</p> : posts.length === 0 ? (
+        <div className="empty-state-card">
+          <p>{selectedTopic || gameId ? '当前筛选下还没有帖子。' : '还没有帖子，来发布第一篇攻略或讨论吧。'}</p>
+          {onCreatePost ? (
+            <button type="button" className="primary-cta" onClick={() => onCreatePost(gameId || undefined)}>
+              + 去发第一篇
+            </button>
+          ) : null}
+        </div>
+      ) : (
         <div className="community-feed">{posts.map((post) => (
           <article className="community-card" key={post.id}>
-            <button type="button" onClick={() => void openPost(post.id)}><div className="community-meta">{post.game?.name ?? '综合讨论'} · {post.author.displayName} · {formatDate(post.createdAt)}</div><h2>{post.title}</h2><p>{post.content}</p></button>
-            <div className="community-stats"><span>评论 {post.commentCount}</span><span>赞 {post.reactionCounts.like ?? 0}</span><span>有帮助 {post.reactionCounts.helpful ?? 0}</span></div>
+            <button type="button" className="community-card-body" onClick={() => void openPost(post.id)}>
+              <div className="community-meta">
+                <span className="community-game-pill">{post.game?.name ?? '综合讨论'}</span>
+                <span>{post.author.displayName}</span>
+                <span>·</span>
+                <span>{formatDate(post.createdAt)}</span>
+              </div>
+              <h2>{post.title}</h2>
+              <p>{post.content}</p>
+            </button>
+            <div className="community-card-footer">
+              <div className="post-topic-tags">
+                {(post.topics ?? []).map((topic) => (
+                  <button key={topic} type="button" className="post-topic-badge" onClick={() => handleSelectTopic(topic)}>
+                    #{topic}
+                  </button>
+                ))}
+              </div>
+              <div className="community-stats"><span>评论 {post.commentCount}</span><span>赞 {post.reactionCounts.like ?? 0}</span><span>有帮助 {post.reactionCounts.helpful ?? 0}</span></div>
+            </div>
           </article>
         ))}</div>
       )}
@@ -431,8 +528,15 @@ export default function CommunityPage({ user, games, onRequireLogin }: Props) {
   );
 }
 
-function PostFields({ games, gameId, title, content, onGameId, onTitle, onContent }: { games: Game[]; gameId: string; title: string; content: string; onGameId: (value: string) => void; onTitle: (value: string) => void; onContent: (value: string) => void }) {
-  return <><label>关联游戏<select value={gameId} onChange={(event) => onGameId(event.target.value)}><option value="">综合讨论</option>{games.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}</select></label><label>标题<input value={title} onChange={(event) => onTitle(event.target.value)} maxLength={160} required /></label><label>内容<textarea value={content} onChange={(event) => onContent(event.target.value)} maxLength={10000} rows={5} required /></label></>;
+function PostFields({ games, gameId, title, content, topicsText, onGameId, onTitle, onContent, onTopicsText }: { games: Game[]; gameId: string; title: string; content: string; topicsText: string; onGameId: (value: string) => void; onTitle: (value: string) => void; onContent: (value: string) => void; onTopicsText: (value: string) => void }) {
+  return (
+    <>
+      <label>关联游戏<select value={gameId} onChange={(event) => onGameId(event.target.value)}><option value="">综合讨论</option>{games.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}</select></label>
+      <label>标题<input value={title} onChange={(event) => onTitle(event.target.value)} maxLength={160} required /></label>
+      <label>话题（空格或逗号分隔，最多 5 个）<input value={topicsText} onChange={(event) => onTopicsText(event.target.value)} placeholder="攻略心得 新手开荒" /></label>
+      <label>内容<textarea value={content} onChange={(event) => onContent(event.target.value)} maxLength={10000} rows={5} required /></label>
+    </>
+  );
 }
 
 function formatDate(value: string) {

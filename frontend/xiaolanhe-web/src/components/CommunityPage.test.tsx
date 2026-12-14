@@ -73,41 +73,17 @@ describe('CommunityPage', () => {
     expect(api.setCommunityReaction).toHaveBeenCalledWith('9', 'like', true);
   });
 
-  it('keeps a successfully created post open when a follow-up read is unavailable', async () => {
-    api.listCommunityPosts.mockResolvedValue({ items: [] });
-    api.createCommunityPost.mockResolvedValue(post);
-    api.getCommunityPost.mockRejectedValue(new Error('detail unavailable'));
+  it('filters posts by topic chip and renders topic badges', async () => {
+    api.listCommunityPosts
+      .mockResolvedValueOnce({ items: [{ ...post, topics: ['攻略心得'] }] })
+      .mockResolvedValueOnce({ items: [{ ...post, id: '12', title: 'Topic Filtered Post', topics: ['攻略心得'] }] });
 
     render(<CommunityPage user={user} games={[]} onRequireLogin={vi.fn()} />);
-    await screen.findByText('还没有帖子，来发布第一篇吧。');
-    fireEvent.change(screen.getByLabelText('标题'), { target: { value: post.title } });
-    fireEvent.change(screen.getByLabelText('内容'), { target: { value: post.content } });
-    fireEvent.click(screen.getByRole('button', { name: '发布' }));
+    expect(await screen.findByText('Boss Guide')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '#攻略心得' })[0]);
 
-    expect(await screen.findByRole('heading', { name: post.title })).toBeInTheDocument();
-    expect(screen.queryByText('detail unavailable')).not.toBeInTheDocument();
-  });
-
-  it('keeps a newer post open when an earlier create finishes', async () => {
-    const secondPost = { ...post, id: '10', title: 'Second Guide' };
-    const createdPost = { ...post, id: '11', title: 'Created Guide' };
-    let resolveCreate!: (value: unknown) => void;
-    api.listCommunityPosts.mockResolvedValue({ items: [post, secondPost] });
-    api.getCommunityPost.mockResolvedValue(secondPost);
-    api.createCommunityPost.mockReturnValue(new Promise((resolve) => { resolveCreate = resolve; }));
-    render(<CommunityPage user={user} games={[]} onRequireLogin={vi.fn()} />);
-
-    fireEvent.change(await screen.findByLabelText('标题'), { target: { value: createdPost.title } });
-    fireEvent.change(screen.getByLabelText('内容'), { target: { value: createdPost.content } });
-    fireEvent.click(screen.getByRole('button', { name: '发布' }));
-    await waitFor(() => expect(api.createCommunityPost).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: /Second Guide/ }));
-    expect(await screen.findByRole('heading', { name: 'Second Guide', level: 1 })).toBeInTheDocument();
-
-    await act(async () => resolveCreate(createdPost));
-
-    expect(screen.getByRole('heading', { name: 'Second Guide', level: 1 })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Created Guide', level: 1 })).not.toBeInTheDocument();
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '攻略心得'));
+    expect(await screen.findByText('Topic Filtered Post')).toBeInTheDocument();
   });
 
   it('does not reopen a post when an earlier edit finishes after returning to the feed', async () => {
@@ -124,7 +100,7 @@ describe('CommunityPage', () => {
 
     await act(async () => resolveUpdate({ ...post, title: 'Updated Guide' }));
 
-    expect(screen.getByRole('heading', { name: '游戏社区', level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Updated Guide', level: 2 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Updated Guide', level: 1 })).not.toBeInTheDocument();
   });
@@ -141,7 +117,7 @@ describe('CommunityPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
 
-    expect(screen.getByRole('heading', { name: '游戏社区', level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
     expect(screen.queryByText('保存失败详情')).not.toBeInTheDocument();
   });
 
@@ -220,15 +196,15 @@ describe('CommunityPage', () => {
     expect(screen.getByDisplayValue('Unsaved second')).toBeInTheDocument();
   });
 
-  it('sends a guest to login when they choose to publish', async () => {
-    const onRequireLogin = vi.fn();
+  it('invokes create-post callback from community header CTA', async () => {
+    const onCreatePost = vi.fn();
     api.listCommunityPosts.mockResolvedValue({ items: [] });
 
-    render(<CommunityPage user={null} games={[]} onRequireLogin={onRequireLogin} />);
-    await screen.findByText('还没有帖子，来发布第一篇吧。');
-    fireEvent.click(screen.getByRole('button', { name: '登录后发布' }));
+    render(<CommunityPage user={null} games={[]} onRequireLogin={vi.fn()} onCreatePost={onCreatePost} />);
+    await screen.findByText('还没有帖子，来发布第一篇攻略或讨论吧。');
+    fireEvent.click(screen.getByRole('button', { name: '+ 发布新帖' }));
 
-    expect(onRequireLogin).toHaveBeenCalledOnce();
+    expect(onCreatePost).toHaveBeenCalledOnce();
   });
 
   it('keeps the latest game filter when the initial feed load finishes later', async () => {
@@ -239,10 +215,9 @@ describe('CommunityPage', () => {
       .mockReturnValueOnce(new Promise((resolve) => { resolveFiltered = resolve; }));
     render(<CommunityPage user={user} games={[{ id: '3', slug: 'demo', name: 'Demo', summary: '', owned: false }]} onRequireLogin={vi.fn()} />);
 
-    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('', ''));
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('', '', ''));
     fireEvent.change(screen.getByLabelText('筛选游戏'), { target: { value: '3' } });
-    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('3', ''));
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('3', '', ''));
 
     await act(async () => resolveFiltered({ items: [{ ...post, id: '10', title: 'Filtered Guide' }] }));
     expect(await screen.findByText('Filtered Guide')).toBeInTheDocument();
@@ -361,10 +336,10 @@ describe('CommunityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '赞 0' }));
     await waitFor(() => expect(api.setCommunityReaction).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
-    expect(await screen.findByRole('heading', { name: '游戏社区', level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
 
     await act(async () => resolveReaction({ reactionCounts: { like: 1, helpful: 0, funny: 0 }, viewerReactions: ['like'] }));
-    expect(screen.getByRole('heading', { name: '游戏社区', level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Boss Guide', level: 1 })).not.toBeInTheDocument();
   });
 
@@ -381,7 +356,7 @@ describe('CommunityPage', () => {
 
     await act(async () => rejectReaction(new Error('reaction unavailable')));
 
-    expect(screen.getByRole('heading', { name: '游戏社区', level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
     expect(screen.queryByText('reaction unavailable')).not.toBeInTheDocument();
   });
 

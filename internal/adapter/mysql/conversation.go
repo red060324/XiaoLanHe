@@ -253,6 +253,19 @@ func (s *ConversationStore) SaveMessageWithMetadata(
 	return s.reconcileMessage(reconcileCtx, sessionID, messageKey, role, content, model, err)
 }
 
+func (s *ConversationStore) UpdateSessionTitle(ctx context.Context, sessionKey string, userID int64, title string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE conversation_session
+		SET title = ?, updated_at = UTC_TIMESTAMP(6)
+		WHERE session_key = ? AND (user_id IS NULL OR user_id = ?)`,
+		title, sessionKey, userID,
+	)
+	return err
+}
+
 func (s *ConversationStore) SaveFeedback(ctx context.Context, in usecase.ChatFeedbackInput) error {
 	const query = `
 		INSERT INTO chat_feedback(session_key, message_id, user_id, rating, reason, comment, created_at, updated_at)

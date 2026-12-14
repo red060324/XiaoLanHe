@@ -33,6 +33,7 @@ type PostFilter struct {
 	Limit    int
 	ViewerID int64
 	Query    string
+	Topic    string
 }
 
 type CommentFilter struct {
@@ -74,6 +75,7 @@ type ListPostsInput struct {
 	GameID, ViewerID int64
 	Cursor           string
 	Query            string
+	Topic            string
 	Limit            int
 }
 
@@ -84,11 +86,19 @@ type PostPage struct {
 
 func (s *Service) ListPosts(ctx context.Context, in ListPostsInput) (PostPage, error) {
 	query := strings.TrimSpace(in.Query)
+	topic := strings.TrimSpace(in.Topic)
+	if topic != "" {
+		normalizedTopic, topicErr := entity.NormalizeTopic(topic)
+		if topicErr != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		topic = normalizedTopic
+	}
 	cursor, limit, err := pageInput(in.Cursor, in.Limit)
 	if err != nil || in.GameID < 0 || in.ViewerID < 0 || utf8.RuneCountInString(query) > 100 {
 		return PostPage{}, ErrInvalidInput
 	}
-	items, err := s.store.ListPosts(ctx, PostFilter{GameID: in.GameID, Cursor: cursor, Limit: limit + 1, ViewerID: in.ViewerID, Query: query})
+	items, err := s.store.ListPosts(ctx, PostFilter{GameID: in.GameID, Cursor: cursor, Limit: limit + 1, ViewerID: in.ViewerID, Query: query, Topic: topic})
 	if err != nil {
 		return PostPage{}, err
 	}

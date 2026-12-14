@@ -227,6 +227,7 @@ export type CommunityPost = {
   id: string;
   title: string;
   content: string;
+  topics?: string[];
   status: 'published' | 'hidden';
   author: CommunityAuthor;
   game?: { id: string; slug: string; name: string };
@@ -479,10 +480,11 @@ export async function payOrder(orderNo: string, idempotencyKey: string): Promise
   });
 }
 
-export async function listCommunityPosts(gameId = '', cursor = ''): Promise<Page<CommunityPost>> {
+export async function listCommunityPosts(gameId = '', cursor = '', topic = ''): Promise<Page<CommunityPost>> {
   const params = new URLSearchParams();
   if (gameId) params.set('gameId', gameId);
   if (cursor) params.set('cursor', cursor);
+  if (topic) params.set('topic', topic);
   return requestJSON<Page<CommunityPost>>(`/api/community/posts?${params}`);
 }
 
@@ -491,7 +493,7 @@ export async function getCommunityPost(id: string): Promise<CommunityPost> {
   return result.post;
 }
 
-export async function createCommunityPost(input: { gameId?: string; title: string; content: string }): Promise<CommunityPost> {
+export async function createCommunityPost(input: { gameId?: string; title: string; content: string; topics?: string[] }): Promise<CommunityPost> {
   const result = await requestJSON<{ post: CommunityPost }>('/api/community/posts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -500,7 +502,7 @@ export async function createCommunityPost(input: { gameId?: string; title: strin
   return result.post;
 }
 
-export async function updateCommunityPost(id: string, input: { gameId?: string; title: string; content: string }): Promise<CommunityPost> {
+export async function updateCommunityPost(id: string, input: { gameId?: string; title: string; content: string; topics?: string[] }): Promise<CommunityPost> {
   const result = await requestJSON<{ post: CommunityPost }>(`/api/community/posts/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -721,4 +723,25 @@ export async function submitChatFeedback(payload: {
   if (!response.ok) {
     throw new Error(`feedback HTTP ${response.status}`);
   }
+}
+
+export async function generateChatTitle(payload: {
+  sessionId?: string;
+  message: string;
+  answer?: string;
+}): Promise<string> {
+  const response = await fetch('/api/chat/title', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    throw new Error(`title HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as { title?: unknown } | null;
+  if (typeof body?.title === 'string' && body.title.trim().length > 0) {
+    return body.title.trim();
+  }
+  throw new Error('empty chat title');
 }

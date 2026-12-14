@@ -36,6 +36,14 @@ type FeedbackStore interface {
 	DeleteFeedback(ctx context.Context, sessionID, messageID string) error
 }
 
+type SessionTitleStore interface {
+	UpdateSessionTitle(ctx context.Context, sessionKey string, userID int64, title string) error
+}
+
+type TitleGenerator interface {
+	GenerateTitle(ctx context.Context, message, answer string) (string, error)
+}
+
 var ErrInvalidFeedback = errors.New("invalid chat feedback")
 
 type MemoryRefresher interface {
@@ -111,12 +119,87 @@ func (p PreparedChatStream) Start(ctx context.Context, onProgress func(ProgressE
 }
 
 type Chat struct {
-	store         ConversationStore
-	assistant     Assistant
-	now           func() time.Time
-	newID         func() (string, error)
-	newMessageKey func() (string, error)
-	memory        MemoryRefresher
+	store          ConversationStore
+	assistant      Assistant
+	now            func() time.Time
+	newID          func() (string, error)
+	newMessageKey  func() (string, error)
+	memory         MemoryRefresher
+	titleGenerator TitleGenerator
+}
+
+func (c *Chat) WithTitleGenerator(gen TitleGenerator) *Chat {
+	c.titleGenerator = gen
+	return c
+}
+
+func (c *Chat) GenerateTitle(ctx context.Context, sessionID string, userID int64, message, answer string) string {
+	message = strings.TrimSpace(message)
+	fallback := heuristicConversationTitle(message)
+	if message == "" {
+		return "新对话"
+	}
+	title := fallback
+	if c.titleGenerator != nil {
+		tCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if generated, err := c.titleGenerator.GenerateTitle(tCtx, message, strings.TrimSpace(answer)); err == nil {
+			if cleaned := sanitizeConversationTitle(generated); cleaned != "" {
+				title = cleaned
+			}
+		}
+	}
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		if ts, ok := c.store.(SessionTitleStore); ok {
+			_ = ts.UpdateSessionTitle(ctx, sid, userID, title)
+		}
+	}
+	return title
+}
+
+func sanitizeConversationTitle(raw string) string {
+	line := strings.TrimSpace(raw)
+	if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	line = strings.TrimPrefix(line, "标题：")
+	line = strings.TrimPrefix(line, "标题:")
+	line = strings.TrimPrefix(line, "Title:")
+	line = strings.TrimSpace(line)
+	line = strings.TrimRight(line, "。！？.!?，,；;：:")
+	line = strings.Trim(line, "\"'`“”‘’《》【】*# ")
+	line = strings.TrimRight(line, "。！？.!?，,；;：:")
+	line = strings.TrimSpace(line)
+	runes := []rune(line)
+	if len(runes) == 0 {
+		return ""
+	}
+	if len(runes) > 20 {
+		return strings.TrimSpace(string(runes[:20]))
+	}
+	return line
+}
+
+func heuristicConversationTitle(message string) string {
+	s := strings.Join(strings.Fields(strings.TrimSpace(message)), " ")
+	for _, prefix := range []string{"请问一下", "请问", "帮我看看", "帮我查一下", "帮我", "我想问一下", "我想问", "能告诉我", "可以介绍一下"} {
+		if strings.HasPrefix(s, prefix) {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			if trimmed != "" {
+				s = trimmed
+				break
+			}
+		}
+	}
+	s = strings.TrimRight(s, "？?！!。.")
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) == 0 {
+		return "新对话"
+	}
+	if len(runes) > 18 {
+		return string(runes[:18]) + "…"
+	}
+	return string(runes)
 }
 
 func NewChat(store ConversationStore, assistant Assistant) *Chat {

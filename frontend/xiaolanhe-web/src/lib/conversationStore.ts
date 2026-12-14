@@ -18,6 +18,7 @@ export type ConversationMessage = {
 export type ConversationRecord = {
   id: string;
   title: string;
+  customTitle?: boolean;
   sessionId?: string;
   messages: ConversationMessage[];
   createdAt: string;
@@ -58,10 +59,63 @@ export function createConversation(): ConversationRecord {
   };
 }
 
+const TITLE_FILLER_PREFIXES = [
+  '请问一下',
+  '请问',
+  '帮我看看',
+  '帮我查一下',
+  '帮我',
+  '我想问一下',
+  '我想问',
+  '能告诉我',
+  '可以介绍一下'
+];
+
 export function buildConversationTitle(firstUserMessage: string): string {
-  const normalized = firstUserMessage.trim().replace(/\s+/g, ' ');
+  let normalized = firstUserMessage.trim().replace(/\s+/g, ' ');
+  for (const prefix of TITLE_FILLER_PREFIXES) {
+    if (normalized.startsWith(prefix)) {
+      const stripped = normalized.slice(prefix.length).trim();
+      if (stripped.length > 0) {
+        normalized = stripped;
+        break;
+      }
+    }
+  }
+  normalized = normalized.replace(/[？?！!。.\s]+$/g, '');
   if (!normalized) {
     return '新对话';
   }
-  return normalized.length > 24 ? `${normalized.slice(0, 24)}...` : normalized;
+  return normalized.length > 18 ? `${normalized.slice(0, 18)}…` : normalized;
+}
+
+export type ConversationDateGroup = {
+  label: '今天' | '昨天' | '更早';
+  items: ConversationRecord[];
+};
+
+export function groupConversationsByDate(records: ConversationRecord[], now = new Date()): ConversationDateGroup[] {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+
+  const today: ConversationRecord[] = [];
+  const yesterday: ConversationRecord[] = [];
+  const earlier: ConversationRecord[] = [];
+
+  for (const item of records) {
+    const ts = Date.parse(item.updatedAt || item.createdAt || '');
+    if (!Number.isFinite(ts) || ts >= startOfToday) {
+      today.push(item);
+    } else if (ts >= startOfYesterday) {
+      yesterday.push(item);
+    } else {
+      earlier.push(item);
+    }
+  }
+
+  const groups: ConversationDateGroup[] = [];
+  if (today.length > 0) groups.push({ label: '今天', items: today });
+  if (yesterday.length > 0) groups.push({ label: '昨天', items: yesterday });
+  if (earlier.length > 0) groups.push({ label: '更早', items: earlier });
+  return groups;
 }

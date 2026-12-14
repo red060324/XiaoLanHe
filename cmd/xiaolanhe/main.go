@@ -320,7 +320,8 @@ func main() {
 		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(structuredChatModel)).
 		WithDeepSearch(deepSearchRunner).
 		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain))
-	chatService := usecase.NewChat(store, unifiedAssistant)
+	chatService := usecase.NewChat(store, unifiedAssistant).
+		WithTitleGenerator(assistantagent.NewTitleNode(structuredChatModel))
 	memoryStore := assistantmysql.NewMemoryStore(db)
 	memory, memoryErr := assistantuc.NewMemoryService(
 		memoryStore,

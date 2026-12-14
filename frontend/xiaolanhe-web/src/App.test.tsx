@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
   logout: vi.fn(),
   register: vi.fn(),
   streamChatMessage: vi.fn(),
+  submitChatFeedback: vi.fn(),
+  generateChatTitle: vi.fn(),
   claimCoupon: vi.fn(),
   createOrder: vi.fn(),
   listDeals: vi.fn(),
@@ -41,6 +43,8 @@ beforeEach(() => {
   api.listCouponClaims.mockResolvedValue({ items: [] });
   api.listOrders.mockResolvedValue({ items: [] });
   api.streamChatMessage.mockResolvedValue(undefined);
+  api.submitChatFeedback.mockResolvedValue(undefined);
+  api.generateChatTitle.mockResolvedValue('智能总结标题');
 });
 
 afterEach(() => {
@@ -54,24 +58,29 @@ function renderAssistant() {
 }
 
 describe('App', () => {
-  it('opens on game discovery with shortcuts to the main sections', async () => {
+  it('opens on community homepage by default and navigates to game library', async () => {
     render(<App />);
-    expect(screen.getByRole('heading', { name: '发现游戏' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '玩家社区' })).toBeInTheDocument();
+    expect(api.listCommunityPosts).toHaveBeenCalledWith('', '', '');
+
+    fireEvent.click(screen.getByRole('button', { name: '游戏库' }));
+    expect(screen.getByRole('heading', { name: '游戏库' })).toBeInTheDocument();
     expect(screen.getByRole('searchbox', { name: '搜索游戏' })).toBeInTheDocument();
     expect(await screen.findByText('没有找到游戏。')).toBeInTheDocument();
   });
 
-  it('exposes every approved destination in responsive navigation and hides commerce entries', () => {
+  it('exposes streamlined primary navigation without duplicate account tab or commerce entries', () => {
     render(<App />);
 
     const navigation = screen.getByRole('navigation', { name: '主要导航' });
-    for (const name of ['发现游戏', '游戏社区', '游戏助手', '账号']) {
+    for (const name of ['社区', '游戏库', '游戏助手']) {
       expect(within(navigation).getByRole('button', { name })).toBeInTheDocument();
     }
-    for (const hidden of ['优惠商店', '我的订单']) {
+    for (const hidden of ['优惠商店', '我的订单', '账号']) {
       expect(within(navigation).queryByRole('button', { name: hidden })).not.toBeInTheDocument();
     }
-    expect(screen.queryByRole('button', { name: /找优惠/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '发布帖子' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录 / 注册' })).toBeInTheDocument();
   });
 
   it('shows the catalog empty state', async () => {
@@ -80,12 +89,39 @@ describe('App', () => {
     expect(await screen.findByText('没有找到游戏。')).toBeInTheDocument();
   });
 
-  it('opens the community from the primary navigation', async () => {
+  it('opens floating Copilot drawer on community and expands to full-screen assistant', async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /游戏社区/ }));
+    fireEvent.click(screen.getByRole('button', { name: '打开游戏助手' }));
+    expect(screen.getByRole('complementary', { name: '游戏助手侧边抽屉' })).toBeInTheDocument();
 
-    expect(await screen.findByText('攻略、体验和版本讨论。')).toBeInTheDocument();
-    expect(api.listCommunityPosts).toHaveBeenCalledWith('', '');
+    fireEvent.click(screen.getByRole('button', { name: '展开到全屏助手' }));
+    expect(screen.queryByRole('complementary', { name: '游戏助手侧边抽屉' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: '向游戏助手提问' })).toBeInTheDocument();
+  });
+
+  it('auto-summarizes the first-turn conversation title and supports sidebar rename and delete', async () => {
+    api.streamChatMessage.mockImplementation(async (_payload, onChunk) => {
+      onChunk('两者都是大逃杀射击游戏。');
+      return { conversationId: 'srv-session-1' };
+    });
+    api.generateChatTitle.mockResolvedValue('Apex 与 PUBG 玩法对比');
+
+    renderAssistant();
+    fireEvent.change(screen.getByPlaceholderText('问攻略、版本或社区内容'), { target: { value: '请问一下 apex 和 pubg 比较' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(api.generateChatTitle).toHaveBeenCalledOnce());
+    expect(await screen.findByText('Apex 与 PUBG 玩法对比')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重命名 Apex 与 PUBG 玩法对比' }));
+    const renameInput = screen.getByRole('textbox', { name: '重命名对话' });
+    fireEvent.change(renameInput, { target: { value: '我的对比笔记' } });
+    fireEvent.submit(renameInput.closest('form')!);
+    expect(screen.getByText('我的对比笔记')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除 我的对比笔记' }));
+    expect(screen.queryByText('我的对比笔记')).not.toBeInTheDocument();
+    expect(screen.getByText('新对话')).toBeInTheDocument();
   });
 
   it('puts an editable suggested question in the composer without sending it', () => {

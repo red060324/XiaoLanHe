@@ -1,16 +1,21 @@
 import { FormEvent, KeyboardEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import AccountSettings from './components/AccountSettings';
+import AssistantDrawer, { CopilotContextHint } from './components/AssistantDrawer';
 import CommercePage, { createCommerceIdempotencyKeys } from './components/CommercePage';
 import CommunityPage from './components/CommunityPage';
+import PostComposerPage from './components/PostComposerPage';
 import {
   ChatFeedbackRating,
   ChatFeedbackReason,
   CitationItem,
+  CommunityPost,
   Game,
   SearchProgressEvent,
   User,
+  generateChatTitle,
   getGame,
   getMe,
+  listCommunityPosts,
   listGames,
   login,
   logout,
@@ -22,6 +27,7 @@ import {
   buildConversationTitle,
   ConversationRecord,
   createConversation,
+  groupConversationsByDate,
   loadConversations,
   saveConversations
 } from './lib/conversationStore';
@@ -35,7 +41,7 @@ const suggestedQuestions = [
   ['找同类游戏', '我喜欢《游戏名》，有哪些玩法相近的游戏？']
 ] as const;
 
-type View = 'assistant' | 'discover' | 'community' | 'commerce' | 'orders' | 'account';
+type View = 'community' | 'create-post' | 'discover' | 'assistant' | 'commerce' | 'orders' | 'account';
 type AuthMode = 'login' | 'register';
 type ActiveStream = {
   controller: AbortController;
@@ -77,11 +83,18 @@ function NewChatIcon() {
 }
 
 export default function App() {
-	const [view, setView] = useState<View>('discover');
+	const [view, setView] = useState<View>('community');
 	const [user, setUser] = useState<User | null>(null);
 	const [games, setGames] = useState<Game[]>([]);
 	const [purchaseGames, setPurchaseGames] = useState<Game[]>([]);
 	const [selectedGame, setSelectedGame] = useState<Game | null>(null);
+	const [selectedGamePosts, setSelectedGamePosts] = useState<CommunityPost[]>([]);
+	const [activeCommunityPost, setActiveCommunityPost] = useState<CommunityPost | null>(null);
+	const [pendingCommunityPost, setPendingCommunityPost] = useState<CommunityPost | null>(null);
+	const [composerGameId, setComposerGameId] = useState('');
+	const [drawerOpen, setDrawerOpen] = useState(false);
+	const [renamingId, setRenamingId] = useState<string | null>(null);
+	const [renamingValue, setRenamingValue] = useState('');
 	const [catalogQuery, setCatalogQuery] = useState('');
 	const [catalogLoading, setCatalogLoading] = useState(false);
 	const [detailLoading, setDetailLoading] = useState(false);
@@ -115,9 +128,57 @@ export default function App() {
       detailRequestRef.current += 1;
       setDetailLoading(false);
     }
+    if (nextView === 'assistant') {
+      setDrawerOpen(false);
+    }
     setError(null);
     setView(nextView);
   }
+
+  function openCreatePost(prefillGameId = '') {
+    setComposerGameId(prefillGameId);
+    setDrawerOpen(false);
+    navigate('create-post');
+  }
+
+  function askInDrawer(prompt: string) {
+    setDrawerOpen(true);
+    void submitMessage(prompt);
+  }
+
+  const copilotContextHint = useMemo<CopilotContextHint | null>(() => {
+    if (view === 'discover' && selectedGame) {
+      return {
+        kind: 'game',
+        title: selectedGame.name,
+        suggestions: [
+          { label: '新手攻略', prompt: `《${selectedGame.name}》新手前几小时应该怎么玩？` },
+          { label: '版本怎么选', prompt: `《${selectedGame.name}》各个版本和价格有什么区别，怎么选划算？` },
+          { label: '同类推荐', prompt: `喜欢《${selectedGame.name}》的话，有哪些玩法相近的高口碑游戏？` }
+        ]
+      };
+    }
+    if (view === 'community' && activeCommunityPost) {
+      const gamePrefix = activeCommunityPost.game ? `（关联游戏：${activeCommunityPost.game.name}）` : '';
+      return {
+        kind: 'post',
+        title: activeCommunityPost.title,
+        suggestions: [
+          {
+            label: '总结要点',
+            prompt: `帮我总结这篇社区帖子的核心要点${gamePrefix}：「${activeCommunityPost.title}」\n${activeCommunityPost.content.slice(0, 400)}`
+          },
+          {
+            label: '联网核实',
+            prompt: `请结合最新资料核实这篇帖子里的内容是否准确或有新版本变动${gamePrefix}：「${activeCommunityPost.title}」\n${activeCommunityPost.content.slice(0, 300)}`
+          }
+        ]
+      };
+    }
+    return null;
+  }, [view, selectedGame, activeCommunityPost]);
+
+  const conversationGroups = useMemo(() => groupConversationsByDate(conversations), [conversations]);
 
   const activeConversation = useMemo(() => {
     return conversations.find((item) => item.id === activeConversationId) ?? conversations[0];
@@ -198,9 +259,11 @@ export default function App() {
     view
   ]);
 
-  function handleNewChat() {
+  function handleNewChat(stayInDrawer = false) {
 		cancelActiveStream();
-		navigate('assistant');
+		if (!stayInDrawer) {
+			navigate('assistant');
+		}
     const draft = conversations.find((conversation) => conversation.messages.length === 0);
     const next = draft ?? createConversation();
     if (!draft) setConversations((current) => [next, ...current]);
@@ -208,6 +271,43 @@ export default function App() {
     setInput('');
     setError(null);
     setLoading(false);
+  }
+
+  function startRenameConversation(conversation: ConversationRecord) {
+    setRenamingId(conversation.id);
+    setRenamingValue(conversation.title);
+  }
+
+  function commitRenameConversation(conversationId: string) {
+    const trimmed = renamingValue.trim();
+    setRenamingId(null);
+    if (!trimmed) return;
+    setConversations((current) =>
+      current.map((item) =>
+        item.id === conversationId ? { ...item, title: trimmed.slice(0, 32), customTitle: true } : item
+      )
+    );
+  }
+
+  function deleteConversationById(conversationId: string) {
+    if (activeStreamRef.current?.conversationId === conversationId) {
+      cancelActiveStream();
+    }
+    setConversations((current) => {
+      const remaining = current.filter((item) => item.id !== conversationId);
+      if (remaining.length === 0) {
+        const fresh = createConversation();
+        setActiveConversationId(fresh.id);
+        return [fresh];
+      }
+      if (activeConversationId === conversationId) {
+        setActiveConversationId(remaining[0].id);
+      }
+      return remaining;
+    });
+    if (renamingId === conversationId) {
+      setRenamingId(null);
+    }
   }
 
   function switchConversationOwner(userId?: string) {
@@ -254,18 +354,20 @@ export default function App() {
     setError(null);
   }
 
-  async function submitMessage() {
-    const content = input.trim();
+  async function submitMessage(promptOverride?: string) {
+    const content = (promptOverride ?? input).trim();
     if (!content || loading || !activeConversation) {
       return;
     }
 
     const localConversationId = activeConversation.id;
+    const isFirstTurn = activeConversation.messages.length === 0;
     const assistantId = crypto.randomUUID();
     const title =
-      activeConversation.messages.length === 0 ? buildConversationTitle(content) : activeConversation.title;
+      isFirstTurn && !activeConversation.customTitle ? buildConversationTitle(content) : activeConversation.title;
     const now = new Date().toISOString();
     const resolvedSessionId = activeConversation.sessionId ?? localConversationId;
+    let accumulatedAnswer = '';
 
     setConversations((current) =>
       current.map((conversation) =>
@@ -323,6 +425,7 @@ export default function App() {
           if (controller.signal.aborted || activeStreamRef.current?.controller !== controller) {
             return;
           }
+          accumulatedAnswer += chunk;
           setConversations((current) =>
             current.map((conversation) =>
               conversation.id === localConversationId
@@ -384,6 +487,7 @@ export default function App() {
         }
       );
       const canonicalConversationId = result?.conversationId?.trim();
+      const effectiveSessionId = canonicalConversationId || resolvedSessionId;
       if (canonicalConversationId && !controller.signal.aborted && activeStreamRef.current?.controller === controller) {
         setConversations((current) =>
           current.map((conversation) =>
@@ -392,6 +496,26 @@ export default function App() {
               : conversation
           )
         );
+      }
+      if (isFirstTurn && !controller.signal.aborted) {
+        void generateChatTitle({
+          sessionId: effectiveSessionId,
+          message: content,
+          answer: accumulatedAnswer.slice(0, 260)
+        })
+          .then((smartTitle) => {
+            if (!smartTitle) return;
+            setConversations((current) =>
+              current.map((conversation) =>
+                conversation.id === localConversationId && !conversation.customTitle
+                  ? { ...conversation, title: smartTitle }
+                  : conversation
+              )
+            );
+          })
+          .catch(() => {
+            // Keep Stage 1 cleaned title silently when auto-title service is unavailable.
+          });
       }
     } catch (requestError) {
 		if (controller.signal.aborted || (requestError instanceof DOMException && requestError.name === 'AbortError')) {
@@ -446,10 +570,20 @@ export default function App() {
 	async function openGame(slug: string) {
 		const request = ++detailRequestRef.current;
 		setDetailLoading(true);
+		setSelectedGamePosts([]);
 		try {
 			const game = await getGame(slug);
 			if (request !== detailRequestRef.current) return;
 			setSelectedGame(game);
+			void listCommunityPosts(game.id)
+				.then((page) => {
+					if (request === detailRequestRef.current) {
+						setSelectedGamePosts(page.items.slice(0, 5));
+					}
+				})
+				.catch(() => {
+					// Related posts are best-effort inside game detail.
+				});
 		} catch (requestError) {
 			if (request === detailRequestRef.current) {
 				setError(requestError instanceof Error ? requestError.message : '游戏详情加载失败');
@@ -550,15 +684,15 @@ export default function App() {
   return (
     <div className={`gpt-shell ${view === 'assistant' ? 'assistant-view' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <header className="topbar">
-        <button className="portal-brand" type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
+        <button className="portal-brand" type="button" aria-label="小蓝盒首页" onClick={() => navigate('community')}>
           <span className="portal-mark" aria-hidden="true" />小蓝盒
         </button>
           <nav className="primary-navigation" aria-label="主要导航">
-            <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="发现游戏" onClick={() => navigate('discover')}>
-              <span className="nav-icon">⌕</span><span className="nav-label">发现游戏</span>
+            <button className={`nav-item ${view === 'community' || view === 'create-post' ? 'active' : ''}`} aria-current={view === 'community' ? "page" : undefined} type="button" aria-label="社区" onClick={() => navigate('community')}>
+              <span className="nav-icon">◎</span><span className="nav-label">社区</span>
             </button>
-            <button className={`nav-item ${view === 'community' ? 'active' : ''}`} aria-current={view === 'community' ? "page" : undefined} type="button" aria-label="游戏社区" onClick={() => navigate('community')}>
-              <span className="nav-icon">◎</span><span className="nav-label">游戏社区</span>
+            <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
+              <span className="nav-icon">⌕</span><span className="nav-label">游戏库</span>
             </button>
             {COMMERCE_UI_ENABLED ? (
               <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
@@ -573,42 +707,112 @@ export default function App() {
                 <span className="nav-icon">▤</span><span className="nav-label">我的订单</span>
               </button>
             ) : null}
-            <button className={`nav-item ${view === 'account' ? 'active' : ''}`} aria-current={view === 'account' ? "page" : undefined} type="button" aria-label="账号" onClick={() => navigate('account')}>
-              <span className="nav-icon">○</span><span className="nav-label">账号</span>
-            </button>
           </nav>
         <div className="topbar-actions">
-          <button className="account-entry" type="button" onClick={() => navigate('account')}>{user?.displayName ?? '登录 / 注册'}</button>
+          <button className="topbar-create-btn" type="button" aria-label="发布帖子" onClick={() => openCreatePost()}>+ 发布</button>
+          <button className={`account-entry ${view === 'account' ? 'active' : ''}`} type="button" onClick={() => navigate('account')}>{user?.displayName ?? '登录 / 注册'}</button>
           {user && view !== 'account' ? <button className="signout-entry" type="button" disabled={authBusy} onClick={() => void signOut()}>退出登录</button> : null}
         </div>
       </header>
 
-      {view === 'assistant' ? <aside className="sidebar" aria-label="对话">
-        <div className="sidebar-top">
-          <div className="brand-row">
-            <button className="nav-item" type="button" aria-label="新建对话" onClick={handleNewChat}><NewChatIcon />{sidebarCollapsed ? null : '新建对话'}</button>
-            <button className="collapse-button" type="button" aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((current) => !current)}>
-              <SidebarToggleIcon collapsed={sidebarCollapsed} />
-            </button>
-          </div>
-          {!sidebarCollapsed ? (
+      {view === 'assistant' && !sidebarCollapsed ? (
+        <aside className="sidebar" aria-label="对话">
+          <div className="sidebar-top">
+            <div className="brand-row">
+              <button className="sidebar-new-chat" type="button" aria-label="新建对话" onClick={() => handleNewChat()}>
+                <NewChatIcon />
+                <span>新建对话</span>
+              </button>
+              <button className="collapse-button" type="button" aria-label="收起侧边栏" aria-expanded={true} onClick={() => setSidebarCollapsed(true)}>
+                <SidebarToggleIcon collapsed={false} />
+              </button>
+            </div>
             <section className="history-panel">
-              <div className="history-title">最近</div>
               <div className="history-list">
-                {conversations.map((conversation) => (
-                  <button key={conversation.id} type="button" className={`history-item ${conversation.id === activeConversation?.id ? 'active' : ''}`} aria-current={conversation.id === activeConversation?.id ? true : undefined} onClick={() => selectConversation(conversation.id)}>
-                    <span className="history-item-title">{conversation.title}</span>
-                  </button>
+                {conversationGroups.map((group) => (
+                  <div className="history-group" key={group.label}>
+                    <div className="history-title">{group.label}</div>
+                    {group.items.map((conversation) => {
+                      const isActive = conversation.id === activeConversation?.id;
+                      const isRenaming = renamingId === conversation.id;
+                      return (
+                        <div key={conversation.id} className={`history-row ${isActive ? 'active' : ''}`}>
+                          {isRenaming ? (
+                            <form
+                              className="history-rename-form"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                commitRenameConversation(conversation.id);
+                              }}
+                            >
+                              <input
+                                autoFocus
+                                aria-label="重命名对话"
+                                value={renamingValue}
+                                maxLength={32}
+                                onChange={(event) => setRenamingValue(event.target.value)}
+                                onBlur={() => commitRenameConversation(conversation.id)}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Escape') setRenamingId(null);
+                                }}
+                              />
+                            </form>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className={`history-item ${isActive ? 'active' : ''}`}
+                                aria-current={isActive ? true : undefined}
+                                onClick={() => selectConversation(conversation.id)}
+                              >
+                                <span className="history-item-title">{conversation.title}</span>
+                              </button>
+                              <div className="history-item-actions">
+                                <button
+                                  type="button"
+                                  className="history-action-btn"
+                                  title="重命名"
+                                  aria-label={`重命名 ${conversation.title}`}
+                                  onClick={() => startRenameConversation(conversation)}
+                                >
+                                  ✎
+                                </button>
+                                <button
+                                  type="button"
+                                  className="history-action-btn danger"
+                                  title="删除对话"
+                                  aria-label={`删除 ${conversation.title}`}
+                                  onClick={() => deleteConversationById(conversation.id)}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 ))}
               </div>
             </section>
-          ) : null}
-        </div>
-      </aside> : null}
+          </div>
+        </aside>
+      ) : null}
 
       <main className={`main-stage ${view === 'assistant' && !hasMessages ? 'chat-empty' : ''}`}>
         {view === 'assistant' ? (
           <>
+            {sidebarCollapsed ? (
+              <div className="sidebar-floating-controls">
+                <button className="collapse-button" type="button" aria-label="展开侧边栏" aria-expanded={false} onClick={() => setSidebarCollapsed(false)}>
+                  <SidebarToggleIcon collapsed={true} />
+                </button>
+                <button className="collapse-button" type="button" aria-label="新建对话" title="新建对话" onClick={() => handleNewChat()}>
+                  <NewChatIcon />
+                </button>
+              </div>
+            ) : null}
             {hasMessages && activeConversation ? (
               <section className="conversation-stage" aria-label="聊天消息" ref={conversationStageRef}>
                 <Suspense fallback={<div className="message-render-loading" role="status">正在加载对话…</div>}>
@@ -655,31 +859,63 @@ export default function App() {
           <section className="page-stage discovery-stage">
             {!selectedGame ? <div className="discovery-hero">
               <div>
-                <h1>发现游戏</h1>
-                <p>找一款想玩的游戏，去社区看玩家怎么说。</p>
+                <h1>游戏库</h1>
+                <p>浏览收录游戏目录、查看版本定价与玩家社区讨论。</p>
                 <form className="catalog-search" onSubmit={(event) => { event.preventDefault(); void loadCatalog(catalogQuery); }}>
                   <label htmlFor="catalog-query">搜索游戏</label>
                   <div>
-                    <input id="catalog-query" type="search" value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="游戏名称或标识" />
+                    <input id="catalog-query" type="search" value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="输入游戏名称或关键词" />
                     <button type="submit">搜索</button>
                   </div>
                 </form>
               </div>
               <div className="hero-art" aria-hidden="true"><i /><i /><i /></div>
             </div> : null}
-            {!selectedGame ? <div className="discovery-links" aria-label="快捷入口">
-              <button type="button" onClick={() => navigate('community')}><strong>玩家讨论</strong><span>看攻略、心得和版本讨论</span></button>
-              {COMMERCE_UI_ENABLED ? <button type="button" onClick={() => navigate('commerce')}><strong>找优惠</strong><span>查看活动与可用优惠券</span></button> : null}
-              <button type="button" onClick={() => navigate('assistant')}><strong>问攻略</strong><span>向游戏助手提问</span></button>
-            </div> : null}
             {!selectedGame ? <h2 className="catalog-heading">游戏目录</h2> : null}
             {error ? <div className="error-banner" role="alert">{error}</div> : null}
             {selectedGame ? (
               <article className="game-detail">
-                <button type="button" onClick={() => setSelectedGame(null)}>← 返回目录</button>
-                <h1>{selectedGame.name}</h1><p>{selectedGame.description || selectedGame.summary}</p>
-                <p>{selectedGame.developer || '未知开发商'} · {selectedGame.releaseDate || '待定'}</p>
+                <div className="game-detail-topbar">
+                  <button className="text-button" type="button" onClick={() => { setSelectedGame(null); setSelectedGamePosts([]); }}>← 返回游戏库</button>
+                  <div className="game-detail-actions">
+                    <button type="button" className="copilot-inline-btn" onClick={() => askInDrawer(`请介绍一下《${selectedGame.name}》的核心玩法、亮点和版本区别`)}>
+                      ✦ 问小蓝盒这款游戏
+                    </button>
+                    <button type="button" className="secondary-btn" onClick={() => openCreatePost(selectedGame.id)}>
+                      + 发这篇游戏的帖子
+                    </button>
+                  </div>
+                </div>
+                <h1>{selectedGame.name}</h1>
+                <p className="game-detail-summary">{selectedGame.description || selectedGame.summary}</p>
+                <p className="game-detail-meta">{selectedGame.developer || '未知开发商'} · {selectedGame.releaseDate || '待定'}</p>
                 <div className="edition-list">{selectedGame.editions?.map((edition) => <div key={edition.id}><strong>{edition.name}</strong><span>{edition.price ? `${edition.price.currency} ${(edition.price.amountMinor / 100).toFixed(2)}` : '暂未定价'}</span></div>)}</div>
+                <section className="game-related-posts" aria-label="相关社区讨论">
+                  <div className="game-related-header">
+                    <h2>相关社区讨论</h2>
+                    <button type="button" className="text-button" onClick={() => openCreatePost(selectedGame.id)}>去发帖 →</button>
+                  </div>
+                  {selectedGamePosts.length === 0 ? (
+                    <p className="empty-state compact">这款游戏还没有玩家帖子，欢迎抢先分享体验。</p>
+                  ) : (
+                    <div className="game-related-list">
+                      {selectedGamePosts.map((post) => (
+                        <button
+                          key={post.id}
+                          type="button"
+                          className="game-related-post-item"
+                          onClick={() => {
+                            setPendingCommunityPost(post);
+                            navigate('community');
+                          }}
+                        >
+                          <strong>{post.title}</strong>
+                          <span>{post.author.displayName} · 评论 {post.commentCount} · 赞 {post.reactionCounts.like ?? 0}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </article>
             ) : catalogLoading || detailLoading ? <p className="empty-state">正在加载游戏目录…</p> : games.length === 0 ? <p className="empty-state">没有找到游戏。</p> : (
               <div className="game-grid">{games.map((game) => <button className="game-card" type="button" key={game.id} onClick={() => void openGame(game.slug)}><span className="game-cover">{game.name.slice(0, 1)}</span><strong>{game.name}</strong><span>{game.summary || '查看游戏详情'}</span><small>{game.owned ? '已拥有' : formatPrice(game)}</small></button>)}</div>
@@ -687,7 +923,32 @@ export default function App() {
           </section>
         ) : null}
 
-        {view === 'community' ? <CommunityPage user={user} games={games} onRequireLogin={() => navigate('account')} /> : null}
+        {view === 'community' ? (
+          <CommunityPage
+            user={user}
+            games={games}
+            initialPost={pendingCommunityPost}
+            onInitialPostConsumed={() => setPendingCommunityPost(null)}
+            onRequireLogin={() => navigate('account')}
+            onCreatePost={(prefillId) => openCreatePost(prefillId)}
+            onActivePostChange={setActiveCommunityPost}
+            onAskAssistant={askInDrawer}
+          />
+        ) : null}
+
+        {view === 'create-post' ? (
+          <PostComposerPage
+            user={user}
+            games={games}
+            initialGameId={composerGameId}
+            onRequireLogin={() => navigate('account')}
+            onCancel={() => navigate('community')}
+            onPublished={(created) => {
+              setPendingCommunityPost(created);
+              navigate('community');
+            }}
+          />
+        ) : null}
 
 		{COMMERCE_UI_ENABLED && (view === 'commerce' || view === 'orders') ? <section className="page-stage commerce-route-stage">{error ? <div className="error-banner" role="alert">{error}</div> : null}<CommercePage initialTab={view === 'orders' ? 'orders' : 'deals'} user={user} games={purchaseGames} idempotencyKeys={commerceKeysRef.current} onRequireLogin={() => navigate('account')} onOwned={() => void loadCatalog(catalogQuery)} onTabChange={(tab) => setView(tab === 'orders' ? 'orders' : 'commerce')} /></section> : null}
 
@@ -707,6 +968,27 @@ export default function App() {
           </section>
         ) : null}
       </main>
+
+      {view !== 'assistant' ? (
+        <AssistantDrawer
+          open={drawerOpen}
+          conversation={activeConversation}
+          input={input}
+          deepSearch={deepSearch}
+          loading={loading}
+          error={error}
+          contextHint={copilotContextHint}
+          onOpen={() => setDrawerOpen(true)}
+          onClose={() => setDrawerOpen(false)}
+          onExpandFullScreen={() => navigate('assistant')}
+          onNewChat={() => handleNewChat(true)}
+          onInputChange={setInput}
+          onToggleDeepSearch={() => setDeepSearch((current) => !current)}
+          onSubmit={(override) => void submitMessage(override)}
+          onStop={cancelActiveStream}
+          onFeedback={handleMessageFeedback}
+        />
+      ) : null}
     </div>
   );
 }

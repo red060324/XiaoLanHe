@@ -48,6 +48,7 @@ type Post struct {
 	Game         *Game
 	Title        string
 	Content      string
+	Topics       []string
 	Status       Status
 	CommentCount int64
 	Reactions    ReactionSummary
@@ -59,6 +60,30 @@ type PostDraft struct {
 	GameID  int64
 	Title   string
 	Content string
+	Topics  []string
+}
+
+const (
+	MaxPostTopics  = 5
+	MaxTopicLength = 24
+)
+
+func NormalizeTopic(raw string) (string, error) {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.TrimLeft(cleaned, "#＃")
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return "", ErrInvalid
+	}
+	if utf8.RuneCountInString(cleaned) > MaxTopicLength {
+		return "", ErrInvalid
+	}
+	for _, r := range cleaned {
+		if r < 32 || r == '\n' || r == '\r' || r == '\t' {
+			return "", ErrInvalid
+		}
+	}
+	return cleaned, nil
 }
 
 func (d PostDraft) Normalize() (PostDraft, error) {
@@ -66,6 +91,31 @@ func (d PostDraft) Normalize() (PostDraft, error) {
 	d.Content = strings.TrimSpace(d.Content)
 	if d.GameID < 0 || utf8.RuneCountInString(d.Title) < 1 || utf8.RuneCountInString(d.Title) > 160 || utf8.RuneCountInString(d.Content) < 1 || utf8.RuneCountInString(d.Content) > 10000 {
 		return PostDraft{}, ErrInvalid
+	}
+	if len(d.Topics) > 0 {
+		seen := make(map[string]bool, len(d.Topics))
+		normalized := make([]string, 0, len(d.Topics))
+		for _, raw := range d.Topics {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			topic, err := NormalizeTopic(raw)
+			if err != nil {
+				return PostDraft{}, ErrInvalid
+			}
+			key := strings.ToLower(topic)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			normalized = append(normalized, topic)
+			if len(normalized) > MaxPostTopics {
+				return PostDraft{}, ErrInvalid
+			}
+		}
+		d.Topics = normalized
+	} else {
+		d.Topics = nil
 	}
 	return d, nil
 }

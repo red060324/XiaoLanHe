@@ -9,9 +9,10 @@ import (
 )
 
 type PostRequest struct {
-	GameID  string `json:"gameId"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
+	GameID  string   `json:"gameId"`
+	Title   string   `json:"title"`
+	Content string   `json:"content"`
+	Topics  []string `json:"topics,omitempty"`
 }
 
 func (r PostRequest) Draft() (entity.PostDraft, error) {
@@ -19,7 +20,7 @@ func (r PostRequest) Draft() (entity.PostDraft, error) {
 	if err != nil {
 		return entity.PostDraft{}, err
 	}
-	return entity.PostDraft{GameID: gameID, Title: r.Title, Content: r.Content}, nil
+	return entity.PostDraft{GameID: gameID, Title: r.Title, Content: r.Content, Topics: r.Topics}, nil
 }
 
 type CommentRequest struct {
@@ -46,6 +47,7 @@ type PostResponse struct {
 	ID              string           `json:"id"`
 	Title           string           `json:"title"`
 	Content         string           `json:"content"`
+	Topics          []string         `json:"topics"`
 	Status          string           `json:"status"`
 	Author          AuthorResponse   `json:"author"`
 	Game            *GameResponse    `json:"game,omitempty"`
@@ -72,8 +74,10 @@ type ReactionResponse struct {
 }
 
 func PresentPost(post entity.Post) PostResponse {
+	topics := make([]string, len(post.Topics))
+	copy(topics, post.Topics)
 	result := PostResponse{
-		ID: strconv.FormatInt(post.ID, 10), Title: post.Title, Content: post.Content,
+		ID: strconv.FormatInt(post.ID, 10), Title: post.Title, Content: post.Content, Topics: topics,
 		Status: string(post.Status), Author: presentAuthor(post.Author),
 		CommentCount: post.CommentCount, CreatedAt: formatTime(post.CreatedAt), UpdatedAt: formatTime(post.UpdatedAt),
 	}

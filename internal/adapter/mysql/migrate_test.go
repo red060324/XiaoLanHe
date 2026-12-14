@@ -24,10 +24,10 @@ func TestLoadMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 30 {
+	if len(entries) != 31 {
 		t.Fatalf("migration count=%d", len(entries))
 	}
-	if entries[0].version != "001_create_user_account.sql" || entries[len(entries)-1].version != "030_create_chat_feedback.sql" {
+	if entries[0].version != "001_create_user_account.sql" || entries[len(entries)-1].version != "031_add_community_post_topics.sql" {
 		t.Fatalf("range=%s..%s", entries[0].version, entries[len(entries)-1].version)
 	}
 	seen := map[[32]byte]string{}

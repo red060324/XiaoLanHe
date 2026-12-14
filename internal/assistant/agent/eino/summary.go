@@ -45,3 +45,38 @@ func (s *SummaryNode) Summarize(ctx context.Context, candidate entity.SummaryCan
 }
 
 var _ assistant.SummaryNode = (*SummaryNode)(nil)
+
+const titleInstruction = `你是对话标题生成器。根据用户的首条提问（及可选的助手回答开头），提炼一个简洁凝练的会话标题。
+规则：
+1. 长度控制在 6 到 16 个汉字（英文 3 到 6 个词），保留核心游戏名与问题意图（例如“黑神话新手开荒指南”、“Apex 与 PUBG 玩法对比”）；
+2. 只输出标题纯文本，禁止输出引号、书名号、序号、Markdown 符号或句末标点；
+3. 跟随用户的语言。`
+
+type TitleNode struct{ model model.BaseChatModel }
+
+func NewTitleNode(chatModel model.BaseChatModel) *TitleNode {
+	return &TitleNode{model: chatModel}
+}
+
+func (t *TitleNode) GenerateTitle(ctx context.Context, message, answer string) (title string, err error) {
+	if t == nil || t.model == nil {
+		return "", errors.New("title model is not configured")
+	}
+	ctx, span := telemetry.StartSpan(ctx, "assistant.chat.title")
+	defer func() {
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
+	userInput := "用户提问：" + truncateRunes(strings.TrimSpace(message), 240)
+	if trimmedAns := truncateRunes(strings.TrimSpace(answer), 200); trimmedAns != "" {
+		userInput += "\n助手回答开头：" + trimmedAns
+	}
+	resp, err := t.model.Generate(ctx, []*schema.Message{
+		schema.SystemMessage(titleInstruction),
+		schema.UserMessage(userInput),
+	})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(resp.Content), nil
+}

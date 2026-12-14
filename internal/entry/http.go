@@ -83,10 +83,12 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 		h.server.POST("/api/chat/message", h.message)
 		h.server.POST("/api/chat/stream", h.stream)
 		h.server.POST("/api/chat/feedback", h.feedback)
+		h.server.POST("/api/chat/title", h.chatTitle)
 	} else {
 		h.server.POST("/api/chat/message", httpauth.Optional(chatAuthenticator), h.message)
 		h.server.POST("/api/chat/stream", httpauth.Optional(chatAuthenticator), h.stream)
 		h.server.POST("/api/chat/feedback", httpauth.Optional(chatAuthenticator), h.feedback)
+		h.server.POST("/api/chat/title", httpauth.Optional(chatAuthenticator), h.chatTitle)
 	}
 	if search != nil {
 		h.server.GET("/api/search/web", h.searchWeb)
@@ -372,6 +374,28 @@ func (h *HTTP) feedback(ctx context.Context, c *app.RequestContext) {
 		"reason", strings.ToLower(strings.TrimSpace(body.Reason)),
 	)
 	c.JSON(consts.StatusOK, map[string]any{"ok": true, "rating": strings.ToLower(strings.TrimSpace(body.Rating))})
+}
+
+func (h *HTTP) chatTitle(ctx context.Context, c *app.RequestContext) {
+	var body struct {
+		SessionID string `json:"sessionId"`
+		Message   string `json:"message"`
+		Answer    string `json:"answer"`
+	}
+	if err := json.Unmarshal(c.Request.Body(), &body); err != nil {
+		writeError(c, consts.StatusBadRequest, "invalid title payload")
+		return
+	}
+	if strings.TrimSpace(body.Message) == "" {
+		writeError(c, consts.StatusBadRequest, "message is required")
+		return
+	}
+	var userID int64
+	if principal, ok := httpauth.Principal(c); ok {
+		userID = principal.UserID
+	}
+	title := h.chat.GenerateTitle(ctx, body.SessionID, userID, body.Message, body.Answer)
+	c.JSON(consts.StatusOK, map[string]any{"title": title})
 }
 
 func (h *HTTP) message(ctx context.Context, c *app.RequestContext) {
