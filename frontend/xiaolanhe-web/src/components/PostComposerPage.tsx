@@ -1,5 +1,6 @@
 import { FormEvent, KeyboardEvent, useState } from 'react';
 import { CommunityPost, Game, User, createCommunityPost } from '../lib/api';
+import { IconArrowLeft } from './ui/primitives';
 
 export const PRESET_TOPICS = ['攻略心得', '评测避坑', '版本讨论', '求助问答', '组队交友'] as const;
 const MAX_TOPICS = 5;
@@ -98,8 +99,9 @@ export default function PostComposerPage({
   return (
     <section className="page-stage composer-page-stage" aria-label="创作中心">
       <div className="composer-page-header">
-        <button className="text-button" type="button" onClick={onCancel}>
-          ← 返回社区
+        <button className="xlh-back-link" type="button" onClick={onCancel}>
+          <IconArrowLeft />
+          <span>返回社区</span>
         </button>
         <div>
           <h1>发布新帖</h1>

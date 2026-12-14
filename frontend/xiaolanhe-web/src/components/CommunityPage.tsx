@@ -396,7 +396,7 @@ export default function CommunityPage({
         <div className="xlh-container xlh-detail-container">
           <button className="xlh-back-link" type="button" onClick={closePost}>
             <IconArrowLeft />
-            <span>← 返回社区</span>
+            <span>返回社区</span>
           </button>
           {error ? <div className="error-banner" role="alert">{error}</div> : null}
           <article className="community-detail">

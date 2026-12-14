@@ -96,7 +96,7 @@ describe('CommunityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(api.updateCommunityPost).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
 
     await act(async () => resolveUpdate({ ...post, title: 'Updated Guide' }));
 
@@ -115,7 +115,7 @@ describe('CommunityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('保存失败详情');
 
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
 
     expect(screen.getByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
     expect(screen.queryByText('保存失败详情')).not.toBeInTheDocument();
@@ -134,7 +134,7 @@ describe('CommunityPage', () => {
     await screen.findByRole('heading', { name: 'Boss Guide', level: 1 });
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect(api.deleteCommunityPost).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     fireEvent.click(screen.getByRole('button', { name: /Second Guide/ }));
     expect(await screen.findByRole('heading', { name: 'Second Guide', level: 1 })).toBeInTheDocument();
 
@@ -159,7 +159,7 @@ describe('CommunityPage', () => {
     expect(await screen.findByText(firstComment.content)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[1]);
     await waitFor(() => expect(api.deleteCommunityComment).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     fireEvent.click(screen.getByRole('button', { name: /Second Guide/ }));
     expect(await screen.findByRole('heading', { name: '评论 4', level: 2 })).toBeInTheDocument();
 
@@ -185,7 +185,7 @@ describe('CommunityPage', () => {
     fireEvent.change(screen.getByDisplayValue(firstComment.content), { target: { value: 'Updated first' } });
     fireEvent.click(screen.getAllByRole('button', { name: '保存' })[0]);
     await waitFor(() => expect(api.updateCommunityComment).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     fireEvent.click(screen.getByRole('button', { name: /Second Guide/ }));
     expect(await screen.findByText(secondComment.content)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[1]);
@@ -289,7 +289,7 @@ describe('CommunityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '发布' }));
     await waitFor(() => expect(api.createCommunityComment).toHaveBeenCalledOnce());
 
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     fireEvent.click(screen.getByRole('button', { name: /Second Guide/ }));
     expect(await screen.findByRole('heading', { name: 'Second Guide', level: 1 })).toBeInTheDocument();
 
@@ -317,7 +317,7 @@ describe('CommunityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '加载更多评论' }));
     await waitFor(() => expect(api.listCommunityComments).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     fireEvent.click(screen.getByRole('button', { name: /Second Guide/ }));
     expect(await screen.findByText(secondComment.content)).toBeInTheDocument();
 
@@ -335,7 +335,7 @@ describe('CommunityPage', () => {
     await screen.findByRole('heading', { name: 'Boss Guide', level: 1 });
     fireEvent.click(screen.getByRole('button', { name: '赞 0' }));
     await waitFor(() => expect(api.setCommunityReaction).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     expect(await screen.findByRole('heading', { name: '玩家社区', level: 1 })).toBeInTheDocument();
 
     await act(async () => resolveReaction({ reactionCounts: { like: 1, helpful: 0, funny: 0 }, viewerReactions: ['like'] }));
@@ -352,7 +352,7 @@ describe('CommunityPage', () => {
     await screen.findByRole('heading', { name: 'Boss Guide', level: 1 });
     fireEvent.click(screen.getByRole('button', { name: '赞 0' }));
     await waitFor(() => expect(api.setCommunityReaction).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
 
     await act(async () => rejectReaction(new Error('reaction unavailable')));
 
@@ -369,7 +369,7 @@ describe('CommunityPage', () => {
     await screen.findByRole('heading', { name: 'Boss Guide', level: 1 });
     fireEvent.click(screen.getByRole('button', { name: '赞 0' }));
     await waitFor(() => expect(api.setCommunityReaction).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: '← 返回社区' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
     fireEvent.click(screen.getByRole('button', { name: /Boss Guide/ }));
     await screen.findByRole('heading', { name: 'Boss Guide', level: 1 });
 
