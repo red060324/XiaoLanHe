@@ -15,7 +15,7 @@
     "graphology-layout-noverlap": "^0.4.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "sigma": "^4.1.1",
+    "sigma": "4.1.0",
     "streamdown": "^1.0.3"
   },
   "devDependencies": {
