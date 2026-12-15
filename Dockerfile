@@ -1,4 +1,6 @@
 FROM node:22-alpine AS web
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV npm_config_registry=${NPM_REGISTRY}
 WORKDIR /src/frontend/xiaolanhe-web
 COPY frontend/xiaolanhe-web/package*.json ./
 RUN npm ci
@@ -6,6 +8,8 @@ COPY frontend/xiaolanhe-web/ ./
 RUN npm run build
 
 FROM golang:1.23-alpine AS build
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
