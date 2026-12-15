@@ -1,13 +1,15 @@
 # Unified PostgreSQL 17 image with pgvector + Apache AGE for XiaoLanHe + LightRAG.
 FROM pgvector/pgvector:pg17 AS age-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    ca-certificates \
-    flex \
-    bison \
-    git \
-    postgresql-server-dev-17 \
+RUN set -eux; \
+    sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g; s|apt.postgresql.org/pub/repos/apt|mirrors.aliyun.com/postgresql/repos/apt|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true; \
+    apt-get update && apt-get install -y --no-install-recommends \
+      build-essential \
+      ca-certificates \
+      flex \
+      bison \
+      git \
+      postgresql-server-dev-17 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN git clone --depth 1 --branch PG17 https://github.com/apache/age.git /tmp/age \

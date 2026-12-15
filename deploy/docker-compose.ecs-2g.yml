@@ -68,7 +68,9 @@ services:
       retries: 20
 
   lightrag:
-    image: ghcr.io/hkuds/lightrag:v1.5.7
+    build:
+      context: ./lightrag
+      dockerfile: Dockerfile.ecs
     restart: unless-stopped
     mem_limit: 512m
     depends_on:

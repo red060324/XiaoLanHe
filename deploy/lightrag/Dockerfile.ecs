@@ -1,0 +1,20 @@
+# Slim LightRAG 1.5.7 image for China 2C2G ECS (avoids 2GB+ ghcr.io image pull).
+FROM python:3.12-slim
+
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
+    PIP_TRUSTED_HOST=mirrors.aliyun.com \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+RUN pip install --no-cache-dir \
+    "lightrag-hku[api]==1.5.7" \
+    asyncpg \
+    pgvector \
+    gunicorn \
+    uvicorn
+
+RUN mkdir -p /app/data/rag_storage /app/data/inputs
+EXPOSE 9621
+CMD ["lightrag-server"]
