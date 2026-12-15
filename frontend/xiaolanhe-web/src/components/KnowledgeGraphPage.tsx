@@ -166,26 +166,27 @@ function buildGraphologyGraph(
   });
 
   if (graph.order > 1) {
-    const inferred = forceAtlas2.inferSettings(graph);
-    const iterations = graph.order > 300 ? 90 : graph.order > 120 ? 120 : 150;
+    const inferred = forceAtlas2.inferSettings(graph.order);
+    const iterations = graph.order > 300 ? 120 : graph.order > 100 ? 160 : 200;
     forceAtlas2.assign(graph, {
       iterations,
       settings: {
         ...inferred,
-        gravity: graph.order > 200 ? 1.15 : 0.9,
-        scalingRatio: graph.order > 200 ? 5.5 : 10,
+        adjustSizes: true,
+        gravity: graph.order > 200 ? 0.8 : 0.45,
+        scalingRatio: graph.order > 200 ? 14 : 26,
         strongGravityMode: false,
         barnesHutOptimize: graph.order > 100,
         barnesHutTheta: 0.6,
-        slowDown: 2
+        slowDown: 1.5
       }
     });
     noverlap.assign(graph, {
-      maxIterations: 60,
+      maxIterations: 100,
       settings: {
-        margin: 8,
-        ratio: 1.12,
-        expansion: 1.08
+        margin: 14,
+        ratio: 1.25,
+        expansion: 1.15
       }
     });
   }
@@ -214,6 +215,7 @@ export function KnowledgeGraphPage({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(() => new Set());
+  const [showLegend, setShowLegend] = useState(false);
   const [layoutRunning, setLayoutRunning] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [webglReady, setWebglReady] = useState<boolean>(() => supportsWebGL2());
@@ -351,14 +353,15 @@ export function KnowledgeGraphPage({
           settings: {
             renderLabels: true,
             renderEdgeLabels: false,
+            hideEdgesOnMove: true,
             enableEdgeEvents: true,
             enableNodeDrag: true,
-            labelDensity: 0.08,
-            labelGridCellSize: 64,
-            labelRenderedSizeThreshold: 6,
+            labelDensity: 0.06,
+            labelGridCellSize: 72,
+            labelRenderedSizeThreshold: 11,
             minCameraRatio: 0.04,
             maxCameraRatio: 8,
-            stagePadding: 56,
+            stagePadding: 64,
             zoomDuration: 180,
             zoomingRatio: 1.45,
             allowInvalidContainer: true
@@ -374,7 +377,7 @@ export function KnowledgeGraphPage({
             if (nodeKey === focusId) {
               return {
                 ...data,
-                size: data.size * 1.28,
+                size: data.size * 1.22,
                 zIndex: 20,
                 highlighted: true,
                 labelVisibility: 'visible',
@@ -384,16 +387,15 @@ export function KnowledgeGraphPage({
             if (graph.areNeighbors(focusId, nodeKey)) {
               return {
                 ...data,
-                size: data.size * 1.1,
                 zIndex: 10,
                 opacity: 1,
-                labelVisibility: 'visible'
+                labelVisibility: 'auto'
               };
             }
             return {
               ...data,
-              color: '#cbd5e1',
-              opacity: 0.18,
+              color: '#e2e8f0',
+              opacity: 0.22,
               zIndex: 0,
               labelVisibility: 'hidden'
             };
@@ -799,36 +801,47 @@ export function KnowledgeGraphPage({
         </div>
       </div>
 
-      {/* Top-Right Floating Metrics & Entity-Type Filter Legend */}
-      <div className="xlh-kg-float-top-right">
-        <div className="xlh-kg-metrics-pill">
-          <strong>{nodes.length}</strong> 实体 · <strong>{edges.length}</strong> 关系
-          {isTruncated && <span className="xlh-kg-truncated-tag">已截断</span>}
+      {/* Top-Right Compact Metrics Pill (only shown when Inspector is closed, never overlaps) */}
+      {!selectedNode && !selectedEdge && (
+        <div className="xlh-kg-float-top-right">
+          <div className="xlh-kg-metrics-pill">
+            <strong>{nodes.length}</strong> 实体 · <strong>{edges.length}</strong> 关系
+            {isTruncated && <span className="xlh-kg-truncated-tag">已截断</span>}
+          </div>
         </div>
-        {typeStats.length > 0 && (
-          <div className="xlh-kg-legend-chips" aria-label="实体类型筛选">
-            {typeStats.slice(0, 8).map(([entityType, count]) => {
-              const hidden = hiddenTypes.has(entityType);
-              return (
-                <button
-                  key={entityType}
-                  type="button"
-                  className={`xlh-kg-legend-chip${hidden ? ' muted' : ''}`}
-                  onClick={() => handleToggleType(entityType)}
-                  title={hidden ? '点击显示该类型' : '点击隐藏该类型'}
-                >
-                  <i style={{ backgroundColor: colorForType(entityType) }} />
-                  <span>{TYPE_LABELS[entityType] ?? entityType}</span>
-                  <em>{count}</em>
-                </button>
-              );
-            })}
+      )}
+
+      {/* Bottom-Left Vertical LightRAG-Style Control Dock + Collapsible Legend Popover */}
+      <div className="xlh-kg-float-bottom-left">
+        {showLegend && typeStats.length > 0 && (
+          <div className="xlh-kg-legend-popover" aria-label="实体类型筛选">
+            <div className="xlh-kg-legend-popover-head">
+              <span>图例筛选</span>
+              <button type="button" onClick={() => setShowLegend(false)} aria-label="关闭图例">
+                ×
+              </button>
+            </div>
+            <div className="xlh-kg-legend-list">
+              {typeStats.map(([entityType, count]) => {
+                const hidden = hiddenTypes.has(entityType);
+                return (
+                  <button
+                    key={entityType}
+                    type="button"
+                    className={`xlh-kg-legend-chip${hidden ? ' muted' : ''}`}
+                    onClick={() => handleToggleType(entityType)}
+                    title={hidden ? '点击显示该类型' : '点击隐藏该类型'}
+                  >
+                    <i style={{ backgroundColor: colorForType(entityType) }} />
+                    <span>{TYPE_LABELS[entityType] ?? entityType}</span>
+                    <em>{count}</em>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
-      </div>
 
-      {/* Bottom-Left Floating LightRAG-Style Camera & Layout Dock */}
-      <div className="xlh-kg-float-bottom-left">
         <div className="xlh-kg-dock" role="toolbar" aria-label="图谱画布控制">
           <button type="button" onClick={handleZoomIn} title="放大 (+)" aria-label="放大">
             +
@@ -846,13 +859,21 @@ export function KnowledgeGraphPage({
             onClick={() => setLayoutRunning((prev) => !prev)}
             title="运行/暂停 ForceAtlas2 实时力导向"
           >
-            {layoutRunning ? '暂停布局' : '力导向'}
+            {layoutRunning ? '暂停' : '力导向'}
           </button>
           <button type="button" onClick={handleNoverlap} title="防节点重叠微调">
             防重叠
           </button>
+          <button
+            type="button"
+            className={showLegend ? 'active' : ''}
+            onClick={() => setShowLegend((prev) => !prev)}
+            title="显示/隐藏实体类型图例"
+          >
+            图例
+          </button>
           <button type="button" onClick={handleToggleFullscreen} title="全屏切换">
-            {isFullscreen ? '退出全屏' : '全屏'}
+            {isFullscreen ? '退出' : '全屏'}
           </button>
         </div>
         <div className="xlh-kg-hint-pill">
