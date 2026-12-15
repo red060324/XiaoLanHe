@@ -99,6 +99,35 @@ type DeleteResult struct {
 	DocumentID, Status string
 }
 
+type GraphInput struct {
+	Label    string
+	MaxDepth int
+	MaxNodes int
+}
+
+type GraphNode struct {
+	ID           string
+	Label        string
+	EntityType   string
+	Descriptions []string
+}
+
+type GraphEdge struct {
+	ID          string
+	Source      string
+	Target      string
+	Keywords    string
+	Description string
+	Weight      float64
+}
+
+type GraphSnapshot struct {
+	Label       string
+	Nodes       []GraphNode
+	Edges       []GraphEdge
+	IsTruncated bool
+}
+
 type Health struct {
 	CoreVersion, APIVersion, Workspace, WorkingDirectory     string
 	KVStorage, VectorStorage, GraphStorage, DocStatusStorage string

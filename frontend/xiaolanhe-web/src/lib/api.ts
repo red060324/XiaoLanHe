@@ -515,6 +515,54 @@ export async function deleteCommunityPost(id: string): Promise<void> {
   await request(`/api/community/posts/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+export type KnowledgeGraphNode = {
+  id: string;
+  label: string;
+  entityType: string;
+  descriptions: string[];
+};
+
+export type KnowledgeGraphEdge = {
+  id: string;
+  source: string;
+  target: string;
+  keywords: string;
+  description: string;
+  weight: number;
+};
+
+export type KnowledgeGraphResponse = {
+  label: string;
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+  isTruncated: boolean;
+};
+
+export type KnowledgeGraphLabelsResponse = {
+  items: string[];
+  totalCount: number;
+};
+
+export async function fetchKnowledgeGraphLabels(q = '', limit = 60, signal?: AbortSignal): Promise<KnowledgeGraphLabelsResponse> {
+  const params = new URLSearchParams();
+  if (q.trim()) params.set('q', q.trim());
+  if (limit > 0) params.set('limit', String(limit));
+  return requestJSON<KnowledgeGraphLabelsResponse>(`/api/knowledge/graph/labels?${params}`, { signal });
+}
+
+export async function fetchKnowledgeGraph(
+  label = '*',
+  maxDepth = 2,
+  maxNodes = 60,
+  signal?: AbortSignal
+): Promise<KnowledgeGraphResponse> {
+  const params = new URLSearchParams();
+  params.set('label', label.trim() || '*');
+  params.set('maxDepth', String(maxDepth));
+  params.set('maxNodes', String(maxNodes));
+  return requestJSON<KnowledgeGraphResponse>(`/api/knowledge/graph?${params}`, { signal });
+}
+
 export async function listCommunityComments(postId: string, cursor = ''): Promise<Page<CommunityComment>> {
   const params = new URLSearchParams();
   if (cursor) params.set('cursor', cursor);

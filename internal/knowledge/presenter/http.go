@@ -64,6 +64,30 @@ type ListResponse struct {
 	TotalCount int                `json:"totalCount"`
 	TotalPages int                `json:"totalPages"`
 }
+type GraphLabelsResponse struct {
+	Items      []string `json:"items"`
+	TotalCount int      `json:"totalCount"`
+}
+type GraphNodeResponse struct {
+	ID           string   `json:"id"`
+	Label        string   `json:"label"`
+	EntityType   string   `json:"entityType"`
+	Descriptions []string `json:"descriptions"`
+}
+type GraphEdgeResponse struct {
+	ID          string  `json:"id"`
+	Source      string  `json:"source"`
+	Target      string  `json:"target"`
+	Keywords    string  `json:"keywords"`
+	Description string  `json:"description"`
+	Weight      float64 `json:"weight"`
+}
+type GraphResponse struct {
+	Label       string              `json:"label"`
+	Nodes       []GraphNodeResponse `json:"nodes"`
+	Edges       []GraphEdgeResponse `json:"edges"`
+	IsTruncated bool                `json:"isTruncated"`
+}
 
 func PresentAccepted(value entity.AcceptedDocument) AcceptedResponse {
 	return AcceptedResponse{TrackID: value.TrackID, SourceKey: value.SourceKey, Status: value.Status, Replayed: value.Replayed}
@@ -80,6 +104,44 @@ func PresentTrack(value entity.Track) TrackResponse {
 }
 func PresentList(value entity.DocumentList) ListResponse {
 	return ListResponse{Items: presentDocuments(value.Items), Page: value.Page, PageSize: value.PageSize, TotalCount: value.TotalCount, TotalPages: value.TotalPages}
+}
+func PresentGraphLabels(items []string, total int) GraphLabelsResponse {
+	if items == nil {
+		items = []string{}
+	}
+	return GraphLabelsResponse{Items: items, TotalCount: total}
+}
+func PresentGraph(value entity.GraphSnapshot) GraphResponse {
+	nodes := make([]GraphNodeResponse, len(value.Nodes))
+	for i, n := range value.Nodes {
+		descs := n.Descriptions
+		if descs == nil {
+			descs = []string{}
+		}
+		nodes[i] = GraphNodeResponse{
+			ID:           n.ID,
+			Label:        n.Label,
+			EntityType:   n.EntityType,
+			Descriptions: descs,
+		}
+	}
+	edges := make([]GraphEdgeResponse, len(value.Edges))
+	for i, e := range value.Edges {
+		edges[i] = GraphEdgeResponse{
+			ID:          e.ID,
+			Source:      e.Source,
+			Target:      e.Target,
+			Keywords:    e.Keywords,
+			Description: e.Description,
+			Weight:      e.Weight,
+		}
+	}
+	return GraphResponse{
+		Label:       value.Label,
+		Nodes:       nodes,
+		Edges:       edges,
+		IsTruncated: value.IsTruncated,
+	}
 }
 func presentDocuments(values []entity.Document) []DocumentResponse {
 	result := make([]DocumentResponse, len(values))

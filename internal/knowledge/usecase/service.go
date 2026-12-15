@@ -23,6 +23,11 @@ type Provider interface {
 	Delete(context.Context, string) (entity.DeleteResult, error)
 }
 
+type GraphProvider interface {
+	GraphLabels(context.Context) ([]string, error)
+	Graph(context.Context, entity.GraphInput) (entity.GraphSnapshot, error)
+}
+
 type Service struct{ provider Provider }
 
 func NewService(provider Provider) *Service { return &Service{provider: provider} }
@@ -115,6 +120,61 @@ func (s *Service) Delete(ctx context.Context, principal auth.Principal, document
 		return entity.DeleteResult{}, entity.ErrInvalidInput
 	}
 	return s.provider.Delete(ctx, documentID)
+}
+
+func (s *Service) GraphLabels(ctx context.Context, query string, limit int) ([]string, int, error) {
+	gp, ok := s.provider.(GraphProvider)
+	if !ok {
+		return nil, 0, entity.ErrUnavailable
+	}
+	if limit == 0 {
+		limit = 60
+	}
+	if limit < 1 || limit > 200 || utf8.RuneCountInString(query) > 100 {
+		return nil, 0, entity.ErrInvalidInput
+	}
+	all, err := gp.GraphLabels(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	filtered := make([]string, 0, min(len(all), limit))
+	total := 0
+	for _, label := range all {
+		trimmed := strings.TrimSpace(label)
+		if trimmed == "" {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(trimmed), q) {
+			continue
+		}
+		total++
+		if len(filtered) < limit {
+			filtered = append(filtered, trimmed)
+		}
+	}
+	return filtered, total, nil
+}
+
+func (s *Service) Graph(ctx context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	gp, ok := s.provider.(GraphProvider)
+	if !ok {
+		return entity.GraphSnapshot{}, entity.ErrUnavailable
+	}
+	in.Label = strings.TrimSpace(in.Label)
+	if in.Label == "" {
+		in.Label = "*"
+	}
+	if in.MaxDepth == 0 {
+		in.MaxDepth = 2
+	}
+	if in.MaxNodes == 0 {
+		in.MaxNodes = 60
+	}
+	if utf8.RuneCountInString(in.Label) > 160 || in.MaxDepth < 1 || in.MaxDepth > 3 || in.MaxNodes < 1 || in.MaxNodes > 120 {
+		return entity.GraphSnapshot{}, entity.ErrInvalidInput
+	}
+	return gp.Graph(ctx, in)
 }
 
 func authorizeAdmin(principal auth.Principal) error {

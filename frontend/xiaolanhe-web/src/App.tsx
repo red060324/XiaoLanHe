@@ -45,6 +45,7 @@ import {
 } from './lib/conversationStore';
 
 const ChatMessageList = lazy(() => import('./components/ChatMessageList'));
+const KnowledgeGraphPage = lazy(() => import('./components/KnowledgeGraphPage'));
 const COMMERCE_UI_ENABLED = false;
 
 const suggestedQuestions = [
@@ -53,7 +54,7 @@ const suggestedQuestions = [
   ['找同类游戏', '我喜欢《游戏名》，有哪些玩法相近的游戏？']
 ] as const;
 
-type View = 'community' | 'create-post' | 'discover' | 'assistant' | 'commerce' | 'orders' | 'account';
+type View = 'community' | 'create-post' | 'discover' | 'graph' | 'assistant' | 'commerce' | 'orders' | 'account';
 type AuthMode = 'login' | 'register';
 type ActiveStream = {
   controller: AbortController;
@@ -104,6 +105,7 @@ export default function App() {
 	const [activeCommunityPost, setActiveCommunityPost] = useState<CommunityPost | null>(null);
 	const [pendingCommunityPost, setPendingCommunityPost] = useState<CommunityPost | null>(null);
 	const [composerGameId, setComposerGameId] = useState('');
+	const [pendingGraphLabel, setPendingGraphLabel] = useState('');
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [renamingId, setRenamingId] = useState<string | null>(null);
 	const [renamingValue, setRenamingValue] = useState('');
@@ -708,6 +710,9 @@ export default function App() {
             <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
               <span className="nav-icon"><IconGamepad /></span><span className="nav-label">游戏库</span>
             </button>
+            <button className={`nav-item ${view === 'graph' ? 'active' : ''}`} aria-current={view === 'graph' ? "page" : undefined} type="button" aria-label="知识图谱" onClick={() => navigate('graph')}>
+              <span className="nav-icon" aria-hidden="true">◈</span><span className="nav-label">知识图谱</span>
+            </button>
             {COMMERCE_UI_ENABLED ? (
               <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
                 <span className="nav-icon">%</span><span className="nav-label">优惠商店</span>
@@ -922,6 +927,16 @@ export default function App() {
                               <IconPenLine />
                               <span>发帖讨论</span>
                             </button>
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              onClick={() => {
+                                setPendingGraphLabel(selectedGame.name);
+                                navigate('graph');
+                              }}
+                            >
+                              <span>查看图谱</span>
+                            </button>
                           </div>
                         </div>
                         <p className="game-detail-summary">{selectedGame.description || selectedGame.summary}</p>
@@ -991,6 +1006,16 @@ export default function App() {
               )}
             </div>
           </section>
+        ) : null}
+
+        {view === 'graph' ? (
+          <Suspense fallback={<section className="page-stage"><p className="empty-state">正在加载知识图谱…</p></section>}>
+            <KnowledgeGraphPage
+              initialLabel={pendingGraphLabel}
+              onInitialLabelConsumed={() => setPendingGraphLabel('')}
+              onAskAssistant={askInDrawer}
+            />
+          </Suspense>
         ) : null}
 
         {view === 'community' ? (

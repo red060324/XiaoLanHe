@@ -3598,3 +3598,395 @@ a.citation-source-card:hover {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Knowledge Graph Visualizer */
+.xlh-graph-stage {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.xlh-graph-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+}
+
+.xlh-graph-header h1 {
+  margin: 0;
+  font-size: 1.55rem;
+  color: #0f172a;
+}
+
+.xlh-graph-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  color: #64748b;
+}
+
+.xlh-graph-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.xlh-graph-search-wrap {
+  position: relative;
+  min-width: 250px;
+}
+
+.xlh-graph-search-wrap input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 0.9rem;
+  color: #0f172a;
+}
+
+.xlh-graph-suggestions {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 260px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+  padding: 4px;
+}
+
+.xlh-graph-suggestions button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #1e293b;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.xlh-graph-suggestions button:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.xlh-graph-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  color: #475569;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 0 10px;
+  height: 38px;
+}
+
+.xlh-graph-select select {
+  border: none;
+  background: transparent;
+  color: #0f172a;
+  font-size: 0.86rem;
+  outline: none;
+  cursor: pointer;
+}
+
+.xlh-graph-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xlh-graph-pill {
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid #dbe4f0;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.xlh-graph-pill:hover {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.xlh-graph-pill.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.xlh-graph-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.xlh-graph-canvas-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 600px;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+}
+
+.xlh-graph-canvas-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  background: #f8fafc;
+}
+
+.xlh-graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.xlh-graph-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: #475569;
+}
+
+.xlh-graph-legend-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.xlh-graph-zoom-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.xlh-graph-zoom-actions button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.xlh-graph-zoom-actions button:hover {
+  background: #f1f5f9;
+}
+
+.xlh-graph-svg {
+  width: 100%;
+  height: 600px;
+  background: radial-gradient(circle at 50% 45%, #f8fbff 0%, #f1f5f9 100%);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.xlh-graph-svg:active {
+  cursor: grabbing;
+}
+
+.xlh-graph-edge line {
+  stroke: #cbd5e1;
+  stroke-width: 1.4;
+  cursor: pointer;
+  transition: stroke 0.12s ease, opacity 0.12s ease;
+}
+
+.xlh-graph-edge.focused line {
+  stroke: #2563eb;
+  stroke-width: 2.2;
+}
+
+.xlh-graph-edge.dimmed {
+  opacity: 0.16;
+}
+
+.xlh-graph-edge-label {
+  font-size: 10px;
+  fill: #1e40af;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.xlh-graph-node {
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.xlh-graph-node.dimmed {
+  opacity: 0.2;
+}
+
+.xlh-graph-node-label {
+  font-size: 11px;
+  fill: #1e293b;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.xlh-graph-node.selected .xlh-graph-node-label {
+  fill: #0f172a;
+  font-weight: 700;
+}
+
+.xlh-graph-inspector {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 16px;
+  max-height: 650px;
+  overflow-y: auto;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+}
+
+.xlh-graph-inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.xlh-graph-inspector-head h2 {
+  margin: 8px 0 0;
+  font-size: 1.1rem;
+  color: #0f172a;
+  word-break: break-word;
+}
+
+.xlh-graph-type-badge {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.xlh-graph-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xlh-graph-section h3 {
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.xlh-graph-desc-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: #1e293b;
+}
+
+.xlh-graph-rel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xlh-graph-rel-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.xlh-graph-rel-item:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.xlh-graph-rel-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: #0f172a;
+}
+
+.xlh-graph-rel-top span {
+  font-size: 0.74rem;
+  color: #2563eb;
+  background: #dbeafe;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.xlh-graph-rel-item p {
+  margin: 5px 0 0;
+  font-size: 0.8rem;
+  color: #475569;
+  line-height: 1.45;
+}
+
+.xlh-graph-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 420px;
+  padding: 24px;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.92rem;
+}
+
+.xlh-graph-muted {
+  color: #94a3b8;
+  font-size: 0.86rem;
+  margin: 0;
+}
+
+@media (max-width: 960px) {
+  .xlh-graph-workspace {
+    grid-template-columns: 1fr;
+  }
+  .xlh-graph-svg {
+    height: 460px;
+  }
+}

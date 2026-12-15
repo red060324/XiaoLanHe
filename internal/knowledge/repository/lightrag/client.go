@@ -1501,6 +1501,10 @@ func lightragOperation(method, endpoint string) string {
 		return "document_list"
 	case method == http.MethodDelete && endpoint == "/documents/delete_document":
 		return "document_delete"
+	case method == http.MethodGet && endpoint == "/graph/label/list":
+		return "graph_labels"
+	case method == http.MethodGet && strings.HasPrefix(endpoint, "/graphs?"):
+		return "graph_query"
 	default:
 		return "unexpected"
 	}
