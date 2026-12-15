@@ -168,9 +168,19 @@ func (s *catalogStore) List(_ context.Context, filter ListFilter) ([]entity.Game
 	s.filter = filter
 	return s.items, nil
 }
+func (s *catalogStore) ListSearchMetadata(_ context.Context, _ int64, _ int) ([]entity.Game, error) {
+	return s.items, nil
+}
 func (s *catalogStore) FindBySlug(_ context.Context, slug string, pricing Pricing, viewerID int64) (entity.Game, error) {
 	s.slug, s.pricing, s.viewerID = slug, pricing, viewerID
 	return s.game, nil
+}
+func (s *catalogStore) FindDetailedBySlugs(_ context.Context, _ []string, pricing Pricing, viewerID int64) ([]entity.Game, error) {
+	s.pricing, s.viewerID = pricing, viewerID
+	if s.game.Slug != "" {
+		return []entity.Game{s.game}, nil
+	}
+	return s.items, nil
 }
 func (s *catalogStore) FindPurchaseOffer(_ context.Context, _ int64, pricing Pricing) (entity.PurchaseOffer, error) {
 	s.pricing = pricing

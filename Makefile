@@ -3,7 +3,7 @@ WEB_DIR := frontend/xiaolanhe-web
 BASE_REF ?= origin/master
 LIGHTRAG_COMPOSE_FILE ?= deploy/docker-compose.lightrag.yml
 
-.PHONY: fmt-check vet test test-race eval web-test web-build hooks architecture spec-drift verify ci integration-live docker-build middleware-config middleware-up middleware-down mysql-static mysql-live redis-live rocketmq-live milvus-static milvus-live fence-static fence-live lightrag-static lightrag-config lightrag-bootstrap-empty lightrag-up lightrag-down lightrag-live lightrag-lifecycle
+.PHONY: fmt-check vet test test-race eval web-test web-build hooks architecture spec-drift verify ci integration-live docker-build middleware-config middleware-up middleware-down postgres-static postgres-live redis-live rocketmq-live milvus-static milvus-live fence-static fence-live lightrag-static lightrag-config lightrag-bootstrap-empty lightrag-up lightrag-down lightrag-live lightrag-lifecycle
 
 fmt-check:
 	@files="$$(gofmt -l $$(find cmd internal -type f -name '*.go'))"; \
@@ -39,13 +39,13 @@ architecture:
 spec-drift:
 	.hooks/check-spec-drift.sh $(BASE_REF)
 
-verify: fmt-check vet test eval web-test hooks architecture mysql-static lightrag-static web-build
+verify: fmt-check vet test eval web-test hooks architecture postgres-static lightrag-static web-build
 
-ci: fmt-check vet test test-race eval web-test hooks architecture mysql-static lightrag-static spec-drift web-build
+ci: fmt-check vet test test-race eval web-test hooks architecture postgres-static lightrag-static spec-drift web-build
 
 # CI invokes this only after provisioning the pinned real services. Every target
 # below requires its connection variables and fails instead of silently skipping.
-integration-live: mysql-live redis-live rocketmq-live lightrag-live
+integration-live: postgres-live redis-live rocketmq-live lightrag-live
 
 docker-build:
 	docker build -t xiaolanhe:local .
@@ -65,12 +65,12 @@ observability-up:
 observability-down:
 	docker compose -f deploy/docker-compose.observability.yml down
 
-mysql-static:
-	@go test -count=1 ./internal/adapter/mysql ./internal/adapter/mysqltx ./internal/account/repository/mysql ./internal/assistant/repository/mysql ./internal/catalog/repository/mysql ./internal/community/repository/mysql ./internal/flashsale/repository/mysql ./internal/order/repository/mysql ./internal/promotion/repository/mysql ./migrations/mysql
+postgres-static:
+	@go test -count=1 ./internal/storage ./internal/adapter/postgres ./internal/account/repository/postgres ./internal/assistant/repository/postgres ./internal/catalog/repository/postgres ./internal/community/repository/postgres ./internal/flashsale/repository/postgres ./internal/order/repository/postgres ./internal/promotion/repository/postgres ./migrations/postgres
 
-mysql-live:
-	@test -n "$$XLH_MYSQL_TEST_DSN" || { echo "XLH_MYSQL_TEST_DSN is required" >&2; exit 2; }
-	@go test -count=1 -v ./internal/adapter/mysql -run '^TestMySQLMigrationIntegration$$'
+postgres-live:
+	@test -n "$$XLH_POSTGRES_TEST_DSN" || { echo "XLH_POSTGRES_TEST_DSN is required" >&2; exit 2; }
+	@go test -count=1 -v ./internal/adapter/postgres -run '^TestPostgresMigrationIntegration$$'
 
 redis-live:
 	@test -n "$$XLH_TEST_REDIS_URL" || { echo "XLH_TEST_REDIS_URL is required" >&2; exit 2; }

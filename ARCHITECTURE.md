@@ -3,27 +3,30 @@
 ## System Shape
 
 XiaoLanHe is a modular monolith. Business modules share one Go deployment and
-one MySQL 8.4/InnoDB system of record, but own their behavior and storage
-access. Knowledge has a separate, single boundary: every knowledge operation
-uses the official LightRAG HTTP API.
+one PostgreSQL 17 system of record (wired through the unified `internal/storage`
+factory), while owning their own usecase store interfaces. Knowledge has a
+separate, single boundary: every knowledge operation uses the official LightRAG
+HTTP API, whose KV, doc-status, vector (`pgvector`), and graph (`Apache AGE` or
+`NetworkXStorage`) storage can share the same PostgreSQL 17 instance (in a
+dedicated `lightrag` database) to keep memory footprint minimal on single-node
+2 vCPU / 2 GiB deployments.
 
 ```text
 HTTP / SSE
   -> Account | Catalog | Community | Promotion | Order | Flash Sale | Assistant
-       -> MySQL 8.4 / InnoDB
-       -> Redis Lua -> RocketMQ -> MySQL finalization
+       -> internal/storage -> PostgreSQL 17 (`xiaolanhe` DB)
+       -> Redis (L1 working state, L2 profile cache, Steam price cache, optional flash-sale admission)
   -> Knowledge -> official LightRAG 1.5.7
-       -> JsonKVStorage files in persistent WORKING_DIR
-       -> NetworkXStorage files in persistent WORKING_DIR
-       -> JsonDocStatusStorage files in persistent WORKING_DIR
-       -> MilvusVectorDBStorage -> Milvus 2.6.11
+       -> PGKVStorage + PGDocStatusStorage + PGVectorStorage (pgvector) + PGGraphStorage (Apache AGE)
+          inside PostgreSQL 17 (`lightrag` DB)
 ```
 
-MySQL owns accounts, sessions, conversations and summaries, profiles, catalog,
-community, promotions, orders, payments, entitlements and durable flash-sale
-records. It is not a knowledge or vector store. Milvus owns only the chunk,
-entity and relationship vector projections created by LightRAG. The Go
-application never reads or writes Milvus directly.
+PostgreSQL (`xiaolanhe` DB) owns accounts, sessions, conversations and summaries,
+feedback, profiles, catalog, community, promotions, orders, payments,
+entitlements and durable flash-sale records. LightRAG owns its knowledge tables
+and vector/graph indexes inside the separate `lightrag` database (or external
+Milvus when configured via `XLH_LIGHTRAG_*_STORAGE`). The Go application never
+reads or writes LightRAG's vector/graph tables directly.
 
 The optional flash-sale path remains in the same Go deployment and retains its
 Redis-backed admission boundary and RocketMQ-backed asynchronous order path:
@@ -31,13 +34,13 @@ Redis-backed admission boundary and RocketMQ-backed asynchronous order path:
 ```text
 Flash-sale HTTP -> RocketMQ transactional producer -> Redis Lua admission
   -> RocketMQ at-least-once consumer -> Flash-sale UseCase -> Order UseCase
-  -> MySQL final stock/idempotency guard
+  -> PostgreSQL final stock/idempotency guard
 ```
 
-Redis is the fast admission and recovery-marker store, not the durable order
-source of truth. RocketMQ delivery is at-least-once; idempotent InnoDB
-constraints and transactions are the final correctness boundary. Provider types
-remain inside the flash-sale repository adapters.
+Redis is the fast working-state/cache and flash-sale admission store, not the
+durable order source of truth. RocketMQ delivery is at-least-once; idempotent
+PostgreSQL constraints and transactions are the final correctness boundary.
+Provider types remain inside the repository adapters.
 
 Start with these modules only when their product behavior exists:
 
@@ -127,7 +130,7 @@ Definitions:
 - `CorrectiveReplanNode` is bounded to at most 1 corrective pass when required facets remain uncovered, strictly excluding failed sources.
 - `EvaluateCatalogCandidates` (`ConstraintEngine`) deterministically enforces hard budget, ownership, and platform constraints in Go before synthesis.
 - `AnswerNode` is one bounded generation/streaming call. `CitationRenumberer` transforms verified `[ev_id]` markers on the fly into sequential `[1]..[K]` markers, strips unissued `[ev_99]` hallucinations, emits structured `Citation` metadata over SSE `event: citations` / REST JSON, and persists it in `conversation_message.metadata`.
-- Redis (`XLH_REDIS_URL`) is mandatory and backs L1 working state, L2 profile cache, and async compaction leases alongside MySQL durable storage. L3 cross-session auto-memory (`autoMemoryEnabled`) defaults to `false`, freezes existing `inferredPreferences` when disabled, and provides explicit `DELETE /api/me/assistant-profile/inferred`.
+- Redis (`XLH_REDIS_URL`) is mandatory and backs L1 working state, L2 profile cache, Steam multi-region price cache, and async compaction leases alongside PostgreSQL durable storage. L3 cross-session auto-memory (`autoMemoryEnabled`) defaults to `false`, freezes existing `inferredPreferences` when disabled, and provides explicit `DELETE /api/me/assistant-profile/inferred`.
 - Skills, memory, evidence storage, and citation formatting are deterministic capabilities, not Agents.
 
 All runtime exchanges carry schema version, `run_id`, and Skill identity. Evidence IDs are generated server-side inside one run. Eino and Redis types remain private to adapter/repository packages.
@@ -138,7 +141,7 @@ All runtime exchanges carry schema version, `run_id`, and Skill identity. Eviden
 - Tool identity, `userID`, and `autoMemoryEnabled` come from trusted server state, never model arguments.
 - Each run has a total deadline, maximum iterations, maximum tool calls and per-provider limits.
 - Cancellation propagates from HTTP/SSE to the Assistant and every tool.
-- Conversation history and profiles are persisted in MySQL with Redis acceleration; background compaction and opt-in L3 extraction run asynchronously with graceful shutdown draining.
+- Conversation history and profiles are persisted in PostgreSQL with Redis acceleration; background compaction and opt-in L3 extraction run asynchronously with graceful shutdown draining.
 - `X-Request-ID` is echoed in HTTP responses and propagated into server logs alongside `run_id` (internal `run_id` is never exposed to end users). Structured events and low-cardinality Prometheus metrics (including streaming TTFT, fallback reasons, and L3 extraction outcomes) never record prompts, messages, answers, profile fields, evidence content, or secrets.
 
 The process-local metrics registry exports Prometheus text only on `GET /metrics`
@@ -153,30 +156,23 @@ The Assistant remains read-only and cannot call Promotion or Order mutation
 UseCases. Coupon claims, orders, sandbox payments, reservations and community
 mutations remain explicit user actions through ordinary authenticated HTTP flows.
 
-## Deployment And Migration Isolation
+## Deployment And Storage Decoupling
 
 The HTTP server, ordinary business modules, optional flash-sale consumer and
-workers, and Assistant Agents run in the same Go process. MySQL is a separate
-stateful service. Official LightRAG is a separate Python service with its
-persistent `WORKING_DIR`; it reaches Milvus over private networking. Milvus
-standalone additionally persists its Milvus, etcd and MinIO volumes.
+workers, and Assistant Agents run in the same Go process. PostgreSQL 17 and
+Redis are separate stateful services. Official LightRAG is a separate Python
+service connected to the `lightrag` database in PostgreSQL 17 (with `pgvector`
+and `Apache AGE`), or optionally to Milvus via `XLH_LIGHTRAG_*_STORAGE`.
 
-Normal application and seed binaries use MySQL only. They must not import pgx, a
-PostgreSQL repository, pgvector or NanoVectorDB. The only permitted PostgreSQL
-code is isolated, operator-invoked migration tooling under
-`cmd/import-knowledge`, `internal/knowledge/importer/postgres`,
-`cmd/migrate-postgres-to-mysql` and `internal/migration/postgrestomysql`. Those
-packages must never be linked into the application, seed or evaluation binaries.
-The architecture gate enforces this exact allowlist.
+All runtime commands (`cmd/xiaolanhe`, `cmd/seed`) wire relational persistence
+exclusively through `internal/storage`, which composes `internal/adapter/postgres`
+and each module's `repository/postgres` implementation behind Clean Architecture
+`usecase.Store` interfaces. Legacy MySQL adapters, repositories, migrations, and
+cutover tools have been removed; `.hooks/check-architecture.sh` enforces that
+domain/usecase/presenter/entry packages never import database or framework
+drivers and that commands do not import concrete PostgreSQL packages directly.
 
-Historical PostgreSQL migrations under `migrations/` remain immutable migration
-history and cutover input. They are not executed against MySQL; the MySQL baseline
-lives under `migrations/mysql/`. Legacy PostgreSQL knowledge remains read-only through
-the approved rollback window and is never a runtime fallback. Physical source deletion
-requires separate approval.
-
-Repository configuration and scripts describe the target topology but do not buy or
-provision production MySQL, Milvus, backup storage or provider credentials. Production
-provisioning, destructive retirement, paid embedding/rebuild, data cutover and traffic
-enablement are separate rollout actions requiring explicit approval and recorded
-backup/restore evidence.
+Active SQL migrations live under `migrations/postgres/` and are embedded into
+the Go binary. `deploy/docker-compose.ecs-2g.yml` and `deploy/postgres/Dockerfile`
+package the full 4-container stack (`postgres`, `redis`, `lightrag`, `xiaolanhe`)
+tuned for a 2 vCPU / 2 GiB single-node server.

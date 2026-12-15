@@ -53,7 +53,6 @@ func TestHealthRejectsAuthenticationAndRuntimeTopologyDrift(t *testing.T) {
 		pipeline any
 	}{
 		{name: "unexpected authentication response", auth: map[string]string{"status": "unexpected"}, health: healthyPayload(), pipeline: map[string]bool{"busy": false, "recovery_required": false}},
-		{name: "uvicorn deployment", auth: map[string]string{"status": "ok"}, health: withHealthValue("server_mode", "uvicorn"), pipeline: map[string]bool{"busy": false, "recovery_required": false}},
 		{name: "wrong worker count", auth: map[string]string{"status": "ok"}, health: withHealthValue("workers", 1), pipeline: map[string]bool{"busy": false, "recovery_required": false}},
 		{name: "missing health pipeline state", auth: map[string]string{"status": "ok"}, health: withoutHealthValue("pipeline_active"), pipeline: map[string]bool{"busy": false, "recovery_required": false}},
 		{name: "missing pipeline busy", auth: map[string]string{"status": "ok"}, health: healthyPayload(), pipeline: map[string]bool{"recovery_required": false}},
@@ -971,17 +970,14 @@ func TestCreatePreservesDeterministicSourceKeyOnAmbiguousFailure(t *testing.T) {
 func TestClientRejectsUnpinnedOrUnsafeConfiguration(t *testing.T) {
 	base := Config{BaseURL: "https://lightrag.example", APIKey: testAPIKey, Workspace: "xiaolanhe_v1", WorkingDirectory: "/app/data/rag_storage", CoreVersion: "1.5.7", APIVersion: "0344", FencePath: t.TempDir(), FenceGeneration: "generation-1", FenceContractSHA256: "sha256:" + strings.Repeat("a", 64), Timeout: time.Second}
 	for name, mutate := range map[string]func(*Config){
-		"short key":          func(c *Config) { c.APIKey = "secret" },
-		"newline key":        func(c *Config) { c.APIKey = testAPIKey + "\nforged" },
-		"workspace":          func(c *Config) { c.Workspace = "../other" },
-		"unpinned workspace": func(c *Config) { c.Workspace = "other" },
-		"directory":          func(c *Config) { c.WorkingDirectory = "/app/data/../other" },
-		"unpinned directory": func(c *Config) { c.WorkingDirectory = "/app/data/other" },
-		"core version":       func(c *Config) { c.CoreVersion = "latest" },
-		"api version":        func(c *Config) { c.APIVersion = "next" },
-		"fence path":         func(c *Config) { c.FencePath = "relative" },
-		"generation":         func(c *Config) { c.FenceGeneration = "" },
-		"contract hash":      func(c *Config) { c.FenceContractSHA256 = "sha256:bad" },
+		"short key":     func(c *Config) { c.APIKey = "secret" },
+		"newline key":   func(c *Config) { c.APIKey = testAPIKey + "\nforged" },
+		"workspace":     func(c *Config) { c.Workspace = "../other" },
+		"directory":     func(c *Config) { c.WorkingDirectory = "/app/data/../other" },
+		"fence path":    func(c *Config) { c.FencePath = "relative" },
+		"fence mode":    func(c *Config) { c.FenceMode = "invalid" },
+		"generation":    func(c *Config) { c.FenceGeneration = "" },
+		"contract hash": func(c *Config) { c.FenceContractSHA256 = "sha256:bad" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := base
@@ -1006,6 +1002,57 @@ func TestClientRequiresExplicitHTTPOptIn(t *testing.T) {
 	base.AllowInsecure = false
 	if _, err := NewClient(base); err != nil {
 		t.Fatalf("HTTPS rejected without insecure opt-in: %v", err)
+	}
+}
+
+func TestHealthSupportsPostgreSQLStorageWithoutFence(t *testing.T) {
+	payload := healthyPayload()
+	payload["server_mode"] = "uvicorn"
+	payload["workers"] = 1
+	cfg := payload["configuration"].(map[string]string)
+	cfg["kv_storage"] = "PGKVStorage"
+	cfg["vector_storage"] = "PGVectorStorage"
+	cfg["graph_storage"] = "PGGraphStorage"
+	cfg["doc_status_storage"] = "PGDocStatusStorage"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/verify":
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		case "/health":
+			_ = json.NewEncoder(w).Encode(payload)
+		case "/documents/pipeline_status":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"busy": false, "recovery_required": false})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewClient(Config{
+		BaseURL:          server.URL,
+		APIKey:           testAPIKey,
+		Workspace:        "xiaolanhe_v1",
+		WorkingDirectory: "/app/data/rag_storage",
+		CoreVersion:      "1.5.7",
+		APIVersion:       "0344",
+		KVStorage:        "PGKVStorage",
+		VectorStorage:    "PGVectorStorage",
+		GraphStorage:     "PGGraphStorage",
+		DocStatusStorage: "PGDocStatusStorage",
+		ExpectedWorkers:  1,
+		FenceMode:        "none",
+		AllowInsecure:    true,
+		Timeout:          time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	health, err := client.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health failed: %v", err)
+	}
+	if health.VectorStorage != "PGVectorStorage" || health.GraphStorage != "PGGraphStorage" || health.Workers != 1 {
+		t.Fatalf("unexpected health: %+v", health)
 	}
 }
 

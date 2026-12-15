@@ -65,6 +65,10 @@ var (
 type Config struct {
 	BaseURL, APIKey, Workspace, WorkingDirectory    string
 	CoreVersion, APIVersion                         string
+	KVStorage, VectorStorage, GraphStorage          string
+	DocStatusStorage                                string
+	ExpectedWorkers                                 int
+	FenceMode                                       string // "none" (default when FencePath empty) or "strict"
 	FencePath, FenceGeneration, FenceContractSHA256 string
 	AllowInsecure                                   bool
 	Timeout                                         time.Duration
@@ -73,6 +77,10 @@ type Config struct {
 type Client struct {
 	baseURL, apiKey, workspace, workingDirectory    string
 	coreVersion, apiVersion                         string
+	kvStorage, vectorStorage, graphStorage          string
+	docStatusStorage                                string
+	expectedWorkers                                 int
+	fenceMode                                       string
 	fencePath, fenceGeneration, fenceContractSHA256 string
 	http                                            *http.Client
 	metrics                                         *platformmetrics.Registry
@@ -87,10 +95,52 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, errors.New("LightRAG base URL must use https unless insecure transport is explicitly allowed")
 	}
 	apiKey := strings.TrimSpace(cfg.APIKey)
+	workspace := strings.TrimSpace(cfg.Workspace)
 	workingDirectory := strings.TrimSpace(cfg.WorkingDirectory)
-	fencePath := filepath.Clean(strings.TrimSpace(cfg.FencePath))
-	if len(apiKey) < 32 || len(apiKey) > 512 || strings.ContainsAny(apiKey, "\r\n") || cfg.Workspace != "xiaolanhe_v1" || !workspacePattern.MatchString(cfg.Workspace) || workingDirectory != "/app/data/rag_storage" || !strings.HasPrefix(workingDirectory, "/") || path.Clean(workingDirectory) != workingDirectory || !filepath.IsAbs(fencePath) || !validFenceID(cfg.FenceGeneration) || !validSHA256(cfg.FenceContractSHA256) || cfg.Timeout <= 0 || cfg.CoreVersion != "1.5.7" || cfg.APIVersion != "0344" {
+	fenceMode := strings.ToLower(strings.TrimSpace(cfg.FenceMode))
+	if fenceMode == "" {
+		if strings.TrimSpace(cfg.FencePath) != "" {
+			fenceMode = "strict"
+		} else {
+			fenceMode = "none"
+		}
+	}
+	if fenceMode != "none" && fenceMode != "strict" {
+		return nil, errors.New("LightRAG fence mode must be none or strict")
+	}
+	fencePath := strings.TrimSpace(cfg.FencePath)
+	if fencePath != "" {
+		fencePath = filepath.Clean(fencePath)
+	}
+	if len(apiKey) < 32 || len(apiKey) > 512 || strings.ContainsAny(apiKey, "\r\n") || !workspacePattern.MatchString(workspace) || !strings.HasPrefix(workingDirectory, "/") || path.Clean(workingDirectory) != workingDirectory || cfg.Timeout <= 0 {
 		return nil, errors.New("LightRAG API key, workspace, working directory and positive timeout are invalid")
+	}
+	if fenceMode == "strict" {
+		if !filepath.IsAbs(fencePath) || !validFenceID(cfg.FenceGeneration) || !validSHA256(cfg.FenceContractSHA256) {
+			return nil, errors.New("LightRAG strict fence path, generation and contract sha256 are invalid")
+		}
+	}
+	kvStorage := strings.TrimSpace(cfg.KVStorage)
+	vectorStorage := strings.TrimSpace(cfg.VectorStorage)
+	graphStorage := strings.TrimSpace(cfg.GraphStorage)
+	docStatusStorage := strings.TrimSpace(cfg.DocStatusStorage)
+	expectedWorkers := cfg.ExpectedWorkers
+	if fenceMode == "strict" {
+		if kvStorage == "" {
+			kvStorage = "JsonKVStorage"
+		}
+		if vectorStorage == "" {
+			vectorStorage = "MilvusVectorDBStorage"
+		}
+		if graphStorage == "" {
+			graphStorage = "NetworkXStorage"
+		}
+		if docStatusStorage == "" {
+			docStatusStorage = "JsonDocStatusStorage"
+		}
+		if expectedWorkers == 0 {
+			expectedWorkers = 2
+		}
 	}
 	transport := &http.Transport{
 		Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -98,12 +148,21 @@ func NewClient(cfg Config) (*Client, error) {
 		TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: cfg.Timeout, ExpectContinueTimeout: time.Second,
 	}
 	return &Client{
-		baseURL: strings.TrimRight(base.String(), "/"), apiKey: apiKey, workspace: cfg.Workspace,
-		workingDirectory: workingDirectory, coreVersion: cfg.CoreVersion, apiVersion: cfg.APIVersion,
+		baseURL: strings.TrimRight(base.String(), "/"), apiKey: apiKey, workspace: workspace,
+		workingDirectory: workingDirectory, coreVersion: strings.TrimSpace(cfg.CoreVersion), apiVersion: strings.TrimSpace(cfg.APIVersion),
+		kvStorage: kvStorage, vectorStorage: vectorStorage, graphStorage: graphStorage, docStatusStorage: docStatusStorage,
+		expectedWorkers: expectedWorkers, fenceMode: fenceMode,
 		fencePath: fencePath, fenceGeneration: cfg.FenceGeneration, fenceContractSHA256: cfg.FenceContractSHA256,
 		http:    &http.Client{Transport: transport, Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		metrics: platformmetrics.Default(),
 	}, nil
+}
+
+func storageMatches(actual, expected string) bool {
+	if expected == "" || strings.EqualFold(expected, "any") {
+		return strings.TrimSpace(actual) != ""
+	}
+	return actual == expected
 }
 
 func (c *Client) Health(ctx context.Context) (result entity.Health, resultErr error) {
@@ -113,19 +172,23 @@ func (c *Client) Health(ctx context.Context) (result entity.Health, resultErr er
 		registry.SetLightRAGHealth(resultErr == nil, result.PipelineActive, result.RecoveryRequired)
 		registry.SetLightRAGBackend(vectorExpected, serviceHealthy, generationMatch)
 	}()
-	fence, err := c.verifyFenceObserved()
-	generationMatch = fence.GenerationMatch
-	registry.ObserveLightRAGFence(platformmetrics.LightRAGFenceObservation{
-		State: fence.State, Operation: fence.Operation, Outcome: fence.Outcome, Reason: fence.Reason,
-	})
-	if fence.Rebuild != nil {
-		registry.SetLightRAGRebuild(*fence.Rebuild)
-	}
-	slog.InfoContext(ctx, "lightrag rebuild fence observed",
-		"event", "lightrag.fence", "state", fence.State, "operation", fence.Operation,
-		"outcome", fence.Outcome, "reason", fence.Reason, "generation_match", fence.GenerationMatch)
-	if err != nil {
-		return entity.Health{}, fmt.Errorf("verify lightrag rebuild fence: %w", entity.ErrContract)
+	if c.fenceMode == "strict" {
+		fence, err := c.verifyFenceObserved()
+		generationMatch = fence.GenerationMatch
+		registry.ObserveLightRAGFence(platformmetrics.LightRAGFenceObservation{
+			State: fence.State, Operation: fence.Operation, Outcome: fence.Outcome, Reason: fence.Reason,
+		})
+		if fence.Rebuild != nil {
+			registry.SetLightRAGRebuild(*fence.Rebuild)
+		}
+		slog.InfoContext(ctx, "lightrag rebuild fence observed",
+			"event", "lightrag.fence", "state", fence.State, "operation", fence.Operation,
+			"outcome", fence.Outcome, "reason", fence.Reason, "generation_match", fence.GenerationMatch)
+		if err != nil {
+			return entity.Health{}, fmt.Errorf("verify lightrag rebuild fence: %w", entity.ErrContract)
+		}
+	} else {
+		generationMatch = true
 	}
 	var authentication struct {
 		Status string `json:"status"`
@@ -155,7 +218,7 @@ func (c *Client) Health(ctx context.Context) (result entity.Health, resultErr er
 	if err := c.do(ctx, http.MethodGet, "/health", nil, &response); err != nil {
 		return entity.Health{}, fmt.Errorf("read lightrag health: %w", err)
 	}
-	vectorExpected = response.Configuration.VectorStorage == "MilvusVectorDBStorage"
+	vectorExpected = storageMatches(response.Configuration.VectorStorage, c.vectorStorage)
 	var pipeline struct {
 		Busy             *bool `json:"busy"`
 		RecoveryRequired *bool `json:"recovery_required"`
@@ -173,9 +236,15 @@ func (c *Client) Health(ctx context.Context) (result entity.Health, resultErr er
 		DocStatusStorage: response.Configuration.DocStatusStorage, ServerMode: response.ServerMode, Workers: response.Workers,
 		PipelineActive: *response.PipelineActive, RecoveryRequired: *pipeline.RecoveryRequired,
 	}
-	if response.Status != "healthy" || health.CoreVersion != c.coreVersion || health.APIVersion != c.apiVersion || health.Workspace != c.workspace || health.WorkingDirectory != c.workingDirectory ||
-		health.KVStorage != "JsonKVStorage" || health.VectorStorage != "MilvusVectorDBStorage" || health.GraphStorage != "NetworkXStorage" || health.DocStatusStorage != "JsonDocStatusStorage" ||
-		health.ServerMode != "gunicorn" || health.Workers != 2 || health.RecoveryRequired {
+	workersOK := health.Workers >= 1
+	if c.expectedWorkers > 0 {
+		workersOK = health.Workers == c.expectedWorkers
+	}
+	versionOK := (c.coreVersion == "" || health.CoreVersion == c.coreVersion) && (c.apiVersion == "" || health.APIVersion == c.apiVersion)
+	if response.Status != "healthy" || !versionOK || health.Workspace != c.workspace || health.WorkingDirectory != c.workingDirectory ||
+		!storageMatches(health.KVStorage, c.kvStorage) || !storageMatches(health.VectorStorage, c.vectorStorage) ||
+		!storageMatches(health.GraphStorage, c.graphStorage) || !storageMatches(health.DocStatusStorage, c.docStatusStorage) ||
+		!workersOK || health.RecoveryRequired {
 		return health, entity.ErrContract
 	}
 	serviceHealthy = true

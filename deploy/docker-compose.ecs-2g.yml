@@ -1,0 +1,158 @@
+# Single-node 2 vCPU / 2 GiB ECS deployment for XiaoLanHe.
+# Consolidates XiaoLanHe relational data + LightRAG KV/DocStatus/Vector(pgvector)/Graph(Apache AGE)
+# into a single PostgreSQL 17 instance, alongside Redis and LightRAG.
+#
+# Usage:
+#   cp deploy/ecs-2g.env.example deploy/ecs-2g.env
+#   # Fill in passwords and Volcengine Ark / LLM keys in deploy/ecs-2g.env
+#   docker compose --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --build
+
+services:
+  postgres:
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 420m
+    environment:
+      POSTGRES_DB: ${XLH_POSTGRES_DATABASE:-xiaolanhe}
+      POSTGRES_USER: ${XLH_POSTGRES_USER:-xlh}
+      POSTGRES_PASSWORD: ${XLH_POSTGRES_PASSWORD:?XLH_POSTGRES_PASSWORD is required}
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=40
+      - -c
+      - shared_preload_libraries=age
+    volumes:
+      - xlh-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    environment:
+      REDISCLI_AUTH: ${XLH_REDIS_PASSWORD:?XLH_REDIS_PASSWORD is required}
+    command:
+      - redis-server
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --requirepass
+      - ${XLH_REDIS_PASSWORD:?XLH_REDIS_PASSWORD is required}
+    volumes:
+      - xlh-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  lightrag:
+    image: ghcr.io/hkuds/lightrag:v1.5.7
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: "9621"
+      WORKERS: "1"
+      WORKSPACE: ${XLH_LIGHTRAG_WORKSPACE:-xiaolanhe_v1}
+      WORKING_DIR: /app/data/rag_storage
+      LIGHTRAG_API_KEY: ${XLH_LIGHTRAG_API_KEY:?XLH_LIGHTRAG_API_KEY is required}
+      LIGHTRAG_KV_STORAGE: ${XLH_LIGHTRAG_KV_STORAGE:-PGKVStorage}
+      LIGHTRAG_VECTOR_STORAGE: ${XLH_LIGHTRAG_VECTOR_STORAGE:-PGVectorStorage}
+      LIGHTRAG_GRAPH_STORAGE: ${XLH_LIGHTRAG_GRAPH_STORAGE:-PGGraphStorage}
+      LIGHTRAG_DOC_STATUS_STORAGE: ${XLH_LIGHTRAG_DOC_STATUS_STORAGE:-PGDocStatusStorage}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${XLH_POSTGRES_USER:-xlh}
+      POSTGRES_PASSWORD: ${XLH_POSTGRES_PASSWORD:?XLH_POSTGRES_PASSWORD is required}
+      POSTGRES_DATABASE: lightrag
+      LLM_BINDING: openai
+      LLM_BINDING_HOST: ${XLH_LIGHTRAG_LLM_BASE_URL:?XLH_LIGHTRAG_LLM_BASE_URL is required}
+      LLM_BINDING_API_KEY: ${XLH_LIGHTRAG_LLM_API_KEY:?XLH_LIGHTRAG_LLM_API_KEY is required}
+      LLM_MODEL: ${XLH_LIGHTRAG_LLM_MODEL:?XLH_LIGHTRAG_LLM_MODEL is required}
+      EMBEDDING_BINDING: openai
+      EMBEDDING_BINDING_HOST: ${XLH_LIGHTRAG_EMBEDDING_BASE_URL:?XLH_LIGHTRAG_EMBEDDING_BASE_URL is required}
+      EMBEDDING_BINDING_API_KEY: ${XLH_LIGHTRAG_EMBEDDING_API_KEY:?XLH_LIGHTRAG_EMBEDDING_API_KEY is required}
+      EMBEDDING_MODEL: ${XLH_LIGHTRAG_EMBEDDING_MODEL:?XLH_LIGHTRAG_EMBEDDING_MODEL is required}
+      EMBEDDING_DIM: ${XLH_LIGHTRAG_EMBEDDING_DIM:-2048}
+      MAX_ASYNC: "2"
+      MAX_PARALLEL_INSERT: "1"
+    volumes:
+      - xlh-lightrag-data:/app/data/rag_storage
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9621/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  xiaolanhe:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 192m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      lightrag:
+        condition: service_healthy
+    ports:
+      - "${XLH_HTTP_PORT:-80}:8088"
+    environment:
+      XLH_ENV: docker
+      PORT: "8088"
+      XLH_PUBLIC_ORIGIN: ${XLH_PUBLIC_ORIGIN:?XLH_PUBLIC_ORIGIN is required}
+      XLH_COOKIE_SECURE: ${XLH_COOKIE_SECURE:-false}
+      XLH_DATABASE_URL: postgres://${XLH_POSTGRES_USER:-xlh}:${XLH_POSTGRES_PASSWORD:?XLH_POSTGRES_PASSWORD is required}@postgres:5432/${XLH_POSTGRES_DATABASE:-xiaolanhe}?sslmode=disable
+      XLH_REDIS_URL: redis://:${XLH_REDIS_PASSWORD:?XLH_REDIS_PASSWORD is required}@redis:6379/0
+      XLH_LIGHTRAG_BASE_URL: http://lightrag:9621
+      XLH_LIGHTRAG_API_KEY: ${XLH_LIGHTRAG_API_KEY:?XLH_LIGHTRAG_API_KEY is required}
+      XLH_LIGHTRAG_WORKSPACE: ${XLH_LIGHTRAG_WORKSPACE:-xiaolanhe_v1}
+      XLH_LIGHTRAG_KV_STORAGE: ${XLH_LIGHTRAG_KV_STORAGE:-PGKVStorage}
+      XLH_LIGHTRAG_VECTOR_STORAGE: ${XLH_LIGHTRAG_VECTOR_STORAGE:-PGVectorStorage}
+      XLH_LIGHTRAG_GRAPH_STORAGE: ${XLH_LIGHTRAG_GRAPH_STORAGE:-PGGraphStorage}
+      XLH_LIGHTRAG_DOC_STATUS_STORAGE: ${XLH_LIGHTRAG_DOC_STATUS_STORAGE:-PGDocStatusStorage}
+      XLH_LIGHTRAG_EXPECTED_WORKERS: "1"
+      XLH_LIGHTRAG_FENCE_MODE: none
+      XLH_AI_BASE_URL: ${XLH_AI_BASE_URL:?XLH_AI_BASE_URL is required}
+      XLH_AI_API_KEY: ${XLH_AI_API_KEY:?XLH_AI_API_KEY is required}
+      XLH_AI_MODEL: ${XLH_AI_MODEL:?XLH_AI_MODEL is required}
+      XLH_AI_FAST_MODEL: ${XLH_AI_FAST_MODEL:-}
+      XLH_SEARCH_ENABLED: ${XLH_SEARCH_ENABLED:-true}
+      XLH_SEARCH_PROVIDER: ${XLH_SEARCH_PROVIDER:-ark}
+      XLH_ARK_SEARCH_BASE_URL: ${XLH_ARK_SEARCH_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      XLH_ARK_SEARCH_API_KEY: ${XLH_ARK_SEARCH_API_KEY:-}
+      XLH_ARK_SEARCH_MODEL: ${XLH_ARK_SEARCH_MODEL:-}
+      XLH_STEAM_PRICE_REGIONS: ${XLH_STEAM_PRICE_REGIONS:-cn,us,jp,gb,eu}
+      XLH_FLASH_SALE_ENABLED: "false"
+
+volumes:
+  xlh-pg-data:
+  xlh-redis-data:
+  xlh-lightrag-data:

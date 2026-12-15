@@ -16,10 +16,9 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       XLH_REDIS_PASSWORD: integration-password
-      XLH_MYSQL_DATABASE: xiaolanhe_test
-      XLH_MYSQL_USER: xlh
-      XLH_MYSQL_PASSWORD: integration-password
-      XLH_MYSQL_ROOT_PASSWORD: integration-root-password
+      XLH_POSTGRES_DATABASE: xiaolanhe_test
+      XLH_POSTGRES_USER: xlh
+      XLH_POSTGRES_PASSWORD: integration-password
       XLH_MILVUS_MINIO_USER: integration-minio-user
       XLH_MILVUS_MINIO_PASSWORD: integration-minio-password
       XLH_MILVUS_ROOT_PASSWORD: integration-milvus-root-password
@@ -51,8 +50,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/xiaolanhe-web/package-lock.json
-      - name: Start MySQL, Redis and RocketMQ integration services
-        run: docker compose -p "$XLH_CI_COMPOSE_PROJECT" -f deploy/docker-compose.middleware.yml up --detach --wait mysql redis rmqnamesrv rmqbroker
+      - name: Start PostgreSQL, Redis and RocketMQ integration services
+        run: docker compose -p "$XLH_CI_COMPOSE_PROJECT" -f deploy/docker-compose.middleware.yml up --detach --wait postgres redis rmqnamesrv rmqbroker
       - name: Create the flash-sale RocketMQ topic
         run: |
           docker compose -p "$XLH_CI_COMPOSE_PROJECT" -f deploy/docker-compose.middleware.yml \
@@ -148,14 +147,14 @@ jobs:
           make ci BASE_REF="$base_ref"
       - name: Real middleware and knowledge integration gates
         env:
-          XLH_MYSQL_TEST_DSN: xlh:integration-password@tcp(127.0.0.1:3306)/xiaolanhe_test?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s&readTimeout=5s&writeTimeout=5s&multiStatements=false&clientFoundRows=false
+          XLH_POSTGRES_TEST_DSN: postgres://xlh:integration-password@127.0.0.1:5432/xiaolanhe_test?sslmode=disable
           XLH_TEST_REDIS_URL: redis://:integration-password@127.0.0.1:6379/15
           XLH_TEST_ROCKETMQ_NAMESERVERS: 127.0.0.1:9876
           XLH_TEST_ROCKETMQ_BROKER_ADDR: 127.0.0.1:10911
         run: COMPOSE_PROJECT_NAME="$XLH_CI_COMPOSE_PROJECT" make integration-live
       - name: Seed idempotency
         env:
-          XLH_DATABASE_URL: xlh:integration-password@tcp(127.0.0.1:3306)/xiaolanhe_test?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s&readTimeout=5s&writeTimeout=5s&multiStatements=false&clientFoundRows=false
+          XLH_DATABASE_URL: postgres://xlh:integration-password@127.0.0.1:5432/xiaolanhe_test?sslmode=disable
           XLH_DATABASE_ALLOW_INSECURE: "true"
           XLH_SEED_ADMIN_PASSWORD: integration-password
         run: |
@@ -163,7 +162,7 @@ jobs:
           go run ./cmd/seed
       - name: Container smoke
         env:
-          XLH_DATABASE_URL: xlh:integration-password@tcp(127.0.0.1:3306)/xiaolanhe_test?parseTime=true&loc=UTC&charset=utf8mb4&timeout=5s&readTimeout=5s&writeTimeout=5s&multiStatements=false&clientFoundRows=false
+          XLH_DATABASE_URL: postgres://xlh:integration-password@127.0.0.1:5432/xiaolanhe_test?sslmode=disable
         run: |
           docker build -t xiaolanhe:ci .
           container_id=$(docker run --detach --network host \
@@ -179,6 +178,12 @@ jobs:
             -e XLH_LIGHTRAG_BASE_URL=http://127.0.0.1:9621 \
             -e XLH_LIGHTRAG_ALLOW_INSECURE=true \
             -e XLH_LIGHTRAG_API_KEY="$XLH_LIGHTRAG_API_KEY" \
+            -e XLH_LIGHTRAG_KV_STORAGE=JsonKVStorage \
+            -e XLH_LIGHTRAG_VECTOR_STORAGE=MilvusVectorDBStorage \
+            -e XLH_LIGHTRAG_GRAPH_STORAGE=NetworkXStorage \
+            -e XLH_LIGHTRAG_DOC_STATUS_STORAGE=JsonDocStatusStorage \
+            -e XLH_LIGHTRAG_EXPECTED_WORKERS=2 \
+            -e XLH_LIGHTRAG_FENCE_MODE=strict \
             -e XLH_LIGHTRAG_REBUILD_FENCE_DIR=/rebuild-fence \
             -e XLH_LIGHTRAG_DEPLOYMENT_GENERATION="$XLH_LIGHTRAG_DEPLOYMENT_GENERATION" \
             -e XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256="$XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256" \
@@ -226,7 +231,7 @@ jobs:
         continue-on-error: true
         run: |
           docker compose -p "$XLH_CI_COMPOSE_PROJECT" -f deploy/docker-compose.middleware.yml \
-            logs --no-color mysql redis rmqnamesrv rmqbroker
+            logs --no-color postgres redis rmqnamesrv rmqbroker
       - name: Stop integration services
         if: always()
         run: |

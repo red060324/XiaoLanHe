@@ -160,6 +160,22 @@ func TestLoadAdvancedAI(t *testing.T) {
 			t.Fatalf("err=%v", err)
 		}
 	})
+	t.Run("defaults to PostgreSQL LightRAG contract without requiring fence files", func(t *testing.T) {
+		t.Setenv("XLH_LIGHTRAG_FENCE_MODE", "")
+		t.Setenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR", "")
+		t.Setenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION", "")
+		t.Setenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256", "")
+		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
+		t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://lightrag:9621")
+		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "true")
+		value, err := loadAdvancedAI()
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if value.LightRAG.FenceMode != "none" || value.LightRAG.KVStorage != "PGKVStorage" || value.LightRAG.VectorStorage != "PGVectorStorage" || value.LightRAG.GraphStorage != "PGGraphStorage" || value.LightRAG.DocStatusStorage != "PGDocStatusStorage" {
+			t.Fatalf("unexpected PG LightRAG defaults: %+v", value.LightRAG)
+		}
+	})
 	t.Run("always enables unified assistant config", func(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
 		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
@@ -257,6 +273,7 @@ func loadWithTestPrompts(t *testing.T) (Config, error) {
 
 func setLightRAGFenceEnv(t *testing.T) {
 	t.Helper()
+	t.Setenv("XLH_LIGHTRAG_FENCE_MODE", "strict")
 	t.Setenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR", "/rebuild-fence")
 	t.Setenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION", "test-generation")
 	t.Setenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256", "sha256:"+strings.Repeat("a", 64))

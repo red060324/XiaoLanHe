@@ -12,10 +12,12 @@ RUN go mod download
 COPY . ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /xiaolanhe ./cmd/xiaolanhe
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 xiaolanhe
 WORKDIR /app
 COPY --from=build /xiaolanhe ./xiaolanhe
 COPY --from=build /src/prompts ./prompts
 COPY --from=web /src/frontend/xiaolanhe-web/dist ./frontend/xiaolanhe-web/dist
-EXPOSE 10000
+USER xiaolanhe
+EXPOSE 8088
 ENTRYPOINT ["./xiaolanhe"]

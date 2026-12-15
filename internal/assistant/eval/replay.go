@@ -701,6 +701,13 @@ func (s *replayMetadataConvStore) SaveMessageWithMetadata(_ context.Context, _ i
 	s.meta = m
 	return nil
 }
+func (s *replayMetadataConvStore) SaveFeedback(context.Context, legacy.ChatFeedbackInput) error {
+	return nil
+}
+func (s *replayMetadataConvStore) DeleteFeedback(context.Context, string, string) error { return nil }
+func (s *replayMetadataConvStore) UpdateSessionTitle(context.Context, string, int64, string) error {
+	return nil
+}
 
 func buildDeepSearchAndWebCitationCases() []ReplayCase {
 	cfg := assistantuc.DeepSearchConfig{

@@ -100,14 +100,16 @@ type Config struct {
 	Timeout   time.Duration
 	SearchTTL time.Duration
 	PriceTTL  time.Duration
+	Regions   []string
 }
 
 type Client struct {
-	baseURL   string
-	searchTTL time.Duration
-	priceTTL  time.Duration
-	cache     KVCache
-	http      *http.Client
+	baseURL        string
+	searchTTL      time.Duration
+	priceTTL       time.Duration
+	defaultRegions []RegionSpec
+	cache          KVCache
+	http           *http.Client
 }
 
 func NewClient(cfg Config, cache KVCache) *Client {
@@ -128,12 +130,44 @@ func NewClient(cfg Config, cache KVCache) *Client {
 		pTTL = defaultPriceTTL
 	}
 	return &Client{
-		baseURL:   base,
-		searchTTL: sTTL,
-		priceTTL:  pTTL,
-		cache:     cache,
-		http:      &http.Client{Timeout: timeout},
+		baseURL:        base,
+		searchTTL:      sTTL,
+		priceTTL:       pTTL,
+		defaultRegions: resolveConfiguredRegions(cfg.Regions),
+		cache:          cache,
+		http:           &http.Client{Timeout: timeout},
 	}
+}
+
+func resolveConfiguredRegions(codes []string) []RegionSpec {
+	if len(codes) == 0 {
+		return append([]RegionSpec(nil), defaultRegions...)
+	}
+	known := make(map[string]RegionSpec, len(defaultRegions)+len(optionalRegionHints))
+	for _, r := range defaultRegions {
+		known[r.Code] = r
+	}
+	for _, h := range optionalRegionHints {
+		known[h.spec.Code] = h.spec
+	}
+	seen := make(map[string]bool, len(codes))
+	out := make([]RegionSpec, 0, len(codes))
+	for _, raw := range codes {
+		code := strings.ToUpper(strings.TrimSpace(raw))
+		if len(code) != 2 || seen[code] {
+			continue
+		}
+		seen[code] = true
+		if spec, ok := known[code]; ok {
+			out = append(out, spec)
+		} else {
+			out = append(out, RegionSpec{Code: code, Name: code})
+		}
+	}
+	if len(out) == 0 {
+		return append([]RegionSpec(nil), defaultRegions...)
+	}
+	return out
 }
 
 type cachedAppHit struct {
@@ -166,7 +200,7 @@ func (c *Client) LookupMultiRegion(ctx context.Context, gameQuery string, messag
 		return assistant.LiveGamePriceQuote{}, false, nil
 	}
 
-	regions := selectTargetRegions(gameQuery + " " + messageHint)
+	regions := selectTargetRegions(c.defaultRegions, gameQuery+" "+messageHint)
 	results := make([]assistant.RegionalPriceRow, len(regions))
 	validMask := make([]bool, len(regions))
 
@@ -351,10 +385,13 @@ func (c *Client) doGET(ctx context.Context, rawURL string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, maxSteamBodyBytes))
 }
 
-func selectTargetRegions(hint string) []RegionSpec {
-	out := make([]RegionSpec, 0, len(defaultRegions)+2)
-	seen := make(map[string]bool, len(defaultRegions)+2)
-	for _, r := range defaultRegions {
+func selectTargetRegions(base []RegionSpec, hint string) []RegionSpec {
+	if len(base) == 0 {
+		base = defaultRegions
+	}
+	out := make([]RegionSpec, 0, len(base)+2)
+	seen := make(map[string]bool, len(base)+2)
+	for _, r := range base {
 		out = append(out, r)
 		seen[r.Code] = true
 	}

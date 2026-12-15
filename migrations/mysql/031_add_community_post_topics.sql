@@ -1,1 +1,0 @@
-ALTER TABLE community_post ADD COLUMN topics JSON NOT NULL DEFAULT (JSON_ARRAY());

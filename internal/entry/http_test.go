@@ -996,7 +996,17 @@ func (s *httpStore) SaveMessageWithKey(_ context.Context, _ int64, _, role, _, _
 	s.roles = append(s.roles, role)
 	return nil
 }
+func (s *httpStore) SaveMessageWithMetadata(ctx context.Context, sessionID int64, key, role, content, model string, _ usecase.MessageMetadata) error {
+	return s.SaveMessageWithKey(ctx, sessionID, key, role, content, model)
+}
 func (*httpStore) LoadContext(context.Context, int64, int) (string, error) { return "", nil }
+func (*httpStore) SaveFeedback(context.Context, usecase.ChatFeedbackInput) error {
+	return nil
+}
+func (*httpStore) DeleteFeedback(context.Context, string, string) error { return nil }
+func (*httpStore) UpdateSessionTitle(context.Context, string, int64, string) error {
+	return nil
+}
 
 type httpAssistant struct {
 	stream      *httpStream

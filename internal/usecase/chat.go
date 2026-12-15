@@ -14,12 +14,11 @@ import (
 type ConversationStore interface {
 	FindOrCreateSession(context.Context, string, int64) (int64, error)
 	SaveMessageWithKey(context.Context, int64, string, string, string, string) error
-	LoadContext(context.Context, int64, int) (string, error)
-}
-
-type MetadataConversationStore interface {
-	ConversationStore
 	SaveMessageWithMetadata(ctx context.Context, sessionID int64, messageKey, role, content, model string, metadata MessageMetadata) error
+	LoadContext(context.Context, int64, int) (string, error)
+	SaveFeedback(ctx context.Context, in ChatFeedbackInput) error
+	DeleteFeedback(ctx context.Context, sessionID, messageID string) error
+	UpdateSessionTitle(ctx context.Context, sessionKey string, userID int64, title string) error
 }
 
 type ChatFeedbackInput struct {
@@ -29,15 +28,6 @@ type ChatFeedbackInput struct {
 	Rating    string
 	Reason    string
 	Comment   string
-}
-
-type FeedbackStore interface {
-	SaveFeedback(ctx context.Context, in ChatFeedbackInput) error
-	DeleteFeedback(ctx context.Context, sessionID, messageID string) error
-}
-
-type SessionTitleStore interface {
-	UpdateSessionTitle(ctx context.Context, sessionKey string, userID int64, title string) error
 }
 
 type TitleGenerator interface {
@@ -150,9 +140,7 @@ func (c *Chat) GenerateTitle(ctx context.Context, sessionID string, userID int64
 		}
 	}
 	if sid := strings.TrimSpace(sessionID); sid != "" {
-		if ts, ok := c.store.(SessionTitleStore); ok {
-			_ = ts.UpdateSessionTitle(ctx, sid, userID, title)
-		}
+		_ = c.store.UpdateSessionTitle(ctx, sid, userID, title)
 	}
 	return title
 }
@@ -222,10 +210,7 @@ func (c *Chat) SubmitFeedback(ctx context.Context, in ChatFeedbackInput) error {
 		return ErrInvalidFeedback
 	}
 	if in.Rating == "none" || in.Rating == "clear" {
-		if store, ok := c.store.(FeedbackStore); ok {
-			return store.DeleteFeedback(ctx, in.SessionID, in.MessageID)
-		}
-		return nil
+		return c.store.DeleteFeedback(ctx, in.SessionID, in.MessageID)
 	}
 	if in.Rating != "up" && in.Rating != "down" {
 		return ErrInvalidFeedback
@@ -238,10 +223,7 @@ func (c *Chat) SubmitFeedback(ctx context.Context, in ChatFeedbackInput) error {
 	if len([]rune(in.Comment)) > 500 {
 		in.Comment = string([]rune(in.Comment)[:500])
 	}
-	if store, ok := c.store.(FeedbackStore); ok {
-		return store.SaveFeedback(ctx, in)
-	}
-	return nil
+	return c.store.SaveFeedback(ctx, in)
 }
 
 func (c *Chat) Run(ctx context.Context, in ChatInput) (ChatResult, error) {
@@ -388,9 +370,7 @@ func saveAssistantMessage(
 ) error {
 	hasMeta := meta.DeepSearch || len(meta.Citations) > 0 || len(meta.Progress) > 0
 	if hasMeta {
-		if metaStore, ok := store.(MetadataConversationStore); ok {
-			return metaStore.SaveMessageWithMetadata(ctx, sessionDBID, messageKey, "assistant", content, model, meta)
-		}
+		return store.SaveMessageWithMetadata(ctx, sessionDBID, messageKey, "assistant", content, model, meta)
 	}
 	return store.SaveMessageWithKey(ctx, sessionDBID, messageKey, "assistant", content, model)
 }

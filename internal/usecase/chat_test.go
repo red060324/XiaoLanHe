@@ -335,6 +335,14 @@ func (s *fakeStore) SaveMessageWithKey(_ context.Context, _ int64, key, role, co
 	return nil
 }
 
+func (s *fakeStore) SaveMessageWithMetadata(ctx context.Context, sessionID int64, key, role, content, model string, _ MessageMetadata) error {
+	return s.SaveMessageWithKey(ctx, sessionID, key, role, content, model)
+}
+
+func (s *fakeStore) SaveFeedback(context.Context, ChatFeedbackInput) error           { return nil }
+func (s *fakeStore) DeleteFeedback(context.Context, string, string) error            { return nil }
+func (s *fakeStore) UpdateSessionTitle(context.Context, string, int64, string) error { return nil }
+
 type fakeAssistant struct {
 	calls         *[]string
 	answer        Answer

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"log/slog"
 	"os"
 	"time"
@@ -11,11 +10,9 @@ import (
 	redisclient "github.com/redis/go-redis/v9"
 
 	accountentry "github.com/red060324/XiaoLanHe/internal/account/entry"
-	accountmysql "github.com/red060324/XiaoLanHe/internal/account/repository/mysql"
 	"github.com/red060324/XiaoLanHe/internal/account/repository/password"
 	account "github.com/red060324/XiaoLanHe/internal/account/usecase"
 	einoadapter "github.com/red060324/XiaoLanHe/internal/adapter/eino"
-	mysqladapter "github.com/red060324/XiaoLanHe/internal/adapter/mysql"
 	"github.com/red060324/XiaoLanHe/internal/adapter/steamprice"
 	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	"github.com/red060324/XiaoLanHe/internal/adapter/websearch"
@@ -23,20 +20,16 @@ import (
 	assistantentity "github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	assistantentry "github.com/red060324/XiaoLanHe/internal/assistant/entry"
 	assistantlightrag "github.com/red060324/XiaoLanHe/internal/assistant/repository/lightrag"
-	assistantmysql "github.com/red060324/XiaoLanHe/internal/assistant/repository/mysql"
 	assistantredis "github.com/red060324/XiaoLanHe/internal/assistant/repository/redis"
 	assistantskill "github.com/red060324/XiaoLanHe/internal/assistant/skill"
 	assistantuc "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
 	catalogentry "github.com/red060324/XiaoLanHe/internal/catalog/entry"
-	catalogmysql "github.com/red060324/XiaoLanHe/internal/catalog/repository/mysql"
 	catalog "github.com/red060324/XiaoLanHe/internal/catalog/usecase"
 	communityentry "github.com/red060324/XiaoLanHe/internal/community/entry"
-	communitymysql "github.com/red060324/XiaoLanHe/internal/community/repository/mysql"
 	community "github.com/red060324/XiaoLanHe/internal/community/usecase"
 	"github.com/red060324/XiaoLanHe/internal/config"
 	"github.com/red060324/XiaoLanHe/internal/entry"
 	flashentry "github.com/red060324/XiaoLanHe/internal/flashsale/entry"
-	flashmysql "github.com/red060324/XiaoLanHe/internal/flashsale/repository/mysql"
 	flashorder "github.com/red060324/XiaoLanHe/internal/flashsale/repository/order"
 	flashredis "github.com/red060324/XiaoLanHe/internal/flashsale/repository/redis"
 	flashmq "github.com/red060324/XiaoLanHe/internal/flashsale/repository/rocketmq"
@@ -45,15 +38,13 @@ import (
 	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	orderentry "github.com/red060324/XiaoLanHe/internal/order/entry"
-	ordermysql "github.com/red060324/XiaoLanHe/internal/order/repository/mysql"
 	order "github.com/red060324/XiaoLanHe/internal/order/usecase"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	promotionentry "github.com/red060324/XiaoLanHe/internal/promotion/entry"
-	promotionmysql "github.com/red060324/XiaoLanHe/internal/promotion/repository/mysql"
 	promotion "github.com/red060324/XiaoLanHe/internal/promotion/usecase"
+	"github.com/red060324/XiaoLanHe/internal/storage"
 	"github.com/red060324/XiaoLanHe/internal/usecase"
-	mysqlmigrations "github.com/red060324/XiaoLanHe/migrations/mysql"
 )
 
 func main() {
@@ -80,33 +71,21 @@ func main() {
 		}()
 	}
 
-	var db *sql.DB
+	var stores *storage.Bundle
 	err = runStartupPhase(databaseStartupTimeout, func(ctx context.Context) error {
 		var openErr error
-		db, openErr = mysqladapter.Open(ctx, cfg.DatabaseURL, mysqladapter.Options{
-			MaxOpenConnections:    cfg.Database.MaxOpenConnections,
-			MaxIdleConnections:    cfg.Database.MaxIdleConnections,
-			ConnectionMaxLifetime: cfg.Database.ConnectionMaxLifetime,
-			ConnectionMaxIdleTime: cfg.Database.ConnectionMaxIdleTime,
-			AllowInsecure:         cfg.Database.AllowInsecure,
-			TLS: mysqladapter.TLSOptions{
-				CAFile:          cfg.Database.TLSCAFile,
-				ServerName:      cfg.Database.TLSServerName,
-				CertificateFile: cfg.Database.TLSCertificateFile,
-				KeyFile:         cfg.Database.TLSKeyFile,
-			},
-		})
+		stores, openErr = storage.Open(ctx, cfg.DatabaseURL, cfg.Database)
 		return openErr
 	})
 	if err != nil {
-		slog.Error("connect database", "outcome", "dependency_unavailable")
+		slog.Error("connect database", "outcome", "dependency_unavailable", "error", err)
 		os.Exit(1)
 	}
-	defer db.Close()
+	defer stores.Close()
 	if err := runStartupPhase(migrationStartupTimeout(cfg.Database.MigrationLockTimeout), func(ctx context.Context) error {
-		return mysqladapter.Migrate(ctx, db, mysqlmigrations.Files, mysqladapter.MigrationOptions{LockTimeout: cfg.Database.MigrationLockTimeout})
+		return stores.Migrate(ctx)
 	}); err != nil {
-		slog.Error("initialize database", "outcome", "migration_failed")
+		slog.Error("initialize database", "outcome", "migration_failed", "error", err)
 		os.Exit(1)
 	}
 
@@ -163,20 +142,30 @@ func main() {
 	answerChatModel := einoadapter.ObserveChatModel(providerAnswerModel, platformmetrics.Default())
 	structuredChatModel := einoadapter.ObserveChatModel(providerStructuredModel, platformmetrics.Default())
 
-	store := mysqladapter.NewConversationStore(db)
 	assistantRedis, redisStoreErr := assistantredis.NewStore(redisConnection, cfg.Redis.KeyPrefix)
 	if redisStoreErr != nil {
 		slog.Error("initialize assistant Redis store", "error", redisStoreErr)
 		os.Exit(1)
 	}
-	assistantProfileStore := assistantredis.NewCachedProfileStore(assistantRedis, assistantmysql.NewProfileStore(db))
+	assistantProfileStore := assistantredis.NewCachedProfileStore(assistantRedis, stores.Profile)
 	client, clientErr := knowledgelightrag.NewClient(knowledgelightrag.Config{
-		BaseURL: cfg.AdvancedAI.LightRAG.BaseURL, APIKey: cfg.AdvancedAI.LightRAG.APIKey,
-		Workspace: cfg.AdvancedAI.LightRAG.Workspace, WorkingDirectory: cfg.AdvancedAI.LightRAG.WorkingDirectory,
-		CoreVersion: cfg.AdvancedAI.LightRAG.CoreVersion, APIVersion: cfg.AdvancedAI.LightRAG.APIVersion,
-		FencePath: cfg.AdvancedAI.LightRAG.FencePath, FenceGeneration: cfg.AdvancedAI.LightRAG.FenceGeneration,
-		FenceContractSHA256: cfg.AdvancedAI.LightRAG.FenceContractSHA256, AllowInsecure: cfg.AdvancedAI.LightRAG.AllowInsecure,
-		Timeout: cfg.AdvancedAI.LightRAG.Timeout,
+		BaseURL:             cfg.AdvancedAI.LightRAG.BaseURL,
+		APIKey:              cfg.AdvancedAI.LightRAG.APIKey,
+		Workspace:           cfg.AdvancedAI.LightRAG.Workspace,
+		WorkingDirectory:    cfg.AdvancedAI.LightRAG.WorkingDirectory,
+		CoreVersion:         cfg.AdvancedAI.LightRAG.CoreVersion,
+		APIVersion:          cfg.AdvancedAI.LightRAG.APIVersion,
+		KVStorage:           cfg.AdvancedAI.LightRAG.KVStorage,
+		VectorStorage:       cfg.AdvancedAI.LightRAG.VectorStorage,
+		GraphStorage:        cfg.AdvancedAI.LightRAG.GraphStorage,
+		DocStatusStorage:    cfg.AdvancedAI.LightRAG.DocStatusStorage,
+		ExpectedWorkers:     cfg.AdvancedAI.LightRAG.ExpectedWorkers,
+		FenceMode:           cfg.AdvancedAI.LightRAG.FenceMode,
+		FencePath:           cfg.AdvancedAI.LightRAG.FencePath,
+		FenceGeneration:     cfg.AdvancedAI.LightRAG.FenceGeneration,
+		FenceContractSHA256: cfg.AdvancedAI.LightRAG.FenceContractSHA256,
+		AllowInsecure:       cfg.AdvancedAI.LightRAG.AllowInsecure,
+		Timeout:             cfg.AdvancedAI.LightRAG.Timeout,
 	})
 	if clientErr != nil {
 		slog.Error("configure LightRAG", "outcome", "invalid_configuration")
@@ -232,9 +221,9 @@ func main() {
 		RawMaxChars: cfg.WebFetch.RawMaxChars,
 	}, naiveFetcher, arkFetcher)
 
-	accountService := account.NewService(accountmysql.NewStore(db), password.Bcrypt{}, 7*24*time.Hour)
-	catalogService := catalog.NewService(catalogmysql.NewStore(db))
-	communityService := community.NewService(communitymysql.NewStore(db), catalogService)
+	accountService := account.NewService(stores.Account, password.Bcrypt{}, 7*24*time.Hour)
+	catalogService := catalog.NewService(stores.Catalog)
+	communityService := community.NewService(stores.Community, catalogService)
 	nodes := einoadapter.NewModelNodes(answerChatModel, cfg.AIModel, cfg.DirectPrompt, cfg.SynthesisPrompt)
 	registry, registryErr := assistantskill.Load(assistantentity.BudgetLimit{
 		ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,
@@ -281,7 +270,12 @@ func main() {
 		deepSearchCfg,
 	)
 	steamPriceClient := steamprice.NewClient(
-		steamprice.Config{},
+		steamprice.Config{
+			Timeout:   cfg.SteamPrice.Timeout,
+			SearchTTL: cfg.SteamPrice.SearchTTL,
+			PriceTTL:  cfg.SteamPrice.PriceTTL,
+			Regions:   cfg.SteamPrice.Regions,
+		},
 		steamprice.NewRedisCache(redisConnection, cfg.Redis.KeyPrefix),
 	)
 	deepSearchRunner := assistantagent.NewReActDeepSearchAgent(
@@ -326,11 +320,10 @@ func main() {
 		WithDeepSearch(deepSearchRunner).
 		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain)).
 		WithLivePriceSearcher(steamPriceClient)
-	chatService := usecase.NewChat(store, unifiedAssistant).
+	chatService := usecase.NewChat(stores.Conversation, unifiedAssistant).
 		WithTitleGenerator(assistantagent.NewTitleNode(structuredChatModel))
-	memoryStore := assistantmysql.NewMemoryStore(db)
 	memory, memoryErr := assistantuc.NewMemoryService(
-		memoryStore,
+		stores.Memory,
 		assistantagent.NewSummaryNode(structuredChatModel),
 		assistantuc.MemoryConfig{
 			Threshold: cfg.AdvancedAI.SummaryThreshold, SummaryCap: cfg.AdvancedAI.SummaryCap, RecentWindow: cfg.AdvancedAI.RecentWindow,
@@ -342,7 +335,7 @@ func main() {
 		os.Exit(1)
 	}
 	preferenceExtractor := assistantuc.NewPreferenceExtractor(
-		memoryStore,
+		stores.MemoryExtractor,
 		assistantProfileStore,
 		assistantagent.NewPreferenceExtractorNode(structuredChatModel),
 		assistantuc.PreferenceExtractorConfig{Timeout: cfg.AdvancedAI.SummaryTimeout},
@@ -362,9 +355,9 @@ func main() {
 	knowledgeentry.NewHTTP(knowledgeService, accountService, cfg.PublicOrigin).Register(server.Router())
 	catalogentry.NewHTTP(catalogService, accountService, cfg.PublicOrigin).Register(server.Router())
 	communityentry.NewHTTP(communityService, accountService, cfg.PublicOrigin).Register(server.Router())
-	promotionService := promotion.NewService(promotionmysql.NewStore(db))
+	promotionService := promotion.NewService(stores.Promotion)
 	promotionentry.NewHTTP(promotionService, accountService, cfg.PublicOrigin).Register(server.Router())
-	orderService := order.NewService(ordermysql.NewStore(db), catalogService, promotionService)
+	orderService := order.NewService(stores.Order, catalogService, promotionService)
 	orderentry.NewHTTP(orderService, accountService, cfg.PublicOrigin).Register(server.Router())
 	if cfg.FlashSale.Enabled {
 		redisStore, err := flashredis.NewStore(redisConnection, cfg.Redis.KeyPrefix, cfg.FlashSale.RedisRecoveryGrace)
@@ -376,7 +369,7 @@ func main() {
 			slog.Error("load flash sale Redis scripts", "outcome", "dependency_unavailable")
 			os.Exit(1)
 		}
-		flashStore := flashmysql.NewStore(db)
+		flashStore := stores.FlashSale
 		mqConfig := flashmq.Config{
 			NameServers: cfg.FlashSale.RocketMQNameServers, AccessKey: cfg.FlashSale.RocketMQAccessKey, SecretKey: cfg.FlashSale.RocketMQSecretKey,
 			Topic: cfg.FlashSale.RocketMQTopic, ProducerGroup: cfg.FlashSale.RocketMQProducer, ConsumerGroup: cfg.FlashSale.RocketMQConsumer,
@@ -420,10 +413,10 @@ func main() {
 			defer shutdownCancel()
 			_ = background.Shutdown(shutdownCtx)
 		}()
-		checks := []func(context.Context) error{func(checkCtx context.Context) error { return mysqladapter.Ready(checkCtx, db) }, redisStore.Ping, rocketReadiness.Ready, knowledgeService.Ready}
+		checks := []func(context.Context) error{stores.Ready, redisStore.Ping, rocketReadiness.Ready, knowledgeService.Ready}
 		server.RegisterReadinessChecks(checks...)
 	} else {
-		server.RegisterReadinessChecks(func(checkCtx context.Context) error { return mysqladapter.Ready(checkCtx, db) }, redisPing, knowledgeService.Ready)
+		server.RegisterReadinessChecks(stores.Ready, redisPing, knowledgeService.Ready)
 	}
 	slog.Info("xiaolanhe started", "address", cfg.Address, "model", cfg.AIModel)
 	server.Spin()

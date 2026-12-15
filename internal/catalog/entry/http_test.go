@@ -51,8 +51,14 @@ type httpStore struct {
 func (s *httpStore) List(context.Context, catalog.ListFilter) ([]entity.Game, error) {
 	return []entity.Game{s.game}, nil
 }
+func (s *httpStore) ListSearchMetadata(context.Context, int64, int) ([]entity.Game, error) {
+	return []entity.Game{s.game}, nil
+}
 func (s *httpStore) FindBySlug(context.Context, string, catalog.Pricing, int64) (entity.Game, error) {
 	return s.game, nil
+}
+func (s *httpStore) FindDetailedBySlugs(context.Context, []string, catalog.Pricing, int64) ([]entity.Game, error) {
+	return []entity.Game{s.game}, nil
 }
 func (s *httpStore) FindPurchaseOffer(context.Context, int64, catalog.Pricing) (entity.PurchaseOffer, error) {
 	return entity.PurchaseOffer{}, nil

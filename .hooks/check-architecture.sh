@@ -4,17 +4,10 @@ set -euo pipefail
 failed=0
 module='github.com/red060324/XiaoLanHe/internal'
 
-is_legacy_migration_file() {
-  case "$1" in
-    cmd/import-knowledge/*|internal/knowledge/importer/postgres/*|cmd/migrate-postgres-to-mysql/*|internal/migration/postgrestomysql/*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 while IFS= read -r file; do
   case "$file" in
-    internal/adapter/postgres/*|*/repository/postgres/*)
-      echo "legacy PostgreSQL package exists outside the isolated migration boundary: $file" >&2
+    internal/adapter/mysql/*|internal/adapter/mysqltx/*|*/repository/mysql/*)
+      echo "legacy MySQL package must not exist in PostgreSQL-unified architecture: $file" >&2
       failed=1
       ;;
   esac
@@ -25,7 +18,7 @@ while IFS= read -r file; do
         echo "forbidden framework/driver import in Clean Architecture core: $file" >&2
         failed=1
       fi
-      if rg -n '"'"$module"'/([^"/]*/)?(adapter|entry|presenter|config)(/|\")' "$file"; then
+      if rg -n '"'"$module"'/([^"/]*/)?(adapter|entry|presenter|config|storage)(/|\")' "$file"; then
         echo "usecase imports an outer layer: $file" >&2
         failed=1
       fi
@@ -35,13 +28,13 @@ while IFS= read -r file; do
         echo "forbidden framework/driver import in entity: $file" >&2
         failed=1
       fi
-      if rg -n '"'"$module"'/([^"/]*/)?(adapter|entry|presenter|usecase|config)(/|\")' "$file"; then
+      if rg -n '"'"$module"'/([^"/]*/)?(adapter|entry|presenter|usecase|config|storage)(/|\")' "$file"; then
         echo "entity imports an outer layer: $file" >&2
         failed=1
       fi
       ;;
     internal/presenter/*|*/presenter/*)
-      if rg -n '"'"$module"'/([^"/]*/)?(adapter|entry|config)(/|\")' "$file"; then
+      if rg -n '"'"$module"'/([^"/]*/)?(adapter|entry|config|storage)(/|\")' "$file"; then
         echo "presenter imports an outer layer: $file" >&2
         failed=1
       fi
@@ -54,18 +47,8 @@ while IFS= read -r file; do
       ;;
   esac
 
-  # PostgreSQL exists only as an isolated, operator-invoked migration source.
-  # Historical SQL under migrations/ is deliberately outside this Go runtime scan.
-  if rg -q '"github\.com/jackc/pgx|"github\.com/lib/pq|"gorm\.io/driver/postgres|"github\.com/pgvector|postgres(ql)?://|NanoVectorDB(Storage)?' "$file"; then
-    if ! is_legacy_migration_file "$file"; then
-      rg -n '"github\.com/jackc/pgx|"github\.com/lib/pq|"gorm\.io/driver/postgres|"github\.com/pgvector|postgres(ql)?://|NanoVectorDB(Storage)?' "$file"
-      echo "forbidden PostgreSQL/pgvector/NanoVectorDB dependency in normal runtime: $file" >&2
-      failed=1
-    fi
-  fi
-
-  if rg -n '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"; then
-    echo "forbidden legacy PostgreSQL repository import: $file" >&2
+  if rg -n '"github\.com/go-sql-driver/mysql|"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/mysql|adapter/mysqltx|repository/mysql)(/|")' "$file"; then
+    echo "forbidden legacy MySQL dependency: $file" >&2
     failed=1
   fi
 
@@ -75,17 +58,6 @@ while IFS= read -r file; do
       *)
         rg -n '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"
         echo "legacy knowledge source imported outside cmd/import-knowledge: $file" >&2
-        failed=1
-        ;;
-    esac
-  fi
-
-  if rg -q '"github\.com/red060324/XiaoLanHe/internal/migration/postgrestomysql(/|")' "$file"; then
-    case "$file" in
-      cmd/migrate-postgres-to-mysql/*) ;;
-      *)
-        rg -n '"github\.com/red060324/XiaoLanHe/internal/migration/postgrestomysql(/|")' "$file"
-        echo "relational cutover source imported outside cmd/migrate-postgres-to-mysql: $file" >&2
         failed=1
         ;;
     esac
@@ -98,16 +70,19 @@ while IFS= read -r file; do
 done < <(find internal -type f -name '*.go' ! -name '*_test.go' | sort)
 
 while IFS= read -r file; do
-  if rg -q '"github\.com/jackc/pgx|"github\.com/lib/pq|"gorm\.io/driver/postgres|"github\.com/pgvector|postgres(ql)?://|NanoVectorDB(Storage)?' "$file"; then
-    if ! is_legacy_migration_file "$file"; then
-      rg -n '"github\.com/jackc/pgx|"github\.com/lib/pq|"gorm\.io/driver/postgres|"github\.com/pgvector|postgres(ql)?://|NanoVectorDB(Storage)?' "$file"
-      echo "forbidden PostgreSQL/pgvector/NanoVectorDB dependency in normal command: $file" >&2
-      failed=1
-    fi
-  fi
-  if rg -n '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"; then
-    echo "normal command imports a legacy PostgreSQL repository: $file" >&2
+  if rg -n '"github\.com/go-sql-driver/mysql|"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/mysql|adapter/mysqltx|repository/mysql)(/|")' "$file"; then
+    echo "forbidden legacy MySQL dependency in command: $file" >&2
     failed=1
+  fi
+  if rg -q '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"; then
+    case "$file" in
+      cmd/import-knowledge/*) ;;
+      *)
+        rg -n '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"
+        echo "command must wire storage through internal/storage instead of importing concrete postgres packages directly: $file" >&2
+        failed=1
+        ;;
+    esac
   fi
   if rg -q '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"; then
     case "$file" in
@@ -115,16 +90,6 @@ while IFS= read -r file; do
       *)
         rg -n '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"
         echo "legacy knowledge source imported outside cmd/import-knowledge: $file" >&2
-        failed=1
-        ;;
-    esac
-  fi
-  if rg -q '"github\.com/red060324/XiaoLanHe/internal/migration/postgrestomysql(/|")' "$file"; then
-    case "$file" in
-      cmd/migrate-postgres-to-mysql/*) ;;
-      *)
-        rg -n '"github\.com/red060324/XiaoLanHe/internal/migration/postgrestomysql(/|")' "$file"
-        echo "relational cutover source imported outside cmd/migrate-postgres-to-mysql: $file" >&2
         failed=1
         ;;
     esac

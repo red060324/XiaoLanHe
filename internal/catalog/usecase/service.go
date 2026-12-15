@@ -30,7 +30,9 @@ var (
 
 type Store interface {
 	List(context.Context, ListFilter) ([]entity.Game, error)
+	ListSearchMetadata(context.Context, int64, int) ([]entity.Game, error)
 	FindBySlug(context.Context, string, Pricing, int64) (entity.Game, error)
+	FindDetailedBySlugs(context.Context, []string, Pricing, int64) ([]entity.Game, error)
 	FindPurchaseOffer(context.Context, int64, Pricing) (entity.PurchaseOffer, error)
 	Exists(context.Context, int64) (bool, error)
 	OwnsEdition(context.Context, int64, int64) (bool, error)
@@ -133,11 +135,6 @@ type DetailedSearchResult struct {
 	Pricing        Pricing
 }
 
-type detailedCatalogStore interface {
-	ListSearchMetadata(context.Context, int64, int) ([]entity.Game, error)
-	FindDetailedBySlugs(context.Context, []string, Pricing, int64) ([]entity.Game, error)
-}
-
 func (s *Service) SearchDetailed(ctx context.Context, in DetailedSearchInput) (DetailedSearchResult, error) {
 	query := strings.TrimSpace(in.Query)
 	if utf8.RuneCountInString(query) > 100 {
@@ -155,12 +152,7 @@ func (s *Service) SearchDetailed(ctx context.Context, in DetailedSearchInput) (D
 		limit = 10
 	}
 
-	var catalogPool []entity.Game
-	if ds, ok := s.store.(detailedCatalogStore); ok {
-		catalogPool, err = ds.ListSearchMetadata(ctx, in.ViewerID, 200)
-	} else {
-		catalogPool, err = s.store.List(ctx, ListFilter{Query: "", Limit: 200, Pricing: pricing, ViewerID: in.ViewerID})
-	}
+	catalogPool, err := s.store.ListSearchMetadata(ctx, in.ViewerID, 200)
 	if err != nil {
 		return DetailedSearchResult{}, err
 	}
@@ -219,21 +211,7 @@ func (s *Service) loadDetailedGames(ctx context.Context, slugs []string, pricing
 	if len(slugs) == 0 {
 		return []entity.Game{}, nil
 	}
-	if ds, ok := s.store.(detailedCatalogStore); ok {
-		return ds.FindDetailedBySlugs(ctx, slugs, pricing, viewerID)
-	}
-	items := make([]entity.Game, 0, len(slugs))
-	for _, slug := range slugs {
-		game, err := s.store.FindBySlug(ctx, slug, pricing, viewerID)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, game)
-	}
-	return items, nil
+	return s.store.FindDetailedBySlugs(ctx, slugs, pricing, viewerID)
 }
 
 func (s *Service) Get(ctx context.Context, slug, region, currency string, viewerID int64) (entity.Game, error) {

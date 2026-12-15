@@ -14,6 +14,7 @@ import (
 )
 
 type Config struct {
+	Env                     string
 	Address                 string
 	DatabaseURL             string
 	AIBaseURL               string
@@ -37,6 +38,7 @@ type Config struct {
 	ArkSearch               ArkSearchConfig
 	WebFetch                WebFetchConfig
 	DeepSearch              DeepSearchConfig
+	SteamPrice              SteamPriceConfig
 	Observability           ObservabilityConfig
 	CookieSecure            bool
 	PublicOrigin            string
@@ -45,6 +47,13 @@ type Config struct {
 	FlashSale               FlashSaleConfig
 	AdvancedAI              AdvancedAIConfig
 	Database                DatabaseConfig
+}
+
+type SteamPriceConfig struct {
+	Regions   []string
+	Timeout   time.Duration
+	PriceTTL  time.Duration
+	SearchTTL time.Duration
 }
 
 type ArkSearchConfig struct {
@@ -118,6 +127,10 @@ type AdvancedAIConfig struct {
 type LightRAGConfig struct {
 	BaseURL, APIKey, Workspace, WorkingDirectory    string
 	CoreVersion, APIVersion                         string
+	KVStorage, VectorStorage, GraphStorage          string
+	DocStatusStorage                                string
+	ExpectedWorkers                                 int
+	FenceMode                                       string
 	FencePath, FenceGeneration, FenceContractSHA256 string
 	AllowInsecure                                   bool
 	Timeout                                         time.Duration
@@ -154,7 +167,29 @@ type FlashSaleConfig struct {
 
 var rocketMQNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,126}$`)
 
+func loadRuntimeEnv() (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(env("XLH_ENV", "prod")))
+	switch mode {
+	case "local", "docker", "prod":
+		return mode, nil
+	default:
+		return "", errors.New("XLH_ENV must be local, docker, or prod")
+	}
+}
+
+func defaultAllowInsecure() string {
+	mode := strings.ToLower(strings.TrimSpace(env("XLH_ENV", "prod")))
+	if mode == "local" || mode == "docker" {
+		return "true"
+	}
+	return "false"
+}
+
 func Load() (Config, error) {
+	runtimeEnv, err := loadRuntimeEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	redisCfg, err := loadRedis()
 	if err != nil {
 		return Config{}, err
@@ -206,6 +241,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	steamPriceCfg, err := loadSteamPrice()
+	if err != nil {
+		return Config{}, err
+	}
 	observabilityCfg, err := loadObservability()
 	if err != nil {
 		return Config{}, err
@@ -238,6 +277,7 @@ func Load() (Config, error) {
 
 	aiModel := env("XLH_AI_CHAT_MODEL", "qwen3.5-flash")
 	cfg := Config{
+		Env:                     runtimeEnv,
 		Address:                 listenAddress(),
 		DatabaseURL:             os.Getenv("XLH_DATABASE_URL"),
 		AIBaseURL:               normalizeAIBaseURL(env("XLH_AI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")),
@@ -261,6 +301,7 @@ func Load() (Config, error) {
 		ArkSearch:               arkCfg,
 		WebFetch:                webFetchCfg,
 		DeepSearch:              deepSearchCfg,
+		SteamPrice:              steamPriceCfg,
 		Observability:           observabilityCfg,
 		CookieSecure:            !strings.EqualFold(env("XLH_COOKIE_SECURE", "true"), "false"),
 		PublicOrigin:            strings.TrimRight(os.Getenv("XLH_PUBLIC_ORIGIN"), "/"),
@@ -424,6 +465,28 @@ func loadDeepSearch() (DeepSearchConfig, error) {
 	}, nil
 }
 
+func loadSteamPrice() (SteamPriceConfig, error) {
+	regions := splitNonEmpty(env("XLH_STEAM_PRICE_REGIONS", "CN,HK,TW,US,JP"))
+	timeout, err := positiveDuration("XLH_STEAM_PRICE_TIMEOUT", "4s")
+	if err != nil {
+		return SteamPriceConfig{}, err
+	}
+	priceTTL, err := positiveDuration("XLH_STEAM_PRICE_TTL", "30m")
+	if err != nil {
+		return SteamPriceConfig{}, err
+	}
+	searchTTL, err := positiveDuration("XLH_STEAM_SEARCH_TTL", "6h")
+	if err != nil {
+		return SteamPriceConfig{}, err
+	}
+	return SteamPriceConfig{
+		Regions:   regions,
+		Timeout:   timeout,
+		PriceTTL:  priceTTL,
+		SearchTTL: searchTTL,
+	}, nil
+}
+
 func loadObservability() (ObservabilityConfig, error) {
 	enabled, err := strconv.ParseBool(env("XLH_OTEL_ENABLED", "false"))
 	if err != nil {
@@ -472,7 +535,7 @@ func loadDatabase() (DatabaseConfig, error) {
 	if err != nil {
 		return DatabaseConfig{}, err
 	}
-	allowInsecure, err := strconv.ParseBool(env("XLH_DATABASE_ALLOW_INSECURE", "false"))
+	allowInsecure, err := strconv.ParseBool(env("XLH_DATABASE_ALLOW_INSECURE", defaultAllowInsecure()))
 	if err != nil {
 		return DatabaseConfig{}, errors.New("XLH_DATABASE_ALLOW_INSECURE must be true or false")
 	}
@@ -511,9 +574,21 @@ func loadDatabase() (DatabaseConfig, error) {
 func LoadDatabaseConfig() (DatabaseConfig, error) { return loadDatabase() }
 
 func loadAdvancedAI() (AdvancedAIConfig, error) {
-	allowInsecure, err := strconv.ParseBool(env("XLH_LIGHTRAG_ALLOW_INSECURE", "false"))
+	allowInsecure, err := strconv.ParseBool(env("XLH_LIGHTRAG_ALLOW_INSECURE", defaultAllowInsecure()))
 	if err != nil {
 		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_ALLOW_INSECURE must be true or false")
+	}
+	fenceMode := strings.ToLower(strings.TrimSpace(env("XLH_LIGHTRAG_FENCE_MODE", "none")))
+	if fenceMode != "none" && fenceMode != "strict" {
+		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_FENCE_MODE must be none or strict")
+	}
+	expectedWorkers := 0
+	if rawWorkers := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_EXPECTED_WORKERS")); rawWorkers != "" {
+		w, wErr := strconv.Atoi(rawWorkers)
+		if wErr != nil || w < 0 || w > 16 {
+			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_EXPECTED_WORKERS must be between 0 and 16")
+		}
+		expectedWorkers = w
 	}
 	cfg := AdvancedAIConfig{Enabled: true}
 	cfg.LightRAG = LightRAGConfig{
@@ -521,11 +596,18 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 		APIKey:              strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY")),
 		Workspace:           strings.TrimSpace(env("XLH_LIGHTRAG_WORKSPACE", "xiaolanhe_v1")),
 		WorkingDirectory:    strings.TrimSpace(env("XLH_LIGHTRAG_WORKING_DIR", "/app/data/rag_storage")),
+		KVStorage:           strings.TrimSpace(env("XLH_LIGHTRAG_KV_STORAGE", "PGKVStorage")),
+		VectorStorage:       strings.TrimSpace(env("XLH_LIGHTRAG_VECTOR_STORAGE", "PGVectorStorage")),
+		GraphStorage:        strings.TrimSpace(env("XLH_LIGHTRAG_GRAPH_STORAGE", "PGGraphStorage")),
+		DocStatusStorage:    strings.TrimSpace(env("XLH_LIGHTRAG_DOC_STATUS_STORAGE", "PGDocStatusStorage")),
+		ExpectedWorkers:     expectedWorkers,
+		FenceMode:           fenceMode,
 		FencePath:           strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR")),
 		FenceGeneration:     strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION")),
 		FenceContractSHA256: strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256")),
 		AllowInsecure:       allowInsecure,
-		CoreVersion:         "1.5.7", APIVersion: "0344",
+		CoreVersion:         strings.TrimSpace(env("XLH_LIGHTRAG_CORE_VERSION", "1.5.7")),
+		APIVersion:          strings.TrimSpace(env("XLH_LIGHTRAG_API_VERSION", "0344")),
 	}
 	parsed, parseErr := url.Parse(cfg.LightRAG.BaseURL)
 	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -543,14 +625,16 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	if !strings.HasPrefix(cfg.LightRAG.WorkingDirectory, "/") || strings.Contains(cfg.LightRAG.WorkingDirectory, "..") {
 		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_WORKING_DIR must be an absolute normalized path")
 	}
-	if !filepath.IsAbs(cfg.LightRAG.FencePath) || filepath.Clean(cfg.LightRAG.FencePath) != cfg.LightRAG.FencePath {
-		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_REBUILD_FENCE_DIR must be an absolute normalized path")
-	}
-	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`).MatchString(cfg.LightRAG.FenceGeneration) {
-		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_DEPLOYMENT_GENERATION is invalid")
-	}
-	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(cfg.LightRAG.FenceContractSHA256) {
-		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256 must be sha256 followed by 64 lowercase hexadecimal characters")
+	if cfg.LightRAG.FenceMode == "strict" {
+		if !filepath.IsAbs(cfg.LightRAG.FencePath) || filepath.Clean(cfg.LightRAG.FencePath) != cfg.LightRAG.FencePath {
+			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_REBUILD_FENCE_DIR must be an absolute normalized path")
+		}
+		if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`).MatchString(cfg.LightRAG.FenceGeneration) {
+			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_DEPLOYMENT_GENERATION is invalid")
+		}
+		if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(cfg.LightRAG.FenceContractSHA256) {
+			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256 must be sha256 followed by 64 lowercase hexadecimal characters")
+		}
 	}
 	if cfg.LightRAG.Timeout, err = positiveDuration("XLH_LIGHTRAG_TIMEOUT", "15s"); err != nil {
 		return AdvancedAIConfig{}, err
@@ -605,7 +689,7 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 }
 
 func loadRedis() (RedisConfig, error) {
-	allowInsecure, err := strconv.ParseBool(env("XLH_REDIS_ALLOW_INSECURE", "false"))
+	allowInsecure, err := strconv.ParseBool(env("XLH_REDIS_ALLOW_INSECURE", defaultAllowInsecure()))
 	if err != nil {
 		return RedisConfig{}, errors.New("XLH_REDIS_ALLOW_INSECURE must be true or false")
 	}
