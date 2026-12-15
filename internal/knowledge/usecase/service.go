@@ -169,9 +169,13 @@ func (s *Service) Graph(ctx context.Context, in entity.GraphInput) (entity.Graph
 		in.MaxDepth = 2
 	}
 	if in.MaxNodes == 0 {
-		in.MaxNodes = 60
+		if in.Label == "*" {
+			in.MaxNodes = 200
+		} else {
+			in.MaxNodes = 80
+		}
 	}
-	if utf8.RuneCountInString(in.Label) > 160 || in.MaxDepth < 1 || in.MaxDepth > 3 || in.MaxNodes < 1 || in.MaxNodes > 120 {
+	if utf8.RuneCountInString(in.Label) > 160 || in.MaxDepth < 1 || in.MaxDepth > 3 || in.MaxNodes < 1 || in.MaxNodes > 1000 {
 		return entity.GraphSnapshot{}, entity.ErrInvalidInput
 	}
 	return gp.Graph(ctx, in)

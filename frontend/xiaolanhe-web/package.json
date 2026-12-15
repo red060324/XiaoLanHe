@@ -10,8 +10,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "graphology": "^0.26.0",
+    "graphology-layout-forceatlas2": "^0.10.1",
+    "graphology-layout-noverlap": "^0.4.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "sigma": "^4.1.1",
     "streamdown": "^1.0.3"
   },
   "devDependencies": {

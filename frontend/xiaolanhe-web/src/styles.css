@@ -3599,394 +3599,628 @@ a.citation-source-card:hover {
   }
 }
 
-/* Knowledge Graph Visualizer */
-.xlh-graph-stage {
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 24px 20px 48px;
+/* Knowledge Graph Visualizer (Sigma.js WebGL + Floating Glassmorphism UI) */
+.xlh-kg-stage {
+  position: relative;
+  width: 100%;
+  height: calc(100vh - 64px);
+  min-height: 620px;
+  overflow: hidden;
+  background-color: #f8fafc;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.28) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.xlh-kg-stage.fullscreen {
+  height: 100vh;
+}
+
+.xlh-kg-canvas-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.xlh-kg-canvas-host:active {
+  cursor: grabbing;
+}
+
+.xlh-kg-overlay-status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  color: #334155;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.xlh-kg-overlay-status.error {
+  color: #b91c1c;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.xlh-kg-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid #cbd5e1;
+  border-top-color: #2563eb;
+  animation: xlh-kg-spin 0.75s linear infinite;
+}
+
+@keyframes xlh-kg-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Floating Top-Left Search & Presets */
+.xlh-kg-float-top-left {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.xlh-graph-header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 14px;
-}
-
-.xlh-graph-header h1 {
-  margin: 0;
-  font-size: 1.55rem;
-  color: #0f172a;
-}
-
-.xlh-graph-subtitle {
-  margin: 4px 0 0;
-  font-size: 0.88rem;
-  color: #64748b;
-}
-
-.xlh-graph-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
+  max-width: min(680px, calc(100vw - 32px));
+  pointer-events: none;
 }
 
-.xlh-graph-search-wrap {
+.xlh-kg-float-top-left > * {
+  pointer-events: auto;
+}
+
+.xlh-kg-search-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+}
+
+.xlh-kg-search-input-wrap {
   position: relative;
-  min-width: 250px;
+  flex: 1 1 220px;
+  min-width: 180px;
 }
 
-.xlh-graph-search-wrap input {
+.xlh-kg-search-input-wrap input {
   width: 100%;
-  height: 38px;
+  height: 34px;
   padding: 0 12px;
   border-radius: 10px;
   border: 1px solid #cbd5e1;
-  background: #ffffff;
-  font-size: 0.9rem;
+  background: rgba(255, 255, 255, 0.96);
   color: #0f172a;
+  font-size: 0.88rem;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.xlh-graph-suggestions {
+.xlh-kg-search-input-wrap input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.xlh-kg-suggestions {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 0;
   right: 0;
-  z-index: 30;
-  max-height: 260px;
+  max-height: 240px;
   overflow-y: auto;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14);
+  z-index: 40;
   padding: 4px;
 }
 
-.xlh-graph-suggestions button {
+.xlh-kg-suggestions button {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: #1e293b;
-  font-size: 0.86rem;
+  font-size: 0.85rem;
   cursor: pointer;
 }
 
-.xlh-graph-suggestions button:hover {
+.xlh-kg-suggestions button:hover {
   background: #eff6ff;
   color: #1d4ed8;
 }
 
-.xlh-graph-select {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.84rem;
-  color: #475569;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 10px;
-  padding: 0 10px;
-  height: 38px;
-}
-
-.xlh-graph-select select {
-  border: none;
-  background: transparent;
-  color: #0f172a;
-  font-size: 0.86rem;
-  outline: none;
-  cursor: pointer;
-}
-
-.xlh-graph-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.xlh-graph-pill {
-  padding: 6px 13px;
-  border-radius: 999px;
-  border: 1px solid #dbe4f0;
-  background: #ffffff;
-  color: #334155;
-  font-size: 0.84rem;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.xlh-graph-pill:hover {
-  border-color: #93c5fd;
-  color: #1d4ed8;
-}
-
-.xlh-graph-pill.active {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #ffffff;
-}
-
-.xlh-graph-workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 16px;
-  align-items: stretch;
-}
-
-.xlh-graph-canvas-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 16px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  min-height: 600px;
-  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
-}
-
-.xlh-graph-canvas-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid #f1f5f9;
-  background: #f8fafc;
-}
-
-.xlh-graph-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.xlh-graph-legend-item {
+.xlh-kg-select {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: #475569;
+  white-space: nowrap;
 }
 
-.xlh-graph-legend-item i {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  display: inline-block;
-}
-
-.xlh-graph-zoom-actions {
-  display: inline-flex;
-  gap: 6px;
-}
-
-.xlh-graph-zoom-actions button {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
+.xlh-kg-select select {
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 9px;
   border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #334155;
+  background: #fff;
+  color: #0f172a;
   font-size: 0.82rem;
   cursor: pointer;
 }
 
-.xlh-graph-zoom-actions button:hover {
-  background: #f1f5f9;
-}
-
-.xlh-graph-svg {
-  width: 100%;
-  height: 600px;
-  background: radial-gradient(circle at 50% 45%, #f8fbff 0%, #f1f5f9 100%);
-  cursor: grab;
-  user-select: none;
-  touch-action: none;
-}
-
-.xlh-graph-svg:active {
-  cursor: grabbing;
-}
-
-.xlh-graph-edge line {
-  stroke: #cbd5e1;
-  stroke-width: 1.4;
-  cursor: pointer;
-  transition: stroke 0.12s ease, opacity 0.12s ease;
-}
-
-.xlh-graph-edge.focused line {
-  stroke: #2563eb;
-  stroke-width: 2.2;
-}
-
-.xlh-graph-edge.dimmed {
-  opacity: 0.16;
-}
-
-.xlh-graph-edge-label {
-  font-size: 10px;
-  fill: #1e40af;
+.xlh-kg-submit-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: none;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.84rem;
   font-weight: 600;
-  pointer-events: none;
-}
-
-.xlh-graph-node {
   cursor: pointer;
-  transition: opacity 0.12s ease;
+  transition: background 0.15s ease;
 }
 
-.xlh-graph-node.dimmed {
-  opacity: 0.2;
+.xlh-kg-submit-btn:hover {
+  background: #1d4ed8;
 }
 
-.xlh-graph-node-label {
-  font-size: 11px;
-  fill: #1e293b;
+.xlh-kg-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xlh-kg-preset-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #334155;
+  font-size: 0.78rem;
   font-weight: 500;
-  pointer-events: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.xlh-graph-node.selected .xlh-graph-node-label {
-  fill: #0f172a;
-  font-weight: 700;
+.xlh-kg-preset-pill:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+  background: #eff6ff;
 }
 
-.xlh-graph-inspector {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 16px;
-  padding: 16px;
-  max-height: 650px;
-  overflow-y: auto;
-  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+.xlh-kg-preset-pill.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #fff;
 }
 
-.xlh-graph-inspector-body {
+/* Floating Top-Right Metrics & Type Legend */
+.xlh-kg-float-top-right {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 18;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 340px;
+  pointer-events: none;
 }
 
-.xlh-graph-inspector-head h2 {
-  margin: 8px 0 0;
-  font-size: 1.1rem;
+.xlh-kg-float-top-right > * {
+  pointer-events: auto;
+}
+
+.xlh-kg-metrics-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+  color: #334155;
+  font-size: 0.8rem;
+}
+
+.xlh-kg-truncated-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.xlh-kg-legend-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.xlh-kg-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #1e293b;
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.xlh-kg-legend-chip:hover {
+  border-color: #2563eb;
+}
+
+.xlh-kg-legend-chip.muted {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+.xlh-kg-legend-chip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.xlh-kg-legend-chip em {
+  font-style: normal;
+  color: #64748b;
+  font-size: 0.7rem;
+}
+
+/* Floating Bottom-Left Camera & Layout Dock */
+.xlh-kg-float-bottom-left {
+  position: absolute;
+  bottom: 18px;
+  left: 16px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.xlh-kg-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.09);
+}
+
+.xlh-kg-dock button {
+  height: 32px;
+  min-width: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: #1e293b;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.xlh-kg-dock button:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.xlh-kg-dock button.active {
+  background: #2563eb;
+  color: #fff;
+}
+
+.xlh-kg-dock-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(148, 163, 184, 0.35);
+  margin: 0 2px;
+}
+
+.xlh-kg-hint-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #64748b;
+  font-size: 0.76rem;
+}
+
+/* Floating Right Inspector Drawer */
+.xlh-kg-inspector {
+  position: absolute;
+  top: 76px;
+  right: 16px;
+  bottom: 18px;
+  width: min(350px, calc(100vw - 32px));
+  z-index: 25;
+  overflow-y: auto;
+  padding: 18px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.93);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.xlh-kg-inspector-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(255, 255, 255, 0.9);
+  color: #475569;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.xlh-kg-inspector-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.xlh-kg-inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 32px;
+}
+
+.xlh-kg-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.xlh-kg-degree-tag {
+  font-size: 0.76rem;
+  color: #64748b;
+}
+
+.xlh-kg-inspector h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.35;
   color: #0f172a;
   word-break: break-word;
 }
 
-.xlh-graph-type-badge {
-  display: inline-block;
-  padding: 3px 9px;
-  border-radius: 999px;
-  color: #ffffff;
-  font-size: 0.75rem;
-  font-weight: 600;
+.xlh-kg-inspector-desc {
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.6;
+  color: #334155;
+  white-space: pre-wrap;
 }
 
-.xlh-graph-inspector-actions {
+.xlh-kg-edge-keywords {
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.xlh-kg-inspector-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.xlh-kg-primary-btn,
+.xlh-kg-secondary-btn {
+  flex: 1;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.xlh-kg-primary-btn {
+  border: none;
+  background: #2563eb;
+  color: #fff;
+}
+
+.xlh-kg-primary-btn:hover {
+  background: #1d4ed8;
+}
+
+.xlh-kg-secondary-btn {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #1e293b;
+}
+
+.xlh-kg-secondary-btn:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.xlh-kg-neighbors h3 {
+  margin: 4px 0 8px;
+  font-size: 0.84rem;
+  color: #475569;
+}
+
+.xlh-kg-neighbors ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xlh-kg-neighbor-btn {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(248, 250, 252, 0.9);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.xlh-kg-neighbor-btn:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.xlh-kg-neighbor-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.xlh-kg-neighbor-title i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.xlh-kg-neighbor-rel {
+  font-size: 0.76rem;
+  color: #64748b;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Accessible Non-WebGL Fallback */
+.xlh-kg-fallback {
+  position: absolute;
+  inset: 140px 24px 80px;
+  z-index: 10;
+  overflow-y: auto;
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.xlh-kg-fallback-hint {
+  margin: 0 0 12px;
+  font-size: 0.85rem;
+  color: #475569;
+}
+
+.xlh-kg-fallback-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.xlh-graph-section h3 {
-  margin: 0 0 8px;
-  font-size: 0.85rem;
-  color: #475569;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-}
-
-.xlh-graph-desc-list {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 0.88rem;
-  line-height: 1.55;
-  color: #1e293b;
-}
-
-.xlh-graph-rel-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.xlh-graph-rel-item {
-  width: 100%;
-  text-align: left;
-  padding: 9px 11px;
-  border-radius: 10px;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.xlh-graph-rel-item:hover {
-  border-color: #93c5fd;
-  background: #eff6ff;
-}
-
-.xlh-graph-rel-top {
-  display: flex;
-  justify-content: space-between;
+.xlh-kg-fallback-chip {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.86rem;
-  color: #0f172a;
-}
-
-.xlh-graph-rel-top span {
-  font-size: 0.74rem;
-  color: #2563eb;
-  background: #dbeafe;
-  padding: 1px 7px;
+  gap: 6px;
+  padding: 6px 10px;
   border-radius: 999px;
-  white-space: nowrap;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #0f172a;
+  font-size: 0.82rem;
+  cursor: pointer;
 }
 
-.xlh-graph-rel-item p {
-  margin: 5px 0 0;
-  font-size: 0.8rem;
-  color: #475569;
-  line-height: 1.45;
+.xlh-kg-fallback-chip.active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
-.xlh-graph-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 420px;
-  padding: 24px;
-  text-align: center;
-  color: #64748b;
-  font-size: 0.92rem;
+.xlh-kg-fallback-chip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
 }
 
-.xlh-graph-muted {
-  color: #94a3b8;
-  font-size: 0.86rem;
-  margin: 0;
-}
-
-@media (max-width: 960px) {
-  .xlh-graph-workspace {
-    grid-template-columns: 1fr;
+@media (max-width: 900px) {
+  .xlh-kg-float-top-right {
+    display: none;
   }
-  .xlh-graph-svg {
-    height: 460px;
+  .xlh-kg-hint-pill {
+    display: none;
+  }
+  .xlh-kg-inspector {
+    top: auto;
+    height: 48%;
   }
 }

@@ -1,4 +1,8 @@
-import { FormEvent, PointerEvent, WheelEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Graph from 'graphology';
+import forceAtlas2 from 'graphology-layout-forceatlas2';
+import noverlap from 'graphology-layout-noverlap';
+import type Sigma from 'sigma';
 import {
   fetchKnowledgeGraph,
   fetchKnowledgeGraphLabels,
@@ -12,17 +16,36 @@ type KnowledgeGraphPageProps = {
   onAskAssistant: (prompt: string) => void;
 };
 
-type Point = { x: number; y: number };
+type NodeAttrs = {
+  x: number;
+  y: number;
+  size: number;
+  color: string;
+  label: string;
+  entityType: string;
+  description: string;
+  degree: number;
+};
+
+type EdgeAttrs = {
+  size: number;
+  color: string;
+  label: string;
+  description: string;
+  keywords: string;
+  weight: number;
+  rawId: string;
+};
 
 const QUICK_LABELS = [
+  { label: '*', title: '全局图谱' },
   { label: '黑神话：悟空', title: '黑神话：悟空' },
   { label: '艾尔登法环', title: '艾尔登法环' },
   { label: '博德之门3', title: '博德之门3' },
   { label: '赛博朋克 2077', title: '赛博朋克 2077' },
   { label: 'Apex Legends™', title: 'Apex 英雄' },
   { label: 'Counter-Strike 2', title: 'CS2' },
-  { label: 'Monster Hunter Wilds', title: '怪猎荒野' },
-  { label: '*', title: '全局图谱' }
+  { label: 'Monster Hunter Wilds', title: '怪猎荒野' }
 ] as const;
 
 const TYPE_COLORS: Record<string, string> = {
@@ -33,12 +56,38 @@ const TYPE_COLORS: Record<string, string> = {
   event: '#ea580c',
   location: '#16a34a',
   category: '#ca8a04',
-  concept: '#475569'
+  concept: '#475569',
+  data: '#0d9488',
+  method: '#4f46e5',
+  creature: '#be123c'
 };
 
-function colorForType(entityType: string): string {
+const TYPE_LABELS: Record<string, string> = {
+  content: '作品/内容',
+  organization: '组织/厂商',
+  person: '人物/角色',
+  artifact: '道具/载体',
+  event: '事件/版本',
+  location: '地点/区域',
+  category: '品类/标签',
+  concept: '概念/机制',
+  data: '数据/指标',
+  method: '玩法/系统',
+  creature: '生物/敌人'
+};
+
+function normalizeType(entityType: string): string {
   const key = (entityType || '').toLowerCase().trim();
-  return TYPE_COLORS[key] ?? '#3b82f6';
+  return key || 'concept';
+}
+
+function colorForType(entityType: string): string {
+  return TYPE_COLORS[normalizeType(entityType)] ?? '#3b82f6';
+}
+
+function displayType(entityType: string): string {
+  const key = normalizeType(entityType);
+  return TYPE_LABELS[key] ? `${TYPE_LABELS[key]} (${key})` : key;
 }
 
 function hashSeed(input: string): number {
@@ -50,599 +99,887 @@ function hashSeed(input: string): number {
   return Math.abs(h);
 }
 
-/**
- * Deterministic Fruchterman-Reingold force-directed layout so graphs render
- * cleanly on initial paint with zero external graph-engine bundle overhead.
- */
-function computeForceLayout(
+function supportsWebGL2(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    return Boolean(gl);
+  } catch {
+    return false;
+  }
+}
+
+function buildGraphologyGraph(
   nodes: KnowledgeGraphNode[],
   edges: KnowledgeGraphEdge[],
   centerLabel: string
-): Record<string, Point> {
-  const count = nodes.length;
-  const positions: Record<string, Point> = {};
-  if (count === 0) return positions;
+): Graph<NodeAttrs, EdgeAttrs> {
+  const graph = new Graph<NodeAttrs, EdgeAttrs>({ multi: false, type: 'undirected' });
+  const degreeMap = new Map<string, number>();
 
-  const width = 920;
-  const height = 600;
-  const cx = width / 2;
-  const cy = height / 2;
-  const radius = Math.min(width, height) * 0.34;
-
-  const xs = new Float64Array(count);
-  const ys = new Float64Array(count);
-  const indexById = new Map<string, number>();
-
-  nodes.forEach((node, idx) => {
-    indexById.set(node.id, idx);
-    if (centerLabel !== '*' && node.label.toLowerCase() === centerLabel.toLowerCase()) {
-      xs[idx] = cx;
-      ys[idx] = cy;
-    } else {
-      const angle = (2 * Math.PI * idx) / Math.max(1, count) + (hashSeed(node.id) % 17) * 0.01;
-      const ring = radius * (0.65 + ((hashSeed(node.label) % 100) / 100) * 0.45);
-      xs[idx] = cx + Math.cos(angle) * ring;
-      ys[idx] = cy + Math.sin(angle) * ring;
-    }
-  });
-
-  const edgePairs: Array<[number, number]> = [];
   for (const edge of edges) {
-    const u = indexById.get(edge.source);
-    const v = indexById.get(edge.target);
-    if (u !== undefined && v !== undefined && u !== v) {
-      edgePairs.push([u, v]);
-    }
+    if (edge.source === edge.target) continue;
+    degreeMap.set(edge.source, (degreeMap.get(edge.source) ?? 0) + 1);
+    degreeMap.set(edge.target, (degreeMap.get(edge.target) ?? 0) + 1);
   }
 
-  const area = width * height;
-  const k = Math.sqrt(area / Math.max(count, 1)) * 0.62;
-  const iterations = count > 80 ? 85 : 120;
-  const dx = new Float64Array(count);
-  const dy = new Float64Array(count);
-
-  for (let iter = 0; iter < iterations; iter += 1) {
-    dx.fill(0);
-    dy.fill(0);
-    const temp = (1 - iter / iterations) * 34 + 1.2;
-
-    for (let i = 0; i < count; i += 1) {
-      for (let j = i + 1; j < count; j += 1) {
-        let vx = xs[i] - xs[j];
-        let vy = ys[i] - ys[j];
-        let dist = Math.hypot(vx, vy);
-        if (dist < 0.01) {
-          vx = 0.5;
-          vy = 0.5;
-          dist = 0.71;
-        }
-        const repulse = (k * k) / dist;
-        const fx = (vx / dist) * repulse;
-        const fy = (vy / dist) * repulse;
-        dx[i] += fx;
-        dy[i] += fy;
-        dx[j] -= fx;
-        dy[j] -= fy;
-      }
-    }
-
-    for (const [u, v] of edgePairs) {
-      const vx = xs[u] - xs[v];
-      const vy = ys[u] - ys[v];
-      const dist = Math.max(0.01, Math.hypot(vx, vy));
-      const attract = (dist * dist) / (k * 1.15);
-      const fx = (vx / dist) * attract;
-      const fy = (vy / dist) * attract;
-      dx[u] -= fx;
-      dy[u] -= fy;
-      dx[v] += fx;
-      dy[v] += fy;
-    }
-
-    for (let i = 0; i < count; i += 1) {
-      dx[i] += (cx - xs[i]) * 0.045;
-      dy[i] += (cy - ys[i]) * 0.045;
-      const disp = Math.max(0.01, Math.hypot(dx[i], dy[i]));
-      const step = Math.min(disp, temp);
-      xs[i] = Math.min(width - 48, Math.max(48, xs[i] + (dx[i] / disp) * step));
-      ys[i] = Math.min(height - 42, Math.max(42, ys[i] + (dy[i] / disp) * step));
-    }
-  }
+  const count = Math.max(nodes.length, 1);
+  const spread = Math.sqrt(count) * 14;
 
   nodes.forEach((node, idx) => {
-    positions[node.id] = { x: Math.round(xs[idx] * 10) / 10, y: Math.round(ys[idx] * 10) / 10 };
+    if (graph.hasNode(node.id)) return;
+    const degree = degreeMap.get(node.id) ?? 0;
+    const isCenter = centerLabel !== '*' && node.label.toLowerCase() === centerLabel.toLowerCase();
+    const angle = (2 * Math.PI * idx) / count + (hashSeed(node.id) % 19) * 0.015;
+    const radius = isCenter ? 0 : spread * (0.28 + ((hashSeed(node.label) % 100) / 100) * 0.72);
+    const size = isCenter
+      ? Math.max(18, Math.min(24, 12 + Math.sqrt(degree) * 2.4))
+      : Math.max(6, Math.min(20, 5.5 + Math.sqrt(degree) * 2.2));
+
+    graph.addNode(node.id, {
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius,
+      size,
+      color: colorForType(node.entityType),
+      label: node.label || node.id,
+      entityType: normalizeType(node.entityType),
+      description: (node.descriptions ?? []).join('\n\n'),
+      degree
+    });
   });
-  return positions;
+
+  edges.forEach((edge, idx) => {
+    if (edge.source === edge.target) return;
+    if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) return;
+    if (graph.hasEdge(edge.source, edge.target)) return;
+    const weight = edge.weight > 0 ? edge.weight : 1;
+    graph.addEdgeWithKey(edge.id || `edge-${idx}`, edge.source, edge.target, {
+      size: Math.max(0.9, Math.min(2.6, 0.8 + Math.log1p(weight) * 0.45)),
+      color: '#cbd5e1',
+      label: edge.keywords || '',
+      description: edge.description || '',
+      keywords: edge.keywords || '',
+      weight,
+      rawId: edge.id || `edge-${idx}`
+    });
+  });
+
+  if (graph.order > 1) {
+    const inferred = forceAtlas2.inferSettings(graph);
+    const iterations = graph.order > 300 ? 90 : graph.order > 120 ? 120 : 150;
+    forceAtlas2.assign(graph, {
+      iterations,
+      settings: {
+        ...inferred,
+        gravity: graph.order > 200 ? 1.15 : 0.9,
+        scalingRatio: graph.order > 200 ? 5.5 : 10,
+        strongGravityMode: false,
+        barnesHutOptimize: graph.order > 100,
+        barnesHutTheta: 0.6,
+        slowDown: 2
+      }
+    });
+    noverlap.assign(graph, {
+      maxIterations: 60,
+      settings: {
+        margin: 8,
+        ratio: 1.12,
+        expansion: 1.08
+      }
+    });
+  }
+
+  return graph;
 }
 
-export default function KnowledgeGraphPage({
+export function KnowledgeGraphPage({
   initialLabel,
   onInitialLabelConsumed,
   onAskAssistant
 }: KnowledgeGraphPageProps) {
-  const [activeLabel, setActiveLabel] = useState(initialLabel?.trim() || '黑神话：悟空');
-  const [searchInput, setSearchInput] = useState(initialLabel?.trim() || '黑神话：悟空');
+  const [activeLabel, setActiveLabel] = useState(initialLabel?.trim() || '*');
+  const [searchInput, setSearchInput] = useState(initialLabel?.trim() || '*');
   const [maxDepth, setMaxDepth] = useState(2);
-  const [maxNodes, setMaxNodes] = useState(60);
+  const [maxNodes, setMaxNodes] = useState(initialLabel?.trim() && initialLabel.trim() !== '*' ? 80 : 600);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+
   const [nodes, setNodes] = useState<KnowledgeGraphNode[]>([]);
   const [edges, setEdges] = useState<KnowledgeGraphEdge[]>([]);
   const [isTruncated, setIsTruncated] = useState(false);
-  const [labels, setLabels] = useState<string[]>([]);
-  const [totalLabels, setTotalLabels] = useState(0);
-  const [showSuggestions, setShowSuggestions] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [positions, setPositions] = useState<Record<string, Point>>({});
+
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
+  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(() => new Set());
+  const [layoutRunning, setLayoutRunning] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [webglReady, setWebglReady] = useState<boolean>(() => supportsWebGL2());
 
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const dragRef = useRef<
-    | { kind: 'node'; id: string; startX: number; startY: number; origX: number; origY: number }
-    | { kind: 'pan'; startX: number; startY: number; origX: number; origY: number }
-    | null
-  >(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const sigmaRef = useRef<Sigma<NodeAttrs, EdgeAttrs> | null>(null);
+  const graphRef = useRef<Graph<NodeAttrs, EdgeAttrs> | null>(null);
+  const layoutRafRef = useRef<number | null>(null);
+
+  const hoveredNodeRef = useRef<string | null>(null);
+  const selectedNodeIdRef = useRef<string | null>(null);
+  const selectedEdgeIdRef = useRef<string | null>(null);
+  const hiddenTypesRef = useRef<Set<string>>(hiddenTypes);
+
+  selectedNodeIdRef.current = selectedNodeId;
+  selectedEdgeIdRef.current = selectedEdgeId;
+  hiddenTypesRef.current = hiddenTypes;
+
+  const nodeMap = useMemo(() => {
+    const map = new Map<string, KnowledgeGraphNode>();
+    for (const node of nodes) {
+      map.set(node.id, node);
+    }
+    return map;
+  }, [nodes]);
+
+  const edgeMap = useMemo(() => {
+    const map = new Map<string, KnowledgeGraphEdge>();
+    edges.forEach((edge, idx) => {
+      map.set(edge.id || `edge-${idx}`, edge);
+    });
+    return map;
+  }, [edges]);
+
+  const typeStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const node of nodes) {
+      const key = normalizeType(node.entityType);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [nodes]);
+
+  const loadGraph = useCallback(async (label: string, depth: number, limit: number, signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    setLayoutRunning(false);
+    try {
+      const snapshot = await fetchKnowledgeGraph(label, depth, limit, signal);
+      setNodes(snapshot.nodes ?? []);
+      setEdges(snapshot.edges ?? []);
+      setIsTruncated(Boolean(snapshot.isTruncated));
+      setSelectedEdgeId(null);
+      setHiddenTypes(new Set());
+      if (label !== '*') {
+        const matched = (snapshot.nodes ?? []).find(
+          (item) => item.label.toLowerCase() === label.toLowerCase()
+        );
+        setSelectedNodeId(matched?.id ?? null);
+      } else {
+        setSelectedNodeId(null);
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return;
+      setError((err as Error).message || '知识图谱加载失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (initialLabel && initialLabel.trim()) {
-      const next = initialLabel.trim();
-      setActiveLabel(next);
-      setSearchInput(next);
-      onInitialLabelConsumed?.();
+    if (!initialLabel) return;
+    const trimmed = initialLabel.trim();
+    if (!trimmed) return;
+    setActiveLabel(trimmed);
+    setSearchInput(trimmed);
+    if (trimmed !== '*') {
+      setMaxNodes(120);
     }
+    onInitialLabelConsumed?.();
   }, [initialLabel, onInitialLabelConsumed]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchKnowledgeGraphLabels(searchInput === '*' ? '' : searchInput, 40, controller.signal)
-      .then((res) => {
-        setLabels(res.items);
-        setTotalLabels(res.totalCount);
-      })
-      .catch(() => {
-        // Ignore transient label-autocomplete cancellations.
-      });
+    void loadGraph(activeLabel, maxDepth, maxNodes, controller.signal);
     return () => controller.abort();
-  }, [searchInput]);
+  }, [activeLabel, maxDepth, maxNodes, loadGraph]);
 
   useEffect(() => {
+    const query = searchInput.trim();
+    if (!showSuggestions) return;
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    setSelectedEdgeId(null);
-    void fetchKnowledgeGraph(activeLabel, maxDepth, maxNodes, controller.signal)
-      .then((res) => {
-        setNodes(res.nodes);
-        setEdges(res.edges);
-        setIsTruncated(res.isTruncated);
-        setPositions(computeForceLayout(res.nodes, res.edges, activeLabel));
-        setTransform({ x: 0, y: 0, scale: 1 });
-        const focus =
-          res.nodes.find((n) => n.label.toLowerCase() === activeLabel.toLowerCase()) ??
-          res.nodes[0] ??
-          null;
-        setSelectedNodeId(focus ? focus.id : null);
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : '知识图谱加载失败');
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+    const timer = window.setTimeout(() => {
+      fetchKnowledgeGraphLabels(query === '*' ? '' : query, 24, controller.signal)
+        .then((res) => setSuggestions(res.items ?? []))
+        .catch(() => {});
+    }, 160);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchInput, showSuggestions]);
+
+  // Mount & update Sigma.js WebGL renderer whenever nodes/edges change.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    if (layoutRafRef.current !== null) {
+      window.cancelAnimationFrame(layoutRafRef.current);
+      layoutRafRef.current = null;
+    }
+    if (sigmaRef.current) {
+      sigmaRef.current.kill();
+      sigmaRef.current = null;
+    }
+
+    const graph = buildGraphologyGraph(nodes, edges, activeLabel);
+    graphRef.current = graph;
+
+    if (!supportsWebGL2() || nodes.length === 0) {
+      setWebglReady(supportsWebGL2());
+      return;
+    }
+
+    let cancelled = false;
+    let sigma: Sigma<NodeAttrs, EdgeAttrs> | null = null;
+
+    void (async () => {
+      try {
+        const { default: SigmaCtor } = await import('sigma');
+        if (cancelled || !containerRef.current) return;
+        sigma = new SigmaCtor<NodeAttrs, EdgeAttrs>(graph, containerRef.current, {
+          settings: {
+            renderLabels: true,
+            renderEdgeLabels: false,
+            enableEdgeEvents: true,
+            enableNodeDrag: true,
+            labelDensity: 0.08,
+            labelGridCellSize: 64,
+            labelRenderedSizeThreshold: 6,
+            minCameraRatio: 0.04,
+            maxCameraRatio: 8,
+            stagePadding: 56,
+            zoomDuration: 180,
+            zoomingRatio: 1.45,
+            allowInvalidContainer: true
+          },
+          nodeReducer: (nodeKey, data, attrs) => {
+            if (hiddenTypesRef.current.has(attrs.entityType)) {
+              return { visibility: 'hidden' };
+            }
+            const focusId = hoveredNodeRef.current ?? selectedNodeIdRef.current;
+            if (!focusId || !graph.hasNode(focusId)) {
+              return data;
+            }
+            if (nodeKey === focusId) {
+              return {
+                ...data,
+                size: data.size * 1.28,
+                zIndex: 20,
+                highlighted: true,
+                labelVisibility: 'visible',
+                backdropVisibility: 'visible'
+              };
+            }
+            if (graph.areNeighbors(focusId, nodeKey)) {
+              return {
+                ...data,
+                size: data.size * 1.1,
+                zIndex: 10,
+                opacity: 1,
+                labelVisibility: 'visible'
+              };
+            }
+            return {
+              ...data,
+              color: '#cbd5e1',
+              opacity: 0.18,
+              zIndex: 0,
+              labelVisibility: 'hidden'
+            };
+          },
+          edgeReducer: (edgeKey, data, _attrs) => {
+            const [source, target] = graph.extremities(edgeKey);
+            const sourceType = graph.getNodeAttribute(source, 'entityType');
+            const targetType = graph.getNodeAttribute(target, 'entityType');
+            if (hiddenTypesRef.current.has(sourceType) || hiddenTypesRef.current.has(targetType)) {
+              return { visibility: 'hidden' };
+            }
+            if (selectedEdgeIdRef.current === edgeKey) {
+              return {
+                ...data,
+                color: '#1d4ed8',
+                size: 3,
+                opacity: 1,
+                zIndex: 15,
+                labelVisibility: 'visible'
+              };
+            }
+            const focusId = hoveredNodeRef.current ?? selectedNodeIdRef.current;
+            if (!focusId || !graph.hasNode(focusId)) {
+              return data;
+            }
+            if (source === focusId || target === focusId) {
+              return {
+                ...data,
+                color: '#2563eb',
+                size: 2.1,
+                opacity: 0.92,
+                zIndex: 10
+              };
+            }
+            return {
+              ...data,
+              color: '#e2e8f0',
+              opacity: 0.06,
+              zIndex: 0
+            };
+          }
+        });
+      } catch {
+        if (!cancelled) setWebglReady(false);
+        return;
+      }
+
+      if (cancelled || !sigma) {
+        sigma?.kill();
+        return;
+      }
+
+      const activeSigma = sigma;
+      setWebglReady(true);
+      sigmaRef.current = activeSigma;
+
+      activeSigma.on('clickNode', ({ node }) => {
+        setSelectedNodeId(node);
+        setSelectedEdgeId(null);
       });
-    return () => controller.abort();
-  }, [activeLabel, maxDepth, maxNodes]);
 
-  const degreeById = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const edge of edges) {
-      map.set(edge.source, (map.get(edge.source) ?? 0) + 1);
-      map.set(edge.target, (map.get(edge.target) ?? 0) + 1);
+      activeSigma.on('doubleClickNode', ({ node, preventSigmaDefault }) => {
+        preventSigmaDefault();
+        const target = graph.getNodeAttribute(node, 'label');
+        if (target) {
+          setActiveLabel(target);
+          setSearchInput(target);
+          setMaxNodes((prev) => (prev > 150 ? 120 : prev));
+        }
+      });
+
+      activeSigma.on('clickEdge', ({ edge }) => {
+        setSelectedEdgeId(edge);
+        setSelectedNodeId(null);
+      });
+
+      activeSigma.on('clickStage', () => {
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+      });
+
+      activeSigma.on('enterNode', ({ node }) => {
+        hoveredNodeRef.current = node;
+        if (containerRef.current) containerRef.current.style.cursor = 'pointer';
+        activeSigma.scheduleRefresh({ skipIndexation: true });
+      });
+
+      activeSigma.on('leaveNode', () => {
+        hoveredNodeRef.current = null;
+        if (containerRef.current) containerRef.current.style.cursor = 'grab';
+        activeSigma.scheduleRefresh({ skipIndexation: true });
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+      if (layoutRafRef.current !== null) {
+        window.cancelAnimationFrame(layoutRafRef.current);
+        layoutRafRef.current = null;
+      }
+      if (sigma) {
+        sigma.kill();
+      }
+      if (sigmaRef.current === sigma) {
+        sigmaRef.current = null;
+      }
+    };
+  }, [nodes, edges, activeLabel]);
+
+  // Refresh reducers when selection or hidden types change.
+  useEffect(() => {
+    sigmaRef.current?.scheduleRefresh({ skipIndexation: true });
+  }, [selectedNodeId, selectedEdgeId, hiddenTypes]);
+
+  // Optional live ForceAtlas2 layout loop (Play / Pause).
+  useEffect(() => {
+    if (!layoutRunning) {
+      if (layoutRafRef.current !== null) {
+        window.cancelAnimationFrame(layoutRafRef.current);
+        layoutRafRef.current = null;
+      }
+      return;
     }
-    return map;
-  }, [edges]);
-
-  const nodeById = useMemo(() => {
-    const map = new Map<string, KnowledgeGraphNode>();
-    for (const node of nodes) map.set(node.id, node);
-    return map;
-  }, [nodes]);
-
-  const activeHighlightId = hoveredNodeId ?? selectedNodeId;
-  const neighborSet = useMemo(() => {
-    const set = new Set<string>();
-    if (!activeHighlightId) return set;
-    set.add(activeHighlightId);
-    for (const edge of edges) {
-      if (edge.source === activeHighlightId) set.add(edge.target);
-      if (edge.target === activeHighlightId) set.add(edge.source);
+    const graph = graphRef.current;
+    const sigma = sigmaRef.current;
+    if (!graph || !sigma || graph.order < 2) {
+      setLayoutRunning(false);
+      return;
     }
-    return set;
-  }, [activeHighlightId, edges]);
 
-  const selectedNode = selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null;
-  const selectedEdge = selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null;
+    let steps = 0;
+    const maxLiveSteps = 220;
+    const settings = {
+      ...forceAtlas2.inferSettings(graph),
+      gravity: 1,
+      scalingRatio: graph.order > 200 ? 6 : 10,
+      barnesHutOptimize: graph.order > 100,
+      slowDown: 3
+    };
 
-  const selectedNodeEdges = useMemo(() => {
+    const tick = () => {
+      if (!sigmaRef.current || !graphRef.current) return;
+      forceAtlas2.assign(graphRef.current, { iterations: 2, settings });
+      sigmaRef.current.refresh();
+      steps += 1;
+      if (steps < maxLiveSteps) {
+        layoutRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        setLayoutRunning(false);
+      }
+    };
+
+    layoutRafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (layoutRafRef.current !== null) {
+        window.cancelAnimationFrame(layoutRafRef.current);
+        layoutRafRef.current = null;
+      }
+    };
+  }, [layoutRunning]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      window.setTimeout(() => sigmaRef.current?.resize(true), 80);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
+  const selectedEdge = selectedEdgeId ? edgeMap.get(selectedEdgeId) ?? null : null;
+
+  const selectedNeighbors = useMemo(() => {
     if (!selectedNode) return [];
-    return edges.filter((e) => e.source === selectedNode.id || e.target === selectedNode.id);
-  }, [edges, selectedNode]);
+    const list: Array<{ edge: KnowledgeGraphEdge; peer: KnowledgeGraphNode }> = [];
+    for (const edge of edges) {
+      if (edge.source === selectedNode.id) {
+        const peer = nodeMap.get(edge.target);
+        if (peer) list.push({ edge, peer });
+      } else if (edge.target === selectedNode.id) {
+        const peer = nodeMap.get(edge.source);
+        if (peer) list.push({ edge, peer });
+      }
+    }
+    return list;
+  }, [selectedNode, edges, nodeMap]);
 
-  const entityTypesPresent = useMemo(() => {
-    const set = new Set<string>();
-    for (const node of nodes) set.add(node.entityType || 'concept');
-    return Array.from(set).slice(0, 7);
-  }, [nodes]);
+  function focusNodeInCamera(nodeId: string) {
+    setSelectedNodeId(nodeId);
+    setSelectedEdgeId(null);
+    const sigma = sigmaRef.current;
+    if (!sigma) return;
+    const displayData = sigma.getNodeDisplayData(nodeId);
+    if (!displayData) return;
+    const camera = sigma.getCamera();
+    void camera.animate(
+      {
+        x: displayData.x,
+        y: displayData.y,
+        ratio: Math.min(camera.ratio, 0.32)
+      },
+      { duration: 360 }
+    );
+  }
+
+  function handleZoomIn() {
+    void sigmaRef.current?.getCamera().zoomIn({ factor: 1.45, duration: 220 });
+  }
+
+  function handleZoomOut() {
+    void sigmaRef.current?.getCamera().zoomOut({ factor: 1.45, duration: 220 });
+  }
+
+  function handleFitView() {
+    void sigmaRef.current?.getCamera().reset({ duration: 280 });
+  }
+
+  function handleNoverlap() {
+    const graph = graphRef.current;
+    const sigma = sigmaRef.current;
+    if (!graph || !sigma || graph.order < 2) return;
+    setLayoutRunning(false);
+    noverlap.assign(graph, {
+      maxIterations: 80,
+      settings: { margin: 10, ratio: 1.15, expansion: 1.1 }
+    });
+    sigma.refresh();
+  }
+
+  function handleToggleFullscreen() {
+    const el = stageRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      void el.requestFullscreen?.();
+    } else {
+      void document.exitFullscreen?.();
+    }
+  }
+
+  function handleToggleType(entityType: string) {
+    setHiddenTypes((prev) => {
+      const next = new Set(prev);
+      if (next.has(entityType)) {
+        next.delete(entityType);
+      } else {
+        next.add(entityType);
+      }
+      return next;
+    });
+  }
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
-    const target = searchInput.trim() || '*';
+    const next = searchInput.trim() || '*';
     setShowSuggestions(false);
-    setActiveLabel(target);
+    // If the searched entity is already in the current graph, fly camera directly to it.
+    if (next !== '*') {
+      const inCurrent = nodes.find((n) => n.label.toLowerCase() === next.toLowerCase());
+      if (inCurrent && sigmaRef.current) {
+        focusNodeInCamera(inCurrent.id);
+        return;
+      }
+    }
+    setActiveLabel(next);
   }
 
-  function handleCanvasWheel(event: WheelEvent<SVGSVGElement>) {
-    event.preventDefault();
-    const delta = event.deltaY < 0 ? 1.12 : 0.89;
-    setTransform((cur) => ({
-      ...cur,
-      scale: Math.min(2.6, Math.max(0.45, Number((cur.scale * delta).toFixed(3))))
-    }));
-  }
-
-  function handleCanvasPointerDown(event: PointerEvent<SVGSVGElement>) {
-    if ((event.target as HTMLElement)?.dataset?.graphNode) return;
-    dragRef.current = {
-      kind: 'pan',
-      startX: event.clientX,
-      startY: event.clientY,
-      origX: transform.x,
-      origY: transform.y
-    };
-  }
-
-  function handleNodePointerDown(event: PointerEvent<SVGGElement>, nodeId: string) {
-    event.stopPropagation();
-    const pt = positions[nodeId];
-    if (!pt) return;
-    dragRef.current = {
-      kind: 'node',
-      id: nodeId,
-      startX: event.clientX,
-      startY: event.clientY,
-      origX: pt.x,
-      origY: pt.y
-    };
-    setSelectedNodeId(nodeId);
-    setSelectedEdgeId(null);
-  }
-
-  function handlePointerMove(event: PointerEvent<SVGSVGElement>) {
-    const drag = dragRef.current;
-    if (!drag) return;
-    const dx = (event.clientX - drag.startX) / transform.scale;
-    const dy = (event.clientY - drag.startY) / transform.scale;
-    if (drag.kind === 'pan') {
-      setTransform((cur) => ({ ...cur, x: drag.origX + dx, y: drag.origY + dy }));
+  function handlePickLabel(label: string) {
+    setSearchInput(label);
+    setActiveLabel(label);
+    setShowSuggestions(false);
+    if (label === '*') {
+      setMaxNodes((prev) => (prev < 600 ? 600 : prev));
     } else {
-      setPositions((cur) => ({
-        ...cur,
-        [drag.id]: { x: drag.origX + dx, y: drag.origY + dy }
-      }));
+      setMaxNodes((prev) => (prev > 150 ? 120 : prev));
     }
   }
 
-  function handlePointerUp() {
-    dragRef.current = null;
-  }
-
   return (
-    <section className="page-stage xlh-graph-stage" aria-label="知识图谱探索">
-      <div className="xlh-graph-header">
-        <div>
-          <h1>游戏知识图谱</h1>
-          <p className="xlh-graph-subtitle">
-            实时读取 LightRAG × PostgreSQL (Apache AGE) 实体与关系网络 · 当前子图 {nodes.length} 节点 / {edges.length} 关系
-            {totalLabels > 0 ? ` · 全库共 ${totalLabels} 个实体` : ''}
-            {isTruncated ? '（已按节点上限截断）' : ''}
-          </p>
-        </div>
+    <section
+      ref={stageRef}
+      className={`xlh-kg-stage${isFullscreen ? ' fullscreen' : ''}`}
+      aria-label="知识图谱"
+    >
+      {/* Full-viewport Sigma.js WebGL Canvas */}
+      <div className="xlh-kg-canvas-host" ref={containerRef} data-testid="kg-sigma-container" />
 
-        <form className="xlh-graph-controls" onSubmit={handleSearchSubmit}>
-          <div className="xlh-graph-search-wrap">
+      {/* Loading / Error / Empty Overlays */}
+      {loading && (
+        <div className="xlh-kg-overlay-status" role="status">
+          <span className="xlh-kg-spinner" />
+          正在加载 LightRAG 知识图谱并执行 ForceAtlas2 布局...
+        </div>
+      )}
+
+      {!loading && error && (
+        <div className="xlh-kg-overlay-status error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {!loading && !error && nodes.length === 0 && (
+        <div className="xlh-kg-overlay-status">
+          未找到实体「{activeLabel}」的关联图谱，请切换其他游戏或选择「全局图谱」。
+        </div>
+      )}
+
+      {/* Accessible Non-WebGL Fallback List (for headless/jsdom tests or unsupported GPUs) */}
+      {!loading && !error && nodes.length > 0 && !webglReady && (
+        <div className="xlh-kg-fallback" data-testid="kg-fallback-list">
+          <p className="xlh-kg-fallback-hint">
+            当前环境未启用 WebGL2，已切换为实体清单视图（共 {nodes.length} 个实体 · {edges.length} 条关系）：
+          </p>
+          <div className="xlh-kg-fallback-chips">
+            {nodes.slice(0, 60).map((node) => (
+              <button
+                key={node.id}
+                type="button"
+                className={`xlh-kg-fallback-chip${selectedNodeId === node.id ? ' active' : ''}`}
+                onClick={() => {
+                  setSelectedNodeId(node.id);
+                  setSelectedEdgeId(null);
+                }}
+              >
+                <i style={{ backgroundColor: colorForType(node.entityType) }} />
+                {node.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Top-Left Floating Glassmorphism Control Bar */}
+      <div className="xlh-kg-float-top-left">
+        <form className="xlh-kg-search-bar" onSubmit={handleSearchSubmit}>
+          <div className="xlh-kg-search-input-wrap">
             <input
-              type="search"
+              type="text"
               value={searchInput}
-              placeholder="搜索实体（如 黑神话：悟空、RTX 2060、*）"
-              aria-label="搜索图谱实体"
               onFocus={() => setShowSuggestions(true)}
-              onBlur={() => setTimeout(() => setShowSuggestions(false), 160)}
-              onChange={(e) => setSearchInput(e.target.value)}
+              onBlur={() => window.setTimeout(() => setShowSuggestions(false), 180)}
+              onChange={(event) => {
+                setSearchInput(event.target.value);
+                setShowSuggestions(true);
+              }}
+              placeholder="搜索实体（如 黑神话：悟空、魂系、* 全局）..."
+              aria-label="实体搜索"
             />
-            {showSuggestions && labels.length > 0 ? (
-              <div className="xlh-graph-suggestions" role="listbox" aria-label="实体候选">
-                {labels.slice(0, 12).map((item) => (
+            {showSuggestions && suggestions.length > 0 && (
+              <div className="xlh-kg-suggestions" role="listbox">
+                {suggestions.map((item) => (
                   <button
                     key={item}
                     type="button"
-                    role="option"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setSearchInput(item);
-                      setActiveLabel(item);
-                      setShowSuggestions(false);
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      handlePickLabel(item);
                     }}
                   >
                     {item}
                   </button>
                 ))}
               </div>
-            ) : null}
+            )}
           </div>
 
-          <label className="xlh-graph-select">
+          <label className="xlh-kg-select" aria-label="跳数">
             <span>跳数</span>
-            <select aria-label="探索跳数" value={maxDepth} onChange={(e) => setMaxDepth(Number(e.target.value))}>
+            <select value={maxDepth} onChange={(event) => setMaxDepth(Number(event.target.value))}>
               <option value={1}>1 跳</option>
               <option value={2}>2 跳</option>
               <option value={3}>3 跳</option>
             </select>
           </label>
 
-          <label className="xlh-graph-select">
-            <span>节点</span>
-            <select aria-label="最大节点数" value={maxNodes} onChange={(e) => setMaxNodes(Number(e.target.value))}>
-              <option value={30}>30</option>
+          <label className="xlh-kg-select" aria-label="节点上限">
+            <span>上限</span>
+            <select value={maxNodes} onChange={(event) => setMaxNodes(Number(event.target.value))}>
               <option value={60}>60</option>
-              <option value={100}>100</option>
+              <option value={150}>150</option>
+              <option value={300}>300</option>
+              <option value={600}>600</option>
+              <option value={1000}>1000</option>
             </select>
           </label>
 
-          <button type="submit" className="primary-btn">查看图谱</button>
+          <button type="submit" className="xlh-kg-submit-btn">
+            定位
+          </button>
         </form>
+
+        <div className="xlh-kg-presets" aria-label="热门游戏图谱">
+          {QUICK_LABELS.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className={`xlh-kg-preset-pill${activeLabel === item.label ? ' active' : ''}`}
+              onClick={() => handlePickLabel(item.label)}
+            >
+              {item.title}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="xlh-graph-pills" role="toolbar" aria-label="热门游戏图谱快捷入口">
-        {QUICK_LABELS.map((item) => (
+      {/* Top-Right Floating Metrics & Entity-Type Filter Legend */}
+      <div className="xlh-kg-float-top-right">
+        <div className="xlh-kg-metrics-pill">
+          <strong>{nodes.length}</strong> 实体 · <strong>{edges.length}</strong> 关系
+          {isTruncated && <span className="xlh-kg-truncated-tag">已截断</span>}
+        </div>
+        {typeStats.length > 0 && (
+          <div className="xlh-kg-legend-chips" aria-label="实体类型筛选">
+            {typeStats.slice(0, 8).map(([entityType, count]) => {
+              const hidden = hiddenTypes.has(entityType);
+              return (
+                <button
+                  key={entityType}
+                  type="button"
+                  className={`xlh-kg-legend-chip${hidden ? ' muted' : ''}`}
+                  onClick={() => handleToggleType(entityType)}
+                  title={hidden ? '点击显示该类型' : '点击隐藏该类型'}
+                >
+                  <i style={{ backgroundColor: colorForType(entityType) }} />
+                  <span>{TYPE_LABELS[entityType] ?? entityType}</span>
+                  <em>{count}</em>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-Left Floating LightRAG-Style Camera & Layout Dock */}
+      <div className="xlh-kg-float-bottom-left">
+        <div className="xlh-kg-dock" role="toolbar" aria-label="图谱画布控制">
+          <button type="button" onClick={handleZoomIn} title="放大 (+)" aria-label="放大">
+            +
+          </button>
+          <button type="button" onClick={handleZoomOut} title="缩小 (-)" aria-label="缩小">
+            −
+          </button>
+          <button type="button" onClick={handleFitView} title="适配画布" aria-label="适配画布">
+            适配
+          </button>
+          <span className="xlh-kg-dock-sep" />
           <button
-            key={item.label}
             type="button"
-            className={`xlh-graph-pill ${activeLabel === item.label ? 'active' : ''}`}
+            className={layoutRunning ? 'active' : ''}
+            onClick={() => setLayoutRunning((prev) => !prev)}
+            title="运行/暂停 ForceAtlas2 实时力导向"
+          >
+            {layoutRunning ? '暂停布局' : '力导向'}
+          </button>
+          <button type="button" onClick={handleNoverlap} title="防节点重叠微调">
+            防重叠
+          </button>
+          <button type="button" onClick={handleToggleFullscreen} title="全屏切换">
+            {isFullscreen ? '退出全屏' : '全屏'}
+          </button>
+        </div>
+        <div className="xlh-kg-hint-pill">
+          滚轮以指针为中心缩放 · 拖拽画布或节点 · 双击节点深入
+        </div>
+      </div>
+
+      {/* Right Floating Glassmorphism Inspector Drawer */}
+      {(selectedNode || selectedEdge) && (
+        <aside className="xlh-kg-inspector" aria-label="实体与关系详情">
+          <button
+            type="button"
+            className="xlh-kg-inspector-close"
+            aria-label="关闭详情"
             onClick={() => {
-              setSearchInput(item.label);
-              setActiveLabel(item.label);
+              setSelectedNodeId(null);
+              setSelectedEdgeId(null);
             }}
           >
-            {item.title}
+            ×
           </button>
-        ))}
-      </div>
 
-      {error ? <div className="error-banner" role="alert">{error}</div> : null}
-
-      <div className="xlh-graph-workspace">
-        <div className="xlh-graph-canvas-card">
-          <div className="xlh-graph-canvas-toolbar">
-            <div className="xlh-graph-legend">
-              {entityTypesPresent.map((type) => (
-                <span key={type} className="xlh-graph-legend-item">
-                  <i style={{ background: colorForType(type) }} />
-                  {type}
+          {selectedNode && (
+            <>
+              <div className="xlh-kg-inspector-head">
+                <span
+                  className="xlh-kg-type-badge"
+                  style={{ backgroundColor: colorForType(selectedNode.entityType) }}
+                >
+                  {displayType(selectedNode.entityType)}
                 </span>
-              ))}
-            </div>
-            <div className="xlh-graph-zoom-actions">
-              <button
-                type="button"
-                aria-label="放大"
-                onClick={() => setTransform((c) => ({ ...c, scale: Math.min(2.6, c.scale * 1.2) }))}
-              >
-                +
-              </button>
-              <button
-                type="button"
-                aria-label="缩小"
-                onClick={() => setTransform((c) => ({ ...c, scale: Math.max(0.45, c.scale * 0.85) }))}
-              >
-                −
-              </button>
-              <button type="button" onClick={() => setTransform({ x: 0, y: 0, scale: 1 })}>
-                重置视图
-              </button>
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="xlh-graph-empty">正在加载知识图谱…</div>
-          ) : nodes.length === 0 ? (
-            <div className="xlh-graph-empty">
-              未找到与「{activeLabel}」匹配的图谱实体，可尝试切换上方热门游戏或选择「全局图谱」。
-            </div>
-          ) : (
-            <svg
-              ref={svgRef}
-              className="xlh-graph-svg"
-              viewBox="0 0 920 600"
-              role="img"
-              aria-label={`${activeLabel} 知识图谱画布`}
-              onWheel={handleCanvasWheel}
-              onPointerDown={handleCanvasPointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={handlePointerUp}
-            >
-              <g transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}>
-                {edges.map((edge) => {
-                  const p1 = positions[edge.source];
-                  const p2 = positions[edge.target];
-                  if (!p1 || !p2) return null;
-                  const isFocused =
-                    selectedEdgeId === edge.id ||
-                    (activeHighlightId !== null &&
-                      (edge.source === activeHighlightId || edge.target === activeHighlightId));
-                  const dimmed = activeHighlightId !== null && !isFocused;
-                  const midX = (p1.x + p2.x) / 2;
-                  const midY = (p1.y + p2.y) / 2;
-                  return (
-                    <g
-                      key={edge.id || `${edge.source}-${edge.target}`}
-                      className={`xlh-graph-edge ${isFocused ? 'focused' : ''} ${dimmed ? 'dimmed' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedEdgeId(edge.id);
-                        setSelectedNodeId(null);
-                      }}
-                    >
-                      <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} />
-                      {isFocused && edge.keywords ? (
-                        <text x={midX} y={midY - 4} textAnchor="middle" className="xlh-graph-edge-label">
-                          {edge.keywords.slice(0, 14)}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                })}
-
-                {nodes.map((node) => {
-                  const pt = positions[node.id];
-                  if (!pt) return null;
-                  const deg = degreeById.get(node.id) ?? 1;
-                  const r = Math.min(24, 9 + Math.sqrt(deg) * 3.1);
-                  const isSelected = selectedNodeId === node.id;
-                  const isCenter =
-                    activeLabel !== '*' && node.label.toLowerCase() === activeLabel.toLowerCase();
-                  const dimmed = activeHighlightId !== null && !neighborSet.has(node.id);
-                  return (
-                    <g
-                      key={node.id}
-                      data-graph-node="true"
-                      className={`xlh-graph-node ${isSelected ? 'selected' : ''} ${dimmed ? 'dimmed' : ''}`}
-                      transform={`translate(${pt.x}, ${pt.y})`}
-                      onPointerDown={(e) => handleNodePointerDown(e, node.id)}
-                      onMouseEnter={() => setHoveredNodeId(node.id)}
-                      onMouseLeave={() => setHoveredNodeId(null)}
-                    >
-                      <circle
-                        r={r}
-                        fill={colorForType(node.entityType)}
-                        stroke={isSelected || isCenter ? '#0f172a' : '#ffffff'}
-                        strokeWidth={isSelected || isCenter ? 3 : 2}
-                      />
-                      <text y={r + 14} textAnchor="middle" className="xlh-graph-node-label">
-                        {node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label}
-                      </text>
-                    </g>
-                  );
-                })}
-              </g>
-            </svg>
-          )}
-        </div>
-
-        <aside className="xlh-graph-inspector" aria-label="图谱节点与关系详情">
-          {selectedNode ? (
-            <div className="xlh-graph-inspector-body">
-              <div className="xlh-graph-inspector-head">
-                <span className="xlh-graph-type-badge" style={{ background: colorForType(selectedNode.entityType) }}>
-                  {selectedNode.entityType}
-                </span>
-                <h2>{selectedNode.label}</h2>
+                <span className="xlh-kg-degree-tag">{selectedNeighbors.length} 条关联</span>
               </div>
+              <h2>{selectedNode.label}</h2>
+              <p className="xlh-kg-inspector-desc">
+                {(selectedNode.descriptions ?? []).filter(Boolean).join('\n\n') ||
+                  '该实体暂未提供详细摘要。'}
+              </p>
 
-              <div className="xlh-graph-inspector-actions">
+              <div className="xlh-kg-inspector-actions">
                 <button
                   type="button"
-                  className="primary-btn"
-                  onClick={() => onAskAssistant(`结合知识库详细说明「${selectedNode.label}」的核心信息、关联机制或配置要点`)}
+                  className="xlh-kg-primary-btn"
+                  onClick={() =>
+                    onAskAssistant(`基于站内知识库和图谱关系，帮我详细介绍「${selectedNode.label}」的核心特点、玩法关联和值得关注的内容。`)
+                  }
                 >
                   问小蓝盒
                 </button>
-                {activeLabel !== selectedNode.label ? (
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={() => {
-                      setSearchInput(selectedNode.label);
-                      setActiveLabel(selectedNode.label);
-                    }}
-                  >
-                    以此为中心展开
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  className="xlh-kg-secondary-btn"
+                  onClick={() => handlePickLabel(selectedNode.label)}
+                >
+                  以此为中心展开
+                </button>
               </div>
 
-              <div className="xlh-graph-section">
-                <h3>实体百科描述</h3>
-                {selectedNode.descriptions.length === 0 ? (
-                  <p className="xlh-graph-muted">暂无详细描述</p>
-                ) : (
-                  <ul className="xlh-graph-desc-list">
-                    {selectedNode.descriptions.map((desc, idx) => (
-                      <li key={idx}>{desc}</li>
+              {selectedNeighbors.length > 0 && (
+                <div className="xlh-kg-neighbors">
+                  <h3>关联实体（{selectedNeighbors.length}）</h3>
+                  <ul>
+                    {selectedNeighbors.slice(0, 24).map(({ edge, peer }) => (
+                      <li key={`${edge.id}-${peer.id}`}>
+                        <button
+                          type="button"
+                          className="xlh-kg-neighbor-btn"
+                          onClick={() => focusNodeInCamera(peer.id)}
+                        >
+                          <span className="xlh-kg-neighbor-title">
+                            <i style={{ backgroundColor: colorForType(peer.entityType) }} />
+                            {peer.label}
+                          </span>
+                          {(edge.description || edge.keywords) && (
+                            <span className="xlh-kg-neighbor-rel">
+                              {edge.description || edge.keywords}
+                            </span>
+                          )}
+                        </button>
+                      </li>
                     ))}
                   </ul>
-                )}
-              </div>
-
-              <div className="xlh-graph-section">
-                <h3>关联关系（{selectedNodeEdges.length}）</h3>
-                {selectedNodeEdges.length === 0 ? (
-                  <p className="xlh-graph-muted">当前子图内暂无相连关系</p>
-                ) : (
-                  <div className="xlh-graph-rel-list">
-                    {selectedNodeEdges.map((edge) => {
-                      const otherId = edge.source === selectedNode.id ? edge.target : edge.source;
-                      const other = nodeById.get(otherId);
-                      return (
-                        <button
-                          key={edge.id || `${edge.source}-${edge.target}`}
-                          type="button"
-                          className="xlh-graph-rel-item"
-                          onClick={() => {
-                            setSelectedNodeId(otherId);
-                            setSelectedEdgeId(null);
-                          }}
-                        >
-                          <div className="xlh-graph-rel-top">
-                            <strong>{other?.label ?? otherId}</strong>
-                            {edge.keywords ? <span>{edge.keywords}</span> : null}
-                          </div>
-                          {edge.description ? <p>{edge.description}</p> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : selectedEdge ? (
-            <div className="xlh-graph-inspector-body">
-              <div className="xlh-graph-inspector-head">
-                <span className="xlh-graph-type-badge" style={{ background: '#0f172a' }}>关系边</span>
-                <h2>
-                  {nodeById.get(selectedEdge.source)?.label ?? selectedEdge.source} →{' '}
-                  {nodeById.get(selectedEdge.target)?.label ?? selectedEdge.target}
-                </h2>
-              </div>
-              {selectedEdge.keywords ? (
-                <div className="xlh-graph-section">
-                  <h3>关系关键词</h3>
-                  <p>{selectedEdge.keywords}</p>
                 </div>
-              ) : null}
-              <div className="xlh-graph-section">
-                <h3>关系说明</h3>
-                <p>{selectedEdge.description || '暂无关系描述'}</p>
+              )}
+            </>
+          )}
+
+          {!selectedNode && selectedEdge && (
+            <>
+              <div className="xlh-kg-inspector-head">
+                <span className="xlh-kg-type-badge" style={{ backgroundColor: '#2563eb' }}>
+                  实体关系
+                </span>
+                <span className="xlh-kg-degree-tag">权重 {selectedEdge.weight || 1}</span>
               </div>
-            </div>
-          ) : (
-            <div className="xlh-graph-empty">点击左侧任意节点或连线，查看实体百科与关联关系。</div>
+              <h2>
+                {nodeMap.get(selectedEdge.source)?.label ?? selectedEdge.source} ↔{' '}
+                {nodeMap.get(selectedEdge.target)?.label ?? selectedEdge.target}
+              </h2>
+              {selectedEdge.keywords && (
+                <div className="xlh-kg-edge-keywords">{selectedEdge.keywords}</div>
+              )}
+              <p className="xlh-kg-inspector-desc">
+                {selectedEdge.description || '暂无关系描述。'}
+              </p>
+              <div className="xlh-kg-inspector-actions">
+                <button
+                  type="button"
+                  className="xlh-kg-secondary-btn"
+                  onClick={() => focusNodeInCamera(selectedEdge.source)}
+                >
+                  聚焦起点
+                </button>
+                <button
+                  type="button"
+                  className="xlh-kg-secondary-btn"
+                  onClick={() => focusNodeInCamera(selectedEdge.target)}
+                >
+                  聚焦终点
+                </button>
+              </div>
+            </>
           )}
         </aside>
-      </div>
+      )}
     </section>
   );
 }
+
+export default KnowledgeGraphPage;

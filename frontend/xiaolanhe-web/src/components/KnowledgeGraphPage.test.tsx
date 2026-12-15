@@ -1,7 +1,12 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import KnowledgeGraphPage from './KnowledgeGraphPage';
 import * as api from '../lib/api';
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>();
@@ -57,5 +62,42 @@ describe('KnowledgeGraphPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '问小蓝盒' }));
     expect(onAskAssistant).toHaveBeenCalledWith(expect.stringContaining('黑神话：悟空'));
+  });
+
+  it('defaults to global graph with 600 max nodes and switches presets cleanly', async () => {
+    vi.mocked(api.fetchKnowledgeGraphLabels).mockResolvedValue({
+      items: ['黑神话：悟空', '艾尔登法环'],
+      totalCount: 2
+    });
+    vi.mocked(api.fetchKnowledgeGraph).mockResolvedValue({
+      label: '*',
+      isTruncated: false,
+      nodes: [
+        {
+          id: 'n1',
+          label: '艾尔登法环',
+          entityType: 'content',
+          descriptions: ['FromSoftware 开放世界动作 RPG。']
+        }
+      ],
+      edges: []
+    });
+
+    render(<KnowledgeGraphPage onAskAssistant={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.fetchKnowledgeGraph).toHaveBeenCalledWith('*', 2, 600, expect.any(AbortSignal));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '博德之门3' }));
+
+    await waitFor(() => {
+      expect(api.fetchKnowledgeGraph).toHaveBeenLastCalledWith(
+        '博德之门3',
+        2,
+        120,
+        expect.any(AbortSignal)
+      );
+    });
   });
 });

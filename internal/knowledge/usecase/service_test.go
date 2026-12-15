@@ -50,10 +50,54 @@ func TestCreatePreservesSafeSourceKeyOnProviderFailure(t *testing.T) {
 	}
 }
 
+func TestServiceGraphBoundsAndDefaults(t *testing.T) {
+	provider := &graphProviderFake{}
+	service := NewService(provider)
+
+	if _, err := service.Graph(context.Background(), entity.GraphInput{}); err != nil {
+		t.Fatalf("default global graph err=%v", err)
+	}
+	if provider.lastGraphIn.Label != "*" || provider.lastGraphIn.MaxDepth != 2 || provider.lastGraphIn.MaxNodes != 200 {
+		t.Fatalf("global defaults=%+v", provider.lastGraphIn)
+	}
+
+	if _, err := service.Graph(context.Background(), entity.GraphInput{Label: "黑神话：悟空"}); err != nil {
+		t.Fatalf("named label default err=%v", err)
+	}
+	if provider.lastGraphIn.MaxNodes != 80 {
+		t.Fatalf("named label default max_nodes=%d, want 80", provider.lastGraphIn.MaxNodes)
+	}
+
+	if _, err := service.Graph(context.Background(), entity.GraphInput{Label: "*", MaxDepth: 2, MaxNodes: 1000}); err != nil {
+		t.Fatalf("max_nodes=1000 err=%v", err)
+	}
+	if provider.lastGraphIn.MaxNodes != 1000 {
+		t.Fatalf("max_nodes=%d, want 1000", provider.lastGraphIn.MaxNodes)
+	}
+
+	if _, err := service.Graph(context.Background(), entity.GraphInput{Label: "*", MaxDepth: 2, MaxNodes: 1001}); !errors.Is(err, entity.ErrInvalidInput) {
+		t.Fatalf("max_nodes=1001 err=%v, want ErrInvalidInput", err)
+	}
+}
+
 type providerFake struct {
 	text        string
 	searchCalls int
 	createErr   error
+}
+
+type graphProviderFake struct {
+	providerFake
+	lastGraphIn entity.GraphInput
+}
+
+func (g *graphProviderFake) GraphLabels(context.Context) ([]string, error) {
+	return []string{"黑神话：悟空"}, nil
+}
+
+func (g *graphProviderFake) Graph(_ context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	g.lastGraphIn = in
+	return entity.GraphSnapshot{Label: in.Label}, nil
 }
 
 func (*providerFake) Health(context.Context) (entity.Health, error) { return entity.Health{}, nil }
