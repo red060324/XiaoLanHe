@@ -64,9 +64,9 @@ describe('KnowledgeGraphPage', () => {
     expect(onAskAssistant).toHaveBeenCalledWith(expect.stringContaining('黑神话：悟空'));
   });
 
-  it('defaults to global graph with 600 max nodes and switches presets cleanly', async () => {
+  it('defaults to global graph with 150 max nodes and loads dynamic popular labels', async () => {
     vi.mocked(api.fetchKnowledgeGraphLabels).mockResolvedValue({
-      items: ['黑神话：悟空', '艾尔登法环'],
+      items: ['黑神话：悟空', '赛博朋克2077'],
       totalCount: 2
     });
     vi.mocked(api.fetchKnowledgeGraph).mockResolvedValue({
@@ -86,16 +86,17 @@ describe('KnowledgeGraphPage', () => {
     render(<KnowledgeGraphPage onAskAssistant={vi.fn()} />);
 
     await waitFor(() => {
-      expect(api.fetchKnowledgeGraph).toHaveBeenCalledWith('*', 2, 600, expect.any(AbortSignal));
+      expect(api.fetchKnowledgeGraph).toHaveBeenCalledWith('*', 2, 150, expect.any(AbortSignal));
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '博德之门3' }));
+    const presetBtn = await screen.findByRole('button', { name: '赛博朋克2077' });
+    fireEvent.click(presetBtn);
 
     await waitFor(() => {
       expect(api.fetchKnowledgeGraph).toHaveBeenLastCalledWith(
-        '博德之门3',
+        '赛博朋克2077',
         2,
-        120,
+        150,
         expect.any(AbortSignal)
       );
     });

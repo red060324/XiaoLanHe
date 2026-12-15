@@ -46,10 +46,17 @@ func (p *graphFakeProvider) Graph(_ context.Context, in entity.GraphInput) (enti
 	return out, nil
 }
 
-type noopGraphAuth struct{}
+type graphAuthStub struct{}
 
-func (noopGraphAuth) Authenticate(context.Context, string) (auth.Principal, error) {
-	return auth.Principal{}, auth.ErrUnauthenticated
+func (graphAuthStub) Authenticate(_ context.Context, token string) (auth.Principal, error) {
+	switch token {
+	case "admin-token":
+		return auth.Principal{UserID: 1, Role: auth.RoleAdmin}, nil
+	case "user-token":
+		return auth.Principal{UserID: 2, Role: auth.RoleUser}, nil
+	default:
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
 }
 
 func TestGraphHTTPEndpoints(t *testing.T) {
@@ -62,11 +69,20 @@ func TestGraphHTTPEndpoints(t *testing.T) {
 			Edges: []entity.GraphEdge{},
 		},
 	}
-	h := NewHTTP(knowledge.NewService(prov), noopGraphAuth{}, "http://localhost:8080")
+	h := NewHTTP(knowledge.NewService(prov), graphAuthStub{}, "http://localhost:8080")
 	r := server.Default()
 	h.Register(r)
 
-	wLabels := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph/labels?q=%E9%BB%91%E7%A5%9E%E8%AF%9D&limit=10", nil)
+	if w := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph/labels", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status=%d, want 401", w.Code)
+	}
+	userCookie := ut.Header{Key: "Cookie", Value: "xlh_session=user-token"}
+	if w := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph", nil, userCookie); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin status=%d, want 403", w.Code)
+	}
+
+	adminCookie := ut.Header{Key: "Cookie", Value: "xlh_session=admin-token"}
+	wLabels := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph/labels?q=%E9%BB%91%E7%A5%9E%E8%AF%9D&limit=10", nil, adminCookie)
 	if wLabels.Code != http.StatusOK {
 		t.Fatalf("labels status=%d body=%s", wLabels.Code, wLabels.Body.String())
 	}
@@ -78,12 +94,12 @@ func TestGraphHTTPEndpoints(t *testing.T) {
 		t.Fatalf("unexpected labelsResp=%+v err=%v", labelsResp, err)
 	}
 
-	wGraph := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?label=%E9%BB%91%E7%A5%9E%E8%AF%9D%EF%BC%9A%E6%82%9F%E7%A9%BA&maxDepth=2&maxNodes=30", nil)
+	wGraph := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?label=%E9%BB%91%E7%A5%9E%E8%AF%9D%EF%BC%9A%E6%82%9F%E7%A9%BA&maxDepth=2&maxNodes=30", nil, adminCookie)
 	if wGraph.Code != http.StatusOK {
 		t.Fatalf("graph status=%d body=%s", wGraph.Code, wGraph.Body.String())
 	}
 
-	wBad := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?maxDepth=9", nil)
+	wBad := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?maxDepth=9", nil, adminCookie)
 	if wBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for maxDepth=9, got %d", wBad.Code)
 	}

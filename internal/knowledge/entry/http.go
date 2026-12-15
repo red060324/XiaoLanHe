@@ -44,9 +44,9 @@ func newHTTPWithSearchAdmission(service *knowledge.Service, authenticator httpau
 }
 func (h *HTTP) Register(router *server.Hertz) {
 	router.GET("/api/knowledge/search", h.search)
-	router.GET("/api/knowledge/graph/labels", h.graphLabels)
-	router.GET("/api/knowledge/graph", h.graph)
 	adminRead := router.Group("/api", httpauth.RequireRole(h.auth, auth.RoleAdmin))
+	adminRead.GET("/knowledge/graph/labels", h.graphLabels)
+	adminRead.GET("/knowledge/graph", h.graph)
 	adminRead.GET("/admin/knowledge/tracks/:trackId", h.track)
 	adminRead.GET("/admin/knowledge/documents", h.list)
 	write := router.Group("/api", httpauth.RequireOrigin(h.origin), httpauth.RequireRole(h.auth, auth.RoleAdmin))
@@ -125,24 +125,13 @@ func validPublicSearchFilter(value string, maxLength int) bool {
 }
 
 func (h *HTTP) graphLabels(ctx context.Context, c *app.RequestContext) {
+	principal, _ := httpauth.Principal(c)
 	limit, err := knowledgepresenter.PositiveInt(string(c.Query("limit")))
 	if err != nil {
 		h.writeError(ctx, c, "graph_labels", err)
 		return
 	}
-	release, retryAfter, err := h.searchAdmission.acquire(ctx)
-	if err != nil {
-		if errors.Is(err, entity.ErrCapacity) {
-			c.Header("Retry-After", strconv.FormatInt(retryAfterSeconds(retryAfter), 10))
-		} else if errors.Is(err, context.Canceled) {
-			httpx.WriteError(c, consts.StatusRequestTimeout, "request_cancelled", "request was cancelled", nil)
-			return
-		}
-		h.writeError(ctx, c, "graph_labels", err)
-		return
-	}
-	defer release()
-	items, total, err := h.service.GraphLabels(ctx, strings.TrimSpace(string(c.Query("q"))), limit)
+	items, total, err := h.service.GraphLabels(ctx, principal, strings.TrimSpace(string(c.Query("q"))), limit)
 	if err != nil {
 		h.writeError(ctx, c, "graph_labels", err)
 		return
@@ -151,6 +140,7 @@ func (h *HTTP) graphLabels(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *HTTP) graph(ctx context.Context, c *app.RequestContext) {
+	principal, _ := httpauth.Principal(c)
 	maxDepth, err := knowledgepresenter.PositiveInt(string(c.Query("maxDepth")))
 	if err != nil {
 		h.writeError(ctx, c, "graph", err)
@@ -161,19 +151,7 @@ func (h *HTTP) graph(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "graph", err)
 		return
 	}
-	release, retryAfter, err := h.searchAdmission.acquire(ctx)
-	if err != nil {
-		if errors.Is(err, entity.ErrCapacity) {
-			c.Header("Retry-After", strconv.FormatInt(retryAfterSeconds(retryAfter), 10))
-		} else if errors.Is(err, context.Canceled) {
-			httpx.WriteError(c, consts.StatusRequestTimeout, "request_cancelled", "request was cancelled", nil)
-			return
-		}
-		h.writeError(ctx, c, "graph", err)
-		return
-	}
-	defer release()
-	snapshot, err := h.service.Graph(ctx, entity.GraphInput{
+	snapshot, err := h.service.Graph(ctx, principal, entity.GraphInput{
 		Label:    strings.TrimSpace(string(c.Query("label"))),
 		MaxDepth: maxDepth,
 		MaxNodes: maxNodes,

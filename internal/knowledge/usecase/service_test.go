@@ -53,29 +53,44 @@ func TestCreatePreservesSafeSourceKeyOnProviderFailure(t *testing.T) {
 func TestServiceGraphBoundsAndDefaults(t *testing.T) {
 	provider := &graphProviderFake{}
 	service := NewService(provider)
+	admin := auth.Principal{UserID: 1, Role: auth.RoleAdmin}
 
-	if _, err := service.Graph(context.Background(), entity.GraphInput{}); err != nil {
+	if _, _, err := service.GraphLabels(context.Background(), auth.Principal{}, "", 10); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("unauthenticated graph labels err=%v", err)
+	}
+	if _, err := service.Graph(context.Background(), auth.Principal{UserID: 2, Role: auth.RoleUser}, entity.GraphInput{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-admin graph err=%v", err)
+	}
+
+	if _, err := service.Graph(context.Background(), admin, entity.GraphInput{}); err != nil {
 		t.Fatalf("default global graph err=%v", err)
 	}
 	if provider.lastGraphIn.Label != "*" || provider.lastGraphIn.MaxDepth != 2 || provider.lastGraphIn.MaxNodes != 200 {
 		t.Fatalf("global defaults=%+v", provider.lastGraphIn)
 	}
 
-	if _, err := service.Graph(context.Background(), entity.GraphInput{Label: "黑神话：悟空"}); err != nil {
+	if _, err := service.Graph(context.Background(), admin, entity.GraphInput{Label: "黑神话：悟空"}); err != nil {
 		t.Fatalf("named label default err=%v", err)
 	}
 	if provider.lastGraphIn.MaxNodes != 80 {
 		t.Fatalf("named label default max_nodes=%d, want 80", provider.lastGraphIn.MaxNodes)
 	}
 
-	if _, err := service.Graph(context.Background(), entity.GraphInput{Label: "*", MaxDepth: 2, MaxNodes: 1000}); err != nil {
+	if _, err := service.Graph(context.Background(), admin, entity.GraphInput{Label: "赛博朋克 2077"}); err != nil {
+		t.Fatalf("normalized label fallback err=%v", err)
+	}
+	if provider.lastGraphIn.Label != "赛博朋克2077" {
+		t.Fatalf("normalized label=%q, want 赛博朋克2077", provider.lastGraphIn.Label)
+	}
+
+	if _, err := service.Graph(context.Background(), admin, entity.GraphInput{Label: "*", MaxDepth: 2, MaxNodes: 1000}); err != nil {
 		t.Fatalf("max_nodes=1000 err=%v", err)
 	}
 	if provider.lastGraphIn.MaxNodes != 1000 {
 		t.Fatalf("max_nodes=%d, want 1000", provider.lastGraphIn.MaxNodes)
 	}
 
-	if _, err := service.Graph(context.Background(), entity.GraphInput{Label: "*", MaxDepth: 2, MaxNodes: 1001}); !errors.Is(err, entity.ErrInvalidInput) {
+	if _, err := service.Graph(context.Background(), admin, entity.GraphInput{Label: "*", MaxDepth: 2, MaxNodes: 1001}); !errors.Is(err, entity.ErrInvalidInput) {
 		t.Fatalf("max_nodes=1001 err=%v, want ErrInvalidInput", err)
 	}
 }
@@ -92,11 +107,14 @@ type graphProviderFake struct {
 }
 
 func (g *graphProviderFake) GraphLabels(context.Context) ([]string, error) {
-	return []string{"黑神话：悟空"}, nil
+	return []string{"黑神话：悟空", "赛博朋克2077"}, nil
 }
 
 func (g *graphProviderFake) Graph(_ context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
 	g.lastGraphIn = in
+	if in.Label == "赛博朋克2077" {
+		return entity.GraphSnapshot{Label: in.Label, Nodes: []entity.GraphNode{{ID: "1", Label: "赛博朋克2077"}}}, nil
+	}
 	return entity.GraphSnapshot{Label: in.Label}, nil
 }
 

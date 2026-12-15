@@ -37,16 +37,7 @@ type EdgeAttrs = {
   rawId: string;
 };
 
-const QUICK_LABELS = [
-  { label: '*', title: '全局图谱' },
-  { label: '黑神话：悟空', title: '黑神话：悟空' },
-  { label: '艾尔登法环', title: '艾尔登法环' },
-  { label: '博德之门3', title: '博德之门3' },
-  { label: '赛博朋克 2077', title: '赛博朋克 2077' },
-  { label: 'Apex Legends™', title: 'Apex 英雄' },
-  { label: 'Counter-Strike 2', title: 'CS2' },
-  { label: 'Monster Hunter Wilds', title: '怪猎荒野' }
-] as const;
+const DEFAULT_GLOBAL_NODES = 150;
 
 const TYPE_COLORS: Record<string, string> = {
   content: '#2563eb',
@@ -202,7 +193,10 @@ export function KnowledgeGraphPage({
   const [activeLabel, setActiveLabel] = useState(initialLabel?.trim() || '*');
   const [searchInput, setSearchInput] = useState(initialLabel?.trim() || '*');
   const [maxDepth, setMaxDepth] = useState(2);
-  const [maxNodes, setMaxNodes] = useState(initialLabel?.trim() && initialLabel.trim() !== '*' ? 80 : 600);
+  const [maxNodes, setMaxNodes] = useState(
+    initialLabel?.trim() && initialLabel.trim() !== '*' ? 80 : DEFAULT_GLOBAL_NODES
+  );
+  const [popularLabels, setPopularLabels] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
@@ -304,6 +298,14 @@ export function KnowledgeGraphPage({
     void loadGraph(activeLabel, maxDepth, maxNodes, controller.signal);
     return () => controller.abort();
   }, [activeLabel, maxDepth, maxNodes, loadGraph]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchKnowledgeGraphLabels('', 12, controller.signal)
+      .then((res) => setPopularLabels((res.items ?? []).filter((item) => item && item !== '*').slice(0, 8)))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const query = searchInput.trim();
@@ -668,7 +670,7 @@ export function KnowledgeGraphPage({
     setActiveLabel(label);
     setShowSuggestions(false);
     if (label === '*') {
-      setMaxNodes((prev) => (prev < 600 ? 600 : prev));
+      setMaxNodes((prev) => (prev < DEFAULT_GLOBAL_NODES ? DEFAULT_GLOBAL_NODES : prev));
     } else {
       setMaxNodes((prev) => (prev > 150 ? 120 : prev));
     }
@@ -787,15 +789,22 @@ export function KnowledgeGraphPage({
           </button>
         </form>
 
-        <div className="xlh-kg-presets" aria-label="热门游戏图谱">
-          {QUICK_LABELS.map((item) => (
+        <div className="xlh-kg-presets" aria-label="图谱实体快捷入口">
+          <button
+            type="button"
+            className={`xlh-kg-preset-pill${activeLabel === '*' ? ' active' : ''}`}
+            onClick={() => handlePickLabel('*')}
+          >
+            全局图谱
+          </button>
+          {popularLabels.map((item) => (
             <button
-              key={item.label}
+              key={item}
               type="button"
-              className={`xlh-kg-preset-pill${activeLabel === item.label ? ' active' : ''}`}
-              onClick={() => handlePickLabel(item.label)}
+              className={`xlh-kg-preset-pill${activeLabel === item ? ' active' : ''}`}
+              onClick={() => handlePickLabel(item)}
             >
-              {item.title}
+              {item}
             </button>
           ))}
         </div>

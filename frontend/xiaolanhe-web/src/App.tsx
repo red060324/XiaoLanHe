@@ -711,9 +711,11 @@ export default function App() {
             <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
               <span className="nav-icon"><IconGamepad /></span><span className="nav-label">游戏库</span>
             </button>
-            <button className={`nav-item ${view === 'graph' ? 'active' : ''}`} aria-current={view === 'graph' ? "page" : undefined} type="button" aria-label="知识图谱" onClick={() => navigate('graph')}>
-              <span className="nav-icon" aria-hidden="true">◈</span><span className="nav-label">知识图谱</span>
-            </button>
+            {user?.role === 'admin' ? (
+              <button className={`nav-item ${view === 'graph' ? 'active' : ''}`} aria-current={view === 'graph' ? "page" : undefined} type="button" aria-label="知识图谱" onClick={() => navigate('graph')}>
+                <span className="nav-icon" aria-hidden="true">◈</span><span className="nav-label">知识图谱</span>
+              </button>
+            ) : null}
             {COMMERCE_UI_ENABLED ? (
               <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
                 <span className="nav-icon">%</span><span className="nav-label">优惠商店</span>
@@ -928,16 +930,18 @@ export default function App() {
                               <IconPenLine />
                               <span>发帖讨论</span>
                             </button>
-                            <button
-                              type="button"
-                              className="secondary-btn"
-                              onClick={() => {
-                                setPendingGraphLabel(selectedGame.name);
-                                navigate('graph');
-                              }}
-                            >
-                              <span>查看图谱</span>
-                            </button>
+                            {user?.role === 'admin' ? (
+                              <button
+                                type="button"
+                                className="secondary-btn"
+                                onClick={() => {
+                                  setPendingGraphLabel(selectedGame.name);
+                                  navigate('graph');
+                                }}
+                              >
+                                <span>查看图谱</span>
+                              </button>
+                            ) : null}
                           </div>
                         </div>
                         <p className="game-detail-summary">{selectedGame.description || selectedGame.summary}</p>
@@ -1010,13 +1014,24 @@ export default function App() {
         ) : null}
 
         {view === 'graph' ? (
-          <Suspense fallback={<section className="page-stage"><p className="empty-state">正在加载知识图谱…</p></section>}>
-            <KnowledgeGraphPage
-              initialLabel={pendingGraphLabel}
-              onInitialLabelConsumed={() => setPendingGraphLabel('')}
-              onAskAssistant={askInDrawer}
-            />
-          </Suspense>
+          user?.role === 'admin' ? (
+            <Suspense fallback={<section className="page-stage"><p className="empty-state">正在加载知识图谱…</p></section>}>
+              <KnowledgeGraphPage
+                initialLabel={pendingGraphLabel}
+                onInitialLabelConsumed={() => setPendingGraphLabel('')}
+                onAskAssistant={askInDrawer}
+              />
+            </Suspense>
+          ) : (
+            <section className="page-stage">
+              <div className="empty-state">
+                <p>知识图谱仅对管理员开放，请使用管理员账号登录后访问。</p>
+                <button type="button" className="primary-btn" onClick={() => navigate('account')}>
+                  前往账号登录
+                </button>
+              </div>
+            </section>
+          )
         ) : null}
 
         {view === 'community' ? (

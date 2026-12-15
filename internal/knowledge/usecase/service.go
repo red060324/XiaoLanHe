@@ -122,7 +122,10 @@ func (s *Service) Delete(ctx context.Context, principal auth.Principal, document
 	return s.provider.Delete(ctx, documentID)
 }
 
-func (s *Service) GraphLabels(ctx context.Context, query string, limit int) ([]string, int, error) {
+func (s *Service) GraphLabels(ctx context.Context, principal auth.Principal, query string, limit int) ([]string, int, error) {
+	if err := authorizeAdmin(principal); err != nil {
+		return nil, 0, err
+	}
 	gp, ok := s.provider.(GraphProvider)
 	if !ok {
 		return nil, 0, entity.ErrUnavailable
@@ -156,7 +159,10 @@ func (s *Service) GraphLabels(ctx context.Context, query string, limit int) ([]s
 	return filtered, total, nil
 }
 
-func (s *Service) Graph(ctx context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+func (s *Service) Graph(ctx context.Context, principal auth.Principal, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	if err := authorizeAdmin(principal); err != nil {
+		return entity.GraphSnapshot{}, err
+	}
 	gp, ok := s.provider.(GraphProvider)
 	if !ok {
 		return entity.GraphSnapshot{}, entity.ErrUnavailable
@@ -178,7 +184,44 @@ func (s *Service) Graph(ctx context.Context, in entity.GraphInput) (entity.Graph
 	if utf8.RuneCountInString(in.Label) > 160 || in.MaxDepth < 1 || in.MaxDepth > 3 || in.MaxNodes < 1 || in.MaxNodes > 1000 {
 		return entity.GraphSnapshot{}, entity.ErrInvalidInput
 	}
-	return gp.Graph(ctx, in)
+	snapshot, err := gp.Graph(ctx, in)
+	if err != nil || len(snapshot.Nodes) > 0 || in.Label == "*" {
+		return snapshot, err
+	}
+	// Fallback: normalize whitespace/case against known LightRAG labels (e.g. "赛博朋克 2077" -> "赛博朋克2077").
+	if resolved, ok := resolveNormalizedGraphLabel(ctx, gp, in.Label); ok {
+		in.Label = resolved
+		return gp.Graph(ctx, in)
+	}
+	return snapshot, nil
+}
+
+func resolveNormalizedGraphLabel(ctx context.Context, gp GraphProvider, target string) (string, bool) {
+	normTarget := compactLower(target)
+	if normTarget == "" {
+		return "", false
+	}
+	labels, err := gp.GraphLabels(ctx)
+	if err != nil {
+		return "", false
+	}
+	for _, candidate := range labels {
+		if compactLower(candidate) == normTarget {
+			return strings.TrimSpace(candidate), true
+		}
+	}
+	return "", false
+}
+
+func compactLower(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '™' || r == '®' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func authorizeAdmin(principal auth.Principal) error {
