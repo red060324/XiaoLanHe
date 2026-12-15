@@ -14,12 +14,14 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /xiaolanhe ./cmd/xiaolanhe
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /xiaolanhe ./cmd/xiaolanhe \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-steam ./cmd/ingest-steam
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 xiaolanhe
 WORKDIR /app
 COPY --from=build /xiaolanhe ./xiaolanhe
+COPY --from=build /ingest-steam ./ingest-steam
 COPY --from=build /src/prompts ./prompts
 COPY --from=web /src/frontend/xiaolanhe-web/dist ./frontend/xiaolanhe-web/dist
 USER xiaolanhe
