@@ -12,6 +12,8 @@ services:
     build:
       context: ./postgres
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: ${XLH_APT_MIRROR:-mirrors.cloud.aliyuncs.com}
     restart: unless-stopped
     mem_limit: 420m
     environment:
@@ -71,6 +73,9 @@ services:
     build:
       context: ./lightrag
       dockerfile: Dockerfile.ecs
+      args:
+        PIP_INDEX_URL: ${XLH_PIP_INDEX_URL:-http://mirrors.cloud.aliyuncs.com/pypi/simple/}
+        PIP_TRUSTED_HOST: ${XLH_PIP_TRUSTED_HOST:-mirrors.cloud.aliyuncs.com}
     restart: unless-stopped
     mem_limit: 512m
     depends_on:

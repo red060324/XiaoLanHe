@@ -1,8 +1,9 @@
 # Unified PostgreSQL 17 image with pgvector + Apache AGE for XiaoLanHe + LightRAG.
 FROM pgvector/pgvector:pg17 AS age-builder
 
+ARG APT_MIRROR=mirrors.aliyun.com
 RUN set -eux; \
-    sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g; s|apt.postgresql.org/pub/repos/apt|mirrors.aliyun.com/postgresql/repos/apt|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true; \
+    sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g; s|apt.postgresql.org/pub/repos/apt|${APT_MIRROR}/postgresql/repos/apt|g" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true; \
     apt-get update && apt-get install -y --no-install-recommends \
       build-essential \
       ca-certificates \
