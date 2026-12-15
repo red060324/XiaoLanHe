@@ -18,6 +18,7 @@ import {
   payOrder,
   reserveFlashSale
 } from '../lib/api';
+import { generateUUID } from '../lib/uuid';
 
 type CommerceTab = 'deals' | 'orders';
 
@@ -63,7 +64,7 @@ type ClaimReconciliation = {
 };
 
 function key(prefix: string): string {
-  return `${prefix}:${crypto.randomUUID()}`;
+  return `${prefix}:${generateUUID()}`;
 }
 
 function money(amount: number, currency: string): string {

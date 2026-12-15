@@ -43,6 +43,7 @@ import {
   loadConversations,
   saveConversations
 } from './lib/conversationStore';
+import { generateUUID } from './lib/uuid';
 
 const ChatMessageList = lazy(() => import('./components/ChatMessageList'));
 const KnowledgeGraphPage = lazy(() => import('./components/KnowledgeGraphPage'));
@@ -376,7 +377,7 @@ export default function App() {
 
     const localConversationId = activeConversation.id;
     const isFirstTurn = activeConversation.messages.length === 0;
-    const assistantId = crypto.randomUUID();
+    const assistantId = generateUUID();
     const title =
       isFirstTurn && !activeConversation.customTitle ? buildConversationTitle(content) : activeConversation.title;
     const now = new Date().toISOString();
@@ -394,7 +395,7 @@ export default function App() {
               messages: [
                 ...conversation.messages,
                 {
-                  id: crypto.randomUUID(),
+                  id: generateUUID(),
                   role: 'user',
                   content
                 },

@@ -1,4 +1,5 @@
 import type { ChatFeedbackRating, ChatFeedbackReason, CitationItem, SearchProgressEvent } from './api';
+import { generateUUID } from './uuid';
 
 export type MessageFeedback = {
   rating: ChatFeedbackRating;
@@ -51,7 +52,7 @@ export function saveConversations(records: ConversationRecord[], userId?: string
 export function createConversation(): ConversationRecord {
   const now = new Date().toISOString();
   return {
-    id: crypto.randomUUID(),
+    id: generateUUID(),
     title: '新对话',
     messages: [],
     createdAt: now,
