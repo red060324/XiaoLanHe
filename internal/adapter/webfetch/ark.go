@@ -85,6 +85,9 @@ func (a *ArkFetcher) Fetch(ctx context.Context, targetURL string) (PageContent, 
 	payload := map[string]any{
 		"model": a.model,
 		"store": false,
+		"reasoning": map[string]any{
+			"effort": "minimal",
+		},
 		"tools": []map[string]any{
 			{"type": "web_fetch"},
 		},
@@ -131,6 +134,7 @@ func (a *ArkFetcher) Fetch(ctx context.Context, targetURL string) (PageContent, 
 			Message string `json:"message"`
 		} `json:"error"`
 		Output []struct {
+			Type    string `json:"type"`
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -152,7 +156,13 @@ func (a *ArkFetcher) Fetch(ctx context.Context, targetURL string) (PageContent, 
 
 	var parts []string
 	for _, out := range raw.Output {
+		if out.Type != "" && out.Type != "message" {
+			continue
+		}
 		for _, c := range out.Content {
+			if c.Type != "" && c.Type != "output_text" {
+				continue
+			}
 			if strings.TrimSpace(c.Text) != "" {
 				parts = append(parts, strings.TrimSpace(c.Text))
 			}
