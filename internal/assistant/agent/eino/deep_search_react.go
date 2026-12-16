@@ -24,7 +24,7 @@ import (
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
-const defaultReActMaxIterations = 6
+const defaultReActMaxIterations = 3
 
 const deepSearchReActSystemPrompt = `<role>
 你是“小蓝盒”游戏助手的深度研究代理（Deep Search ReAct Agent）。你的唯一职责是并行或分步调用只读工具，收集充分、权威、可溯源的证据；证据完备后立即停止调用工具（下游流式合成节点会基于你收集的证据撰写最终长文）。
@@ -284,7 +284,20 @@ func (a *ReActDeepSearchAgent) Execute(
 		onProgress(ev)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, a.config.OverallTimeout)
+	// Reserve at least 25s of the parent deadline for final answer synthesis
+	// so deep-search evidence collection never starves streaming the response.
+	researchBudget := a.config.OverallTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > 30*time.Second {
+			if reserved := remaining - 25*time.Second; reserved < researchBudget {
+				researchBudget = reserved
+			}
+		}
+	}
+	if researchBudget > 45*time.Second {
+		researchBudget = 45 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(ctx, researchBudget)
 	defer cancel()
 
 	state := newReactRunState()
