@@ -124,6 +124,7 @@ services:
       retries: 20
 
   xiaolanhe:
+    image: ${XLH_APP_IMAGE:-xiaolanhe:local}
     build:
       context: ..
       dockerfile: Dockerfile

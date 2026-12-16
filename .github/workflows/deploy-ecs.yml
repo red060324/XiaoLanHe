@@ -1,0 +1,86 @@
+name: Build & Deploy XiaoLanHe to Hangzhou ECS
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-ecs-master
+  cancel-in-progress: false
+
+env:
+  ACR_PUBLIC_REGISTRY: crpi-80dvxw9gjxwditzc.cn-hangzhou.personal.cr.aliyuncs.com
+  ACR_VPC_REGISTRY: crpi-80dvxw9gjxwditzc-vpc.cn-hangzhou.personal.cr.aliyuncs.com
+  ACR_REPO: red-1/xiaolanhe
+
+jobs:
+  build-and-push:
+    name: Build Docker Image & Push to Aliyun ACR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Aliyun ACR (Public)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ACR_PUBLIC_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            NPM_REGISTRY=https://registry.npmjs.org
+            GOPROXY=https://proxy.golang.org,direct
+          tags: |
+            ${{ env.ACR_PUBLIC_REGISTRY }}/${{ env.ACR_REPO }}:latest
+            ${{ env.ACR_PUBLIC_REGISTRY }}/${{ env.ACR_REPO }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-ecs:
+    name: Pull from VPC ACR & Restart on ECS
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    steps:
+      - name: Deploy updated container via SSH
+        uses: appleboy/ssh-action@v1.2.2
+        env:
+          ACR_VPC_REGISTRY: ${{ env.ACR_VPC_REGISTRY }}
+          ACR_REPO: ${{ env.ACR_REPO }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          IMAGE_TAG: ${{ github.sha }}
+        with:
+          host: ${{ secrets.ECS_HOST }}
+          username: ${{ secrets.ECS_USER }}
+          key: ${{ secrets.ECS_SSH_KEY }}
+          envs: ACR_VPC_REGISTRY,ACR_REPO,ACR_USERNAME,ACR_PASSWORD,IMAGE_TAG
+          script_stop: true
+          script: |
+            set -euo pipefail
+            echo "$ACR_PASSWORD" | docker login --username="$ACR_USERNAME" --password-stdin "$ACR_VPC_REGISTRY"
+            export XLH_APP_IMAGE="${ACR_VPC_REGISTRY}/${ACR_REPO}:${IMAGE_TAG}"
+            cd /opt/xiaolanhe
+            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml pull xiaolanhe
+            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build xiaolanhe
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:8088/healthz >/dev/null 2>&1; then
+                echo "xiaolanhe is healthy!"
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS http://127.0.0.1:8088/healthz
+            docker image prune -f --filter "until=72h" >/dev/null 2>&1 || true
