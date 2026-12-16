@@ -92,10 +92,13 @@ func (a *ArkSearch) SearchWithLimit(ctx context.Context, query string, limit int
 	reqBody := map[string]any{
 		"model": a.model,
 		"store": false,
+		"reasoning": map[string]any{
+			"effort": "minimal",
+		},
 		"tools": []map[string]any{
 			{
 				"type":        "web_search",
-				"max_keyword": 3,
+				"max_keyword": 2,
 			},
 		},
 		"input": []map[string]any{
