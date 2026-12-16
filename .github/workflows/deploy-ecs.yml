@@ -40,6 +40,8 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: true
+          provenance: false
+          sbom: false
           build-args: |
             NPM_REGISTRY=https://registry.npmjs.org
             GOPROXY=https://proxy.golang.org,direct
