@@ -120,22 +120,52 @@ type reactWebMeta struct {
 }
 
 type reactRunState struct {
-	mu           sync.Mutex
-	allowedURLs  map[string]reactWebMeta
-	evidenceIdx  map[string]int
-	evidence     []entity.Evidence
-	fetchedPages int
-	toolCalls    int
-	notes        []string
-	nextEvSeq    int
-	stepSeq      int
+	mu                sync.Mutex
+	allowedURLs       map[string]reactWebMeta
+	evidenceIdx       map[string]int
+	evidence          []entity.Evidence
+	fetchedPages      int
+	toolCalls         int
+	notes             []string
+	nextEvSeq         int
+	stepSeq           int
+	webSearchFailures int
+	seenQueries       map[string]bool
 }
 
 func newReactRunState() *reactRunState {
 	return &reactRunState{
 		allowedURLs: make(map[string]reactWebMeta),
 		evidenceIdx: make(map[string]int),
+		seenQueries: make(map[string]bool),
 	}
+}
+
+func (s *reactRunState) isWebSearchCircuitOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.webSearchFailures >= 2
+}
+
+func (s *reactRunState) recordWebSearchOutcome(ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ok {
+		s.webSearchFailures = 0
+		return
+	}
+	s.webSearchFailures++
+}
+
+func (s *reactRunState) markQuerySeen(toolName, query string) bool {
+	key := toolName + ":" + strings.ToLower(strings.TrimSpace(query))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seenQueries[key] {
+		return false
+	}
+	s.seenQueries[key] = true
+	return true
 }
 
 func (s *reactRunState) nextStepID(prefix string) string {
@@ -402,7 +432,7 @@ func (a *ReActDeepSearchAgent) Execute(
 		Phase:  "evaluate",
 		Status: "done",
 		Round:  turns,
-		Title:  fmt.Sprintf("深度研究完成（共 %d 轮，调用 %d 次工具，收集 %d 条有效证据）", turns, totalTools, len(evList)),
+		Title:  "完成资料整理",
 	})
 
 	return assistant.DeepSearchOutcome{
@@ -541,6 +571,12 @@ func (a *ReActDeepSearchAgent) buildTools(
 			if query == "" {
 				return marshalToolError("query is required"), nil
 			}
+			if state.isWebSearchCircuitOpen() {
+				return marshalToolError("web_search temporarily unavailable after consecutive timeouts; stop retrying web_search and answer with available context"), nil
+			}
+			if !state.markQuerySeen("web_search", query) {
+				return marshalToolError("duplicate web_search query already executed; skip or stop"), nil
+			}
 			limit := input.Limit
 			if limit <= 0 {
 				limit = 5
@@ -553,8 +589,10 @@ func (a *ReActDeepSearchAgent) buildTools(
 
 			items, err := a.webSearch.SearchWebDetailed(sCtx, query, limit)
 			if err != nil {
+				state.recordWebSearchOutcome(false)
 				return marshalToolError(fmt.Sprintf("web_search failed: %v", err)), nil
 			}
+			state.recordWebSearchOutcome(true)
 			type itemOut struct {
 				Title       string `json:"title"`
 				URL         string `json:"url"`

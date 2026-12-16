@@ -61,7 +61,7 @@ describe('ChatMessageList', () => {
     ];
 
     const view = render(<ChatMessageList messages={retrievingMessages} loading />);
-    const toggleBtn = screen.getByRole('button', { name: /精读网页正文：紫云山全支线/ });
+    const toggleBtn = screen.getByRole('button', { name: /正在深度思考/ });
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('已拆解为 2 个研究子问题')).toBeInTheDocument();
     expect(screen.getByText('gamersky.com')).toBeInTheDocument();
@@ -98,7 +98,7 @@ describe('ChatMessageList', () => {
 
     view.rerender(<ChatMessageList messages={streamingAnswerMessages} loading={false} />);
 
-    const collapsedToggle = screen.getByRole('button', { name: /思考与检索过程/ });
+    const collapsedToggle = screen.getByRole('button', { name: /已深度思考/ });
     expect(collapsedToggle).toHaveAttribute('aria-expanded', 'false');
 
     // Manual toggle re-opens the trace panel.
