@@ -128,11 +128,55 @@ function normalizeAssistantContent(content: string): string {
         .replace(/([：:])\n(?=[-*]\s)/g, '$1\n\n')
         .replace(/([：:])\n(?=\d+\.\s)/g, '$1\n\n')
         .replace(/([：:])\s+([-*]\s)/g, '$1\n\n$2')
-        .replace(/([：:])\s+(\d+\.\s)/g, '$1\n\n$2');
+        .replace(/([：:])\s+(\d+\.\s)/g, '$1\n\n$2')
+        // Repair Markdown tables accidentally collapsed onto a single line (e.g. "| A | B | | :--- | :--- || 1 | 2 |")
+        .replace(/\|\s*\|\s*(?=:?-+:?\s*\|)/g, '|\n| ')
+        .replace(/\|\|\s*(?=[^|\n]+\|)/g, '|\n| ');
     })
     .join('')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+type GroupedTrace = {
+  webQueries: string[];
+  internalQueries: string[];
+  otherSteps: SearchProgressEvent[];
+};
+
+function groupProgressSteps(steps: SearchProgressEvent[]): GroupedTrace {
+  const webQueries: string[] = [];
+  const internalQueries: string[] = [];
+  const otherSteps: SearchProgressEvent[] = [];
+  const seenWeb = new Set<string>();
+  const seenInternal = new Set<string>();
+
+  for (const step of steps) {
+    const title = (step.title || '').trim();
+    if (title.startsWith('联网搜索：') || title.startsWith('联网搜索:')) {
+      const q = title.replace(/^联网搜索[：:]\s*/, '').trim();
+      if (q && !seenWeb.has(q.toLowerCase())) {
+        seenWeb.add(q.toLowerCase());
+        webQueries.push(q);
+      }
+      continue;
+    }
+    if (
+      title.startsWith('查询站内目录：') ||
+      title.startsWith('查询站内目录:') ||
+      title.startsWith('检索站内攻略库：') ||
+      title.startsWith('检索站内攻略库:')
+    ) {
+      const q = title.replace(/^(查询站内目录|检索站内攻略库)[：:]\s*/, '').trim();
+      if (q && !seenInternal.has(q.toLowerCase())) {
+        seenInternal.add(q.toLowerCase());
+        internalQueries.push(q);
+      }
+      continue;
+    }
+    otherSteps.push(step);
+  }
+  return { webQueries, internalQueries, otherSteps };
 }
 
 function SearchProgressPanel({
@@ -147,43 +191,69 @@ function SearchProgressPanel({
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const expanded = manualOpen ?? isRetrieving;
   const pageCount = steps.filter((step) => step.phase === 'read_page' && step.status === 'done').length;
-  const latestStep = steps[steps.length - 1];
+  const grouped = groupProgressSteps(steps);
 
   const headerLabel = isRetrieving
-    ? latestStep?.title ?? '正在思考与检索资料…'
+    ? '正在深度思考…'
     : isStreaming
-      ? `检索完成，正在撰写回答（${steps.length} 步）`
+      ? '已深度思考'
       : pageCount > 0
-        ? `思考与检索过程 · 精读 ${pageCount} 篇网页（共 ${steps.length} 步）`
-        : `思考与检索过程（共 ${steps.length} 步）`;
+        ? `已深度思考 · 查阅 ${pageCount} 篇网页`
+        : '已深度思考';
 
   return (
-    <section className={`search-progress-panel ${expanded ? 'expanded' : 'collapsed'}`} aria-label="深度搜索轨迹">
+    <section className={`search-progress-panel ${expanded ? 'expanded' : 'collapsed'}`} aria-label="深度思考过程">
       <button
         type="button"
         className="search-progress-header"
         aria-expanded={expanded}
         onClick={() => setManualOpen(!expanded)}
       >
-        <span className={`search-progress-dot ${isRetrieving ? 'active' : 'done'}`} aria-hidden="true" />
+        <span className={`search-progress-spark ${isRetrieving ? 'active' : 'done'}`} aria-hidden="true">✦</span>
         <span className="search-progress-summary">{headerLabel}</span>
         <span className="search-progress-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
       </button>
       {expanded && steps.length > 0 ? (
-        <ol className="search-progress-steps">
-          {steps.map((step, index) => (
-            <li key={step.stepId || `${step.phase}-${index}`} className={`search-progress-step ${step.status}`}>
-              <span className="step-icon" aria-hidden="true">{phaseIcon(step.phase, step.status)}</span>
-              <div className="step-body">
-                <div className="step-title-row">
-                  <span className="step-title">{step.title}</span>
-                  {step.domain ? <span className="step-domain-pill">{step.domain}</span> : null}
-                </div>
-                {step.detail ? <div className="step-detail">{step.detail}</div> : null}
+        <div className="search-progress-timeline">
+          {grouped.webQueries.length > 0 ? (
+            <div className="trace-group">
+              <div className="trace-group-label">联网搜索</div>
+              <div className="trace-chips">
+                {grouped.webQueries.map((q) => (
+                  <span key={q} className="trace-chip">⌕ {q}</span>
+                ))}
               </div>
-            </li>
-          ))}
-        </ol>
+            </div>
+          ) : null}
+
+          {grouped.internalQueries.length > 0 ? (
+            <div className="trace-group">
+              <div className="trace-group-label">站内核对</div>
+              <div className="trace-chips">
+                {grouped.internalQueries.map((q) => (
+                  <span key={q} className="trace-chip internal">{q}</span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {grouped.otherSteps.length > 0 ? (
+            <ol className="search-progress-steps">
+              {grouped.otherSteps.map((step, index) => (
+                <li key={step.stepId || `${step.phase}-${index}`} className={`search-progress-step ${step.status}`}>
+                  <span className="step-icon" aria-hidden="true">{phaseIcon(step.phase, step.status)}</span>
+                  <div className="step-body">
+                    <div className="step-title-row">
+                      <span className="step-title">{step.title}</span>
+                      {step.domain ? <span className="step-domain-pill">{step.domain}</span> : null}
+                    </div>
+                    {step.detail ? <div className="step-detail">{step.detail}</div> : null}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </div>
       ) : null}
     </section>
   );

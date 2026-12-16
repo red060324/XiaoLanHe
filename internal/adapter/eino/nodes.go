@@ -49,11 +49,12 @@ func (m *ModelNodes) GenerateAnswer(ctx context.Context, request usecase.AnswerR
 	if text == "" {
 		text = emptyReply
 	}
+	citable, _ := splitCitableEvidence(request.Evidence)
 	if hasEvidenceIDs(request.Evidence) {
-		cleanText, citations := usecase.RenumberAnswerCitations(text, request.Evidence)
+		cleanText, citations := usecase.RenumberAnswerCitations(text, citable)
 		return usecase.Answer{Text: cleanText, Model: m.name, Citations: citations}, nil
 	}
-	if len(request.Evidence) == 0 {
+	if len(citable) == 0 {
 		text = orphanCitationPattern.ReplaceAllString(text, "")
 	}
 	return usecase.Answer{Text: text + citationSuffix(request.Evidence), Model: m.name}, nil
@@ -71,44 +72,75 @@ func (m *ModelNodes) StreamAnswer(ctx context.Context, request usecase.AnswerReq
 	if err != nil {
 		return nil, err
 	}
+	citable, _ := splitCitableEvidence(request.Evidence)
 	if hasEvidenceIDs(request.Evidence) {
 		return &directStream{
 			stream:     stream,
 			model:      m.name,
-			renumberer: usecase.NewCitationRenumberer(request.Evidence),
+			renumberer: usecase.NewCitationRenumberer(citable),
 		}, nil
 	}
 	return &directStream{
 		stream:               stream,
 		model:                m.name,
 		suffix:               citationSuffix(request.Evidence),
-		stripOrphanCitations: len(request.Evidence) == 0,
+		stripOrphanCitations: len(citable) == 0,
 	}, nil
 }
 
 func (m *ModelNodes) answerMessages(request usecase.AnswerRequest) []*schema.Message {
+	citable, internal := splitCitableEvidence(request.Evidence)
 	prompt := m.direct
 	if request.Route == usecase.RouteEvidence {
-		if len(request.Evidence) == 0 {
+		if len(citable) == 0 && len(internal) == 0 {
 			prompt = m.synthesis + noEvidenceSafetyInstruction
+		} else if len(citable) == 0 {
+			prompt = m.synthesis + "\n\n无外部网页证据约束：本次仅有【站内参考事实】，无外部网页证据。请直接基于站内参考事实自然回答，严禁在正文中输出任何 [1]、[2] 等引用角标。"
 		} else {
 			prompt = m.synthesis + evidenceSafetyInstruction
 		}
 	}
 	var evidence strings.Builder
-	for i, item := range request.Evidence {
+	for i, item := range citable {
 		if item.ID != "" {
 			fmt.Fprintf(&evidence, "[%d] id=%q source=%q title=%q content=%q url=%q\n", i+1, item.ID, item.Source, item.Title, item.Content, item.URL)
 		} else {
 			fmt.Fprintf(&evidence, "[%d] source=%q title=%q content=%q url=%q\n", i+1, item.Source, item.Title, item.Content, item.URL)
 		}
 	}
+	var internalBuf strings.Builder
+	for _, item := range internal {
+		fmt.Fprintf(&internalBuf, "- source=%q title=%q content=%q\n", item.Source, item.Title, item.Content)
+	}
 	profile := "无"
 	if encoded, err := json.Marshal(request.Profile); err == nil && string(encoded) != "{}" {
 		profile = string(encoded)
 	}
-	input := fmt.Sprintf("【主路由】\n%s\n\n【输出模式】\n%s\n\n【用户问题】\n%s\n\n【规划备注】\n%s\n\n【会话上下文】\n%s\n\n【用户明确偏好】\n%s\n\n【证据材料】\n%s\n\n【规划产物】\n%s", request.Route, request.ResponseMode, request.Message, strings.Join(request.Notes, " | "), firstText(request.Context, "无"), profile, firstText(evidence.String(), "无"), firstText(request.Plan, "无"))
+	input := fmt.Sprintf("【主路由】\n%s\n\n【输出模式】\n%s\n\n【用户问题】\n%s\n\n【规划备注】\n%s\n\n【会话上下文】\n%s\n\n【用户明确偏好】\n%s\n\n【证据材料】\n%s\n\n【站内参考事实】\n%s\n\n【规划产物】\n%s", request.Route, request.ResponseMode, request.Message, strings.Join(request.Notes, " | "), firstText(request.Context, "无"), profile, firstText(evidence.String(), "无"), firstText(internalBuf.String(), "无"), firstText(request.Plan, "无"))
 	return []*schema.Message{schema.SystemMessage(prompt), schema.UserMessage(input)}
+}
+
+func splitCitableEvidence(items []usecase.Evidence) (citable []usecase.Evidence, internal []usecase.Evidence) {
+	for _, item := range items {
+		if isPublicWebURL(item.URL) {
+			citable = append(citable, item)
+		} else {
+			internal = append(internal, item)
+		}
+	}
+	return citable, internal
+}
+
+func isPublicWebURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := url.ParseRequestURI(trimmed)
+	if err != nil || !parsed.IsAbs() || parsed.User != nil {
+		return false
+	}
+	return (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 }
 
 func firstText(values ...string) string {

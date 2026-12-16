@@ -56,31 +56,35 @@ func TestCitationSuffix(t *testing.T) {
 	})
 }
 
-func TestModelNodesGenerateAnswerRendersOnlyCitedEvidence(t *testing.T) {
+func TestModelNodesGenerateAnswerRendersOnlyPublicWebCitations(t *testing.T) {
 	fake := &fakeChatModel{generate: func(messages []*schema.Message) (*schema.Message, error) {
-		if !strings.Contains(messages[1].Content, `[1] id="ev_1"`) {
-			t.Fatalf("expected [1] evidence header in prompt, got %s", messages[1].Content)
+		if !strings.Contains(messages[1].Content, `[1] id="ev_2"`) {
+			t.Fatalf("expected only public web evidence to be numbered [1], got %s", messages[1].Content)
 		}
-		return schema.AssistantMessage("《空洞骑士》现价 58 元[1]，不存在伪造引用[99]。", nil), nil
+		if !strings.Contains(messages[1].Content, "【站内参考事实】") || !strings.Contains(messages[1].Content, `title="空洞骑士"`) {
+			t.Fatalf("expected internal catalog evidence in unnumbered internal section, got %s", messages[1].Content)
+		}
+		return schema.AssistantMessage("《空洞骑士》现价 58 元，Steam 商店页详见[1]，不存在伪造引用[99]。", nil), nil
 	}}
 	answer, err := NewModelNodes(fake, "m", "direct", "synthesis").GenerateAnswer(context.Background(), usecase.AnswerRequest{
 		Route:   usecase.RouteEvidence,
 		Message: "空洞骑士多少钱",
 		Evidence: []usecase.Evidence{
 			{ID: "ev_1", Source: "catalog", Title: "空洞骑士", Content: "58.00 CNY", URL: "/api/games/hollow-knight"},
-			{ID: "ev_2", Source: "forum", Title: "无关讨论帖", Content: "noise", URL: "/api/community/posts/99"},
+			{ID: "ev_2", Source: "web", Title: "Steam 商店页", Content: "Hollow Knight on Steam", URL: "https://store.steampowered.com/app/367520/"},
+			{ID: "ev_3", Source: "lightrag", Title: "xlh-hash.txt", Content: "内部攻略", URL: ""},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(answer.Text, "[ev_99]") || strings.Contains(answer.Text, "[ev_1]") || strings.Contains(answer.Text, "\n\n来源：") {
+	if strings.Contains(answer.Text, "[99]") || strings.Contains(answer.Text, "\n\n来源：") {
 		t.Fatalf("answer text was not renumbered cleanly: %q", answer.Text)
 	}
 	if !strings.Contains(answer.Text, "[1]") {
 		t.Fatalf("expected renumbered [1] marker in %q", answer.Text)
 	}
-	if len(answer.Citations) != 1 || answer.Citations[0].Index != 1 || answer.Citations[0].URL != "/api/games/hollow-knight" {
+	if len(answer.Citations) != 1 || answer.Citations[0].Index != 1 || answer.Citations[0].URL != "https://store.steampowered.com/app/367520/" {
 		t.Fatalf("unexpected structured citations: %#v", answer.Citations)
 	}
 }
