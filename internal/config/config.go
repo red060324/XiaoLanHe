@@ -68,6 +68,7 @@ type WebFetchConfig struct {
 	CrawlerImpls       []string
 	NaiveTimeout       time.Duration
 	TavilyTimeout      time.Duration
+	CacheTTL           time.Duration
 	MinValidChars      int
 	RawMaxChars        int
 	PassthroughChars   int
@@ -384,13 +385,17 @@ func loadWebFetch() (WebFetchConfig, error) {
 			impls = append(impls, name)
 		}
 	}
-	naiveTimeout, err := positiveDuration("XLH_WEB_FETCH_NAIVE_TIMEOUT", "4s")
+	naiveTimeout, err := positiveDuration("XLH_WEB_FETCH_NAIVE_TIMEOUT", "2500ms")
 	if err != nil {
 		return WebFetchConfig{}, err
 	}
 	tavilyTimeout, err := positiveDuration("XLH_WEB_FETCH_TAVILY_TIMEOUT", "12s")
 	if err != nil {
 		return WebFetchConfig{}, err
+	}
+	cacheTTL, err := time.ParseDuration(env("XLH_WEB_FETCH_CACHE_TTL", "15m"))
+	if err != nil || cacheTTL < 0 {
+		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_CACHE_TTL must be a non-negative duration")
 	}
 	minValid, err := positiveInt("XLH_WEB_FETCH_MIN_VALID_CHARS", 250)
 	if err != nil || minValid < 50 || minValid > 5_000 {
@@ -413,6 +418,7 @@ func loadWebFetch() (WebFetchConfig, error) {
 		CrawlerImpls:       impls,
 		NaiveTimeout:       naiveTimeout,
 		TavilyTimeout:      tavilyTimeout,
+		CacheTTL:           cacheTTL,
 		MinValidChars:      minValid,
 		RawMaxChars:        rawMax,
 		PassthroughChars:   passthrough,
