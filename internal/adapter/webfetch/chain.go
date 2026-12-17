@@ -43,14 +43,14 @@ type namedStage struct {
 	fetcher Fetcher
 }
 
-func NewChainFetcher(cfg ChainConfig, naive Fetcher, ark Fetcher) *ChainFetcher {
+func NewChainFetcher(cfg ChainConfig, naive Fetcher, tavily Fetcher) *ChainFetcher {
 	rawMax := cfg.RawMaxChars
 	if rawMax <= 0 {
 		rawMax = 50_000
 	}
 	impls := cfg.Impls
 	if len(impls) == 0 {
-		impls = []string{"naive", "ark"}
+		impls = []string{"naive", "tavily"}
 	}
 	var stages []namedStage
 	seen := map[string]bool{}
@@ -65,9 +65,9 @@ func NewChainFetcher(cfg ChainConfig, naive Fetcher, ark Fetcher) *ChainFetcher 
 			if naive != nil {
 				stages = append(stages, namedStage{name: "naive", fetcher: naive})
 			}
-		case "ark":
-			if ark != nil {
-				stages = append(stages, namedStage{name: "ark", fetcher: ark})
+		case "tavily":
+			if tavily != nil {
+				stages = append(stages, namedStage{name: "tavily", fetcher: tavily})
 			}
 		}
 	}

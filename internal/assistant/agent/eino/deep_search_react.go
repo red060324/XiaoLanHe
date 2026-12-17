@@ -24,7 +24,10 @@ import (
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
-const defaultReActMaxIterations = 3
+const (
+	defaultReActMaxIterations = 3
+	webSearchExcerptSafetyCap = 3500
+)
 
 const deepSearchReActSystemPrompt = `<role>
 你是“小蓝盒”游戏助手的深度研究代理（Deep Search ReAct Agent）。你的唯一职责是并行或分步调用只读工具，收集充分、权威、可溯源的证据；证据完备后立即停止调用工具（下游流式合成节点会基于你收集的证据撰写最终长文）。
@@ -36,6 +39,12 @@ const deepSearchReActSystemPrompt = `<role>
 3. 对比题正交拆解：比较两款及以上游戏/流派时，首轮并行调用按实体拆分的独立查询（如同时查实体 A 与实体 B 的核心机制/现状），避免重复发送多条同质化的 "A vs B"。
 4. 按需精读权威网页：若 web_search 摘要已涵盖答案则无需抓取；若摘要截断或缺少具体数值、完整模式表、补丁细则，仅挑选本轮 web_search 返回过的 1~3 个高权威链接（官网、Steam、权威 Wiki、主流游戏媒体）调用 web_fetch。
 </tool_strategy>
+
+<hard_limits>
+- 简单查询（单一游戏机制、单个攻略或查价）：总工具调用控制在 2~3 次以内，拿到可靠结果即刻收尾。
+- 复杂查询（多游戏对比、跨版本改动分析）：总工具调用最多 5 次；优先首轮并行发出正交查询，禁止为凑数反复改写同义词补搜。
+- 涉及“最新赛季/最新补丁/现状”时，必须以用户消息中给出的【当前日期】为时间锚点，禁止凭记忆拼接过时年份（如 2024/2025）。
+</hard_limits>
 
 <stopping_criteria>
 当核心问题（及对比各方的关键维度）已有可靠证据覆盖，或连续补搜无新信息增益时，立即停止工具调用，仅输出一句简短完成说明。
@@ -335,7 +344,8 @@ func (a *ReActDeepSearchAgent) Execute(
 	}
 
 	userPrompt := fmt.Sprintf(
-		"【会话上下文】\n%s\n\n【用户问题】\n%s\n\n请按需并行或分步调用只读工具收集充分证据；信息足够后停止调用工具。",
+		"【当前日期】%s\n\n【会话上下文】\n%s\n\n【用户问题】\n%s\n\n请按需并行或分步调用只读工具收集充分证据；信息足够后停止调用工具。",
+		time.Now().Format("2006-01-02"),
 		nonEmptyOrNone(contextText),
 		strings.TrimSpace(message),
 	)
@@ -619,7 +629,7 @@ func (a *ReActDeepSearchAgent) buildTools(
 				if !ok {
 					continue
 				}
-				excerpt := truncateRunes(strings.TrimSpace(it.Excerpt), 450)
+				excerpt := truncateRunes(strings.TrimSpace(it.Excerpt), webSearchExcerptSafetyCap)
 				title := strings.TrimSpace(it.Title)
 				if title == "" {
 					title = host

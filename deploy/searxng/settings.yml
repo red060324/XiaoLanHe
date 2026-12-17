@@ -1,0 +1,32 @@
+use_default_settings: true
+
+server:
+  secret_key: "xiaolanhe-searxng-docker-fallback-key"
+  limiter: false
+
+search:
+  formats:
+    - html
+    - json
+
+engines:
+  - name: bing
+    disabled: false
+  - name: 360search
+    disabled: false
+  - name: quark
+    disabled: false
+  - name: baidu
+    disabled: true
+  - name: sogou
+    disabled: true
+  - name: google
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: duckduckgo
+    disabled: true
+  - name: brave
+    disabled: true
+  - name: wikipedia
+    disabled: true

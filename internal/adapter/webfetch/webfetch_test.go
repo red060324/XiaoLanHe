@@ -83,11 +83,11 @@ func TestSafeHTTPClientBlocksRedirectToMetadataIP(t *testing.T) {
 	}
 }
 
-func TestNaiveAndArkChainFetcher(t *testing.T) {
+func TestNaiveAndTavilyChainFetcher(t *testing.T) {
 	articleParagraph := strings.Repeat("《艾尔登法环：黄金树幽影》幽影之地全地图碎片收集攻略与Boss机制详解，包含墓地平原、幽影亚坛与劳弗古遗迹路线。", 6)
 
-	t.Run("naive extracts clean readable markdown and table without calling ark", func(t *testing.T) {
-		var arkCalls atomic.Int32
+	t.Run("naive extracts clean readable markdown and table without calling tavily", func(t *testing.T) {
+		var tavilyCalls atomic.Int32
 		articleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`<!doctype html>
@@ -111,22 +111,22 @@ func TestNaiveAndArkChainFetcher(t *testing.T) {
 		}))
 		defer articleSrv.Close()
 
-		arkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			arkCalls.Add(1)
+		tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			tavilyCalls.Add(1)
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
-		defer arkSrv.Close()
+		defer tavilySrv.Close()
 
 		naive := NewNaiveFetcher(NaiveConfig{Timeout: 2 * time.Second, MinValidChars: 250, AllowLoopbackForTest: true})
-		ark := NewArkFetcher(ArkFetchConfig{BaseURL: arkSrv.URL, APIKey: "k", Timeout: 2 * time.Second, AllowLoopbackForTest: true})
-		chain := NewChainFetcher(ChainConfig{Enabled: true, Impls: []string{"naive", "ark"}, RawMaxChars: 50000, AllowLoopbackForTest: true}, naive, ark)
+		tavily := NewTavilyFetcher(TavilyFetchConfig{BaseURL: tavilySrv.URL, APIKey: "k", Timeout: 2 * time.Second, AllowLoopbackForTest: true})
+		chain := NewChainFetcher(ChainConfig{Enabled: true, Impls: []string{"naive", "tavily"}, RawMaxChars: 50000, AllowLoopbackForTest: true}, naive, tavily)
 
 		page, err := chain.Fetch(context.Background(), articleSrv.URL+"/guide")
 		if err != nil {
 			t.Fatalf("chain.Fetch err=%v", err)
 		}
-		if page.Provider != "naive" || arkCalls.Load() != 0 {
-			t.Fatalf("provider=%q arkCalls=%d, want naive with 0 ark calls", page.Provider, arkCalls.Load())
+		if page.Provider != "naive" || tavilyCalls.Load() != 0 {
+			t.Fatalf("provider=%q tavilyCalls=%d, want naive with 0 tavily calls", page.Provider, tavilyCalls.Load())
 		}
 		if strings.Contains(page.Markdown, "客户端下载") || strings.Contains(page.Markdown, "__TRACKER__") {
 			t.Fatalf("boilerplate leaked into markdown: %s", page.Markdown)
@@ -136,8 +136,8 @@ func TestNaiveAndArkChainFetcher(t *testing.T) {
 		}
 	})
 
-	t.Run("js shell on naive triggers ark second baton and enforces rawMaxChars cap", func(t *testing.T) {
-		var arkCalls atomic.Int32
+	t.Run("js shell on naive triggers tavily second baton and enforces rawMaxChars cap", func(t *testing.T) {
+		var tavilyCalls atomic.Int32
 		spaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`<html><head><title>Just a moment...</title></head><body>Enable JavaScript and cookies to continue</body></html>`))
@@ -145,51 +145,51 @@ func TestNaiveAndArkChainFetcher(t *testing.T) {
 		defer spaSrv.Close()
 
 		longRendered := "# 动态渲染攻略正文\n\n" + strings.Repeat("女武神玛莲妮亚水鸟乱舞第一段近距离绕圈或冰冻壶打断，第二段向前翻滚，第三段向后微调即可无伤处理。\n\n", 40)
-		arkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			arkCalls.Add(1)
-			if r.URL.Path != "/responses" {
+		tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tavilyCalls.Add(1)
+			if r.URL.Path != "/extract" {
 				t.Fatalf("path=%s", r.URL.Path)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			escaped := strings.ReplaceAll(longRendered, "\n", `\n`)
-			_, _ = w.Write([]byte(`{"output":[{"content":[{"type":"output_text","text":"` + escaped + `"}]}]}`))
+			_, _ = w.Write([]byte(`{"results":[{"url":"https://example.com/spa-article","raw_content":"` + escaped + `"}]}`))
 		}))
-		defer arkSrv.Close()
+		defer tavilySrv.Close()
 
 		naive := NewNaiveFetcher(NaiveConfig{Timeout: 2 * time.Second, MinValidChars: 250, AllowLoopbackForTest: true})
-		ark := NewArkFetcher(ArkFetchConfig{BaseURL: arkSrv.URL, APIKey: "test-key", Timeout: 2 * time.Second, MinValidChars: 120, AllowLoopbackForTest: true})
-		chain := NewChainFetcher(ChainConfig{Enabled: true, Impls: []string{"naive", "ark"}, RawMaxChars: 600, AllowLoopbackForTest: true}, naive, ark)
+		tavily := NewTavilyFetcher(TavilyFetchConfig{BaseURL: tavilySrv.URL, APIKey: "test-key", Timeout: 2 * time.Second, MinValidChars: 120, AllowLoopbackForTest: true})
+		chain := NewChainFetcher(ChainConfig{Enabled: true, Impls: []string{"naive", "tavily"}, RawMaxChars: 600, AllowLoopbackForTest: true}, naive, tavily)
 
 		page, err := chain.Fetch(context.Background(), spaSrv.URL+"/spa-article")
 		if err != nil {
 			t.Fatalf("chain.Fetch err=%v", err)
 		}
-		if page.Provider != "ark" || arkCalls.Load() != 1 {
-			t.Fatalf("provider=%q arkCalls=%d, want ark with 1 call", page.Provider, arkCalls.Load())
+		if page.Provider != "tavily" || tavilyCalls.Load() != 1 {
+			t.Fatalf("provider=%q tavilyCalls=%d, want tavily with 1 call", page.Provider, tavilyCalls.Load())
 		}
 		if !page.Truncated || utf8.RuneCountInString(page.Markdown) > 600 {
 			t.Fatalf("truncated=%v runes=%d, want <=600", page.Truncated, utf8.RuneCountInString(page.Markdown))
 		}
 	})
 
-	t.Run("ssrf blocked URL at chain entry never reaches ark cloud fetcher", func(t *testing.T) {
-		var arkCalls atomic.Int32
-		arkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			arkCalls.Add(1)
+	t.Run("ssrf blocked URL at chain entry never reaches tavily cloud fetcher", func(t *testing.T) {
+		var tavilyCalls atomic.Int32
+		tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			tavilyCalls.Add(1)
 			w.WriteHeader(http.StatusOK)
 		}))
-		defer arkSrv.Close()
+		defer tavilySrv.Close()
 
 		naive := NewNaiveFetcher(NaiveConfig{Timeout: time.Second})
-		ark := NewArkFetcher(ArkFetchConfig{BaseURL: arkSrv.URL, APIKey: "test-key", Timeout: time.Second})
-		chain := NewChainFetcher(ChainConfig{Enabled: true, Impls: []string{"naive", "ark"}}, naive, ark)
+		tavily := NewTavilyFetcher(TavilyFetchConfig{BaseURL: tavilySrv.URL, APIKey: "test-key", Timeout: time.Second})
+		chain := NewChainFetcher(ChainConfig{Enabled: true, Impls: []string{"naive", "tavily"}}, naive, tavily)
 
 		_, err := chain.Fetch(context.Background(), "http://169.254.169.254/latest/meta-data/")
 		if !errors.Is(err, ErrBlockedURL) {
 			t.Fatalf("err=%v, want ErrBlockedURL", err)
 		}
-		if arkCalls.Load() != 0 {
-			t.Fatalf("arkCalls=%d, want 0", arkCalls.Load())
+		if tavilyCalls.Load() != 0 {
+			t.Fatalf("tavilyCalls=%d, want 0", tavilyCalls.Load())
 		}
 	})
 }
