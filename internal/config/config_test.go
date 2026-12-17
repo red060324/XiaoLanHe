@@ -105,8 +105,17 @@ func TestLoad(t *testing.T) {
 			t.Fatalf("expected invalid crawler impl error, got %v", err)
 		}
 		t.Setenv("XLH_CRAWLER_IMPLS", "naive,tavily")
-		if _, err := Load(); err != nil {
+		t.Setenv("XLH_WEB_FETCH_CACHE_TTL", "-1s")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_WEB_FETCH_CACHE_TTL") {
+			t.Fatalf("expected negative cache ttl error, got %v", err)
+		}
+		t.Setenv("XLH_WEB_FETCH_CACHE_TTL", "")
+		cfg, err := Load()
+		if err != nil {
 			t.Fatalf("expected valid tavily+webfetch config, got %v", err)
+		}
+		if cfg.WebFetch.NaiveTimeout != 2500*time.Millisecond || cfg.WebFetch.CacheTTL != 15*time.Minute {
+			t.Fatalf("unexpected webfetch defaults: naive=%v cacheTTL=%v", cfg.WebFetch.NaiveTimeout, cfg.WebFetch.CacheTTL)
 		}
 	})
 }

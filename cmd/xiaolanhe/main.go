@@ -218,6 +218,7 @@ func main() {
 		Enabled:     cfg.WebFetch.Enabled,
 		Impls:       cfg.WebFetch.CrawlerImpls,
 		RawMaxChars: cfg.WebFetch.RawMaxChars,
+		Cache:       webfetch.NewRedisPageCache(redisConnection, cfg.Redis.KeyPrefix, cfg.WebFetch.CacheTTL),
 	}, naiveFetcher, tavilyFetcher)
 
 	accountService := account.NewService(stores.Account, password.Bcrypt{}, 7*24*time.Hour)
