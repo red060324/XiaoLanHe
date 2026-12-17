@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -116,7 +117,7 @@ func (m *ModelNodes) answerMessages(request usecase.AnswerRequest) []*schema.Mes
 	if encoded, err := json.Marshal(request.Profile); err == nil && string(encoded) != "{}" {
 		profile = string(encoded)
 	}
-	input := fmt.Sprintf("【主路由】\n%s\n\n【输出模式】\n%s\n\n【用户问题】\n%s\n\n【规划备注】\n%s\n\n【会话上下文】\n%s\n\n【用户明确偏好】\n%s\n\n【证据材料】\n%s\n\n【站内参考事实】\n%s\n\n【规划产物】\n%s", request.Route, request.ResponseMode, request.Message, strings.Join(request.Notes, " | "), firstText(request.Context, "无"), profile, firstText(evidence.String(), "无"), firstText(internalBuf.String(), "无"), firstText(request.Plan, "无"))
+	input := fmt.Sprintf("【当前日期】\n%s\n\n【主路由】\n%s\n\n【输出模式】\n%s\n\n【用户问题】\n%s\n\n【规划备注】\n%s\n\n【会话上下文】\n%s\n\n【用户明确偏好】\n%s\n\n【证据材料】\n%s\n\n【站内参考事实】\n%s\n\n【规划产物】\n%s", time.Now().Format("2006-01-02"), request.Route, request.ResponseMode, request.Message, strings.Join(request.Notes, " | "), firstText(request.Context, "无"), profile, firstText(evidence.String(), "无"), firstText(internalBuf.String(), "无"), firstText(request.Plan, "无"))
 	return []*schema.Message{schema.SystemMessage(prompt), schema.UserMessage(input)}
 }
 

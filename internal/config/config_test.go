@@ -88,25 +88,25 @@ func TestLoad(t *testing.T) {
 		t.Setenv("XLH_AI_API_KEY", "key")
 		t.Setenv("XLH_AI_TIMEOUT", "45s")
 		t.Setenv("XLH_SEARCH_ENABLED", "true")
-		t.Setenv("XLH_SEARCH_PROVIDER", "ark")
-		t.Setenv("XLH_VOLC_ARK_API_KEY", "")
-		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_VOLC_ARK_API_KEY is required") {
-			t.Fatalf("expected missing ark key error, got %v", err)
+		t.Setenv("XLH_SEARCH_PROVIDER", "tavily")
+		t.Setenv("XLH_TAVILY_API_KEY", "")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_TAVILY_API_KEY is required") {
+			t.Fatalf("expected missing tavily key error, got %v", err)
 		}
-		t.Setenv("XLH_VOLC_ARK_API_KEY", "ark-test-key")
-		t.Setenv("XLH_VOLC_ARK_BASE_URL", "http://127.0.0.1:9999/api/v3")
-		t.Setenv("XLH_VOLC_ARK_ALLOW_INSECURE", "false")
-		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_VOLC_ARK_ALLOW_INSECURE") {
-			t.Fatalf("expected insecure ark base url error, got %v", err)
+		t.Setenv("XLH_TAVILY_API_KEY", "tvly-test-key")
+		t.Setenv("XLH_TAVILY_BASE_URL", "http://127.0.0.1:9999")
+		t.Setenv("XLH_TAVILY_ALLOW_INSECURE", "false")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_TAVILY_ALLOW_INSECURE") {
+			t.Fatalf("expected insecure tavily base url error, got %v", err)
 		}
-		t.Setenv("XLH_VOLC_ARK_ALLOW_INSECURE", "true")
+		t.Setenv("XLH_TAVILY_ALLOW_INSECURE", "true")
 		t.Setenv("XLH_CRAWLER_IMPLS", "naive,unknown")
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "XLH_CRAWLER_IMPLS") {
 			t.Fatalf("expected invalid crawler impl error, got %v", err)
 		}
-		t.Setenv("XLH_CRAWLER_IMPLS", "naive,ark")
+		t.Setenv("XLH_CRAWLER_IMPLS", "naive,tavily")
 		if _, err := Load(); err != nil {
-			t.Fatalf("expected valid ark+webfetch config, got %v", err)
+			t.Fatalf("expected valid tavily+webfetch config, got %v", err)
 		}
 	})
 }

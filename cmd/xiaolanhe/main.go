@@ -178,23 +178,23 @@ func main() {
 	}
 	researchKnowledge := assistantlightrag.NewSearchAdapter(knowledgeService)
 	searxClient := websearch.NewSearXNGWithLimit(cfg.SearchEnabled, cfg.SearchEndpoint, cfg.SearchTimeout, cfg.SearchMaxResults)
-	arkSearchClient := websearch.NewArkSearch(websearch.ArkConfig{
-		Enabled:    cfg.SearchEnabled,
-		BaseURL:    cfg.ArkSearch.BaseURL,
-		APIKey:     cfg.ArkSearch.APIKey,
-		Model:      cfg.ArkSearch.Model,
-		Timeout:    max(cfg.SearchTimeout, cfg.DeepSearch.WebTimeout),
-		MaxResults: cfg.SearchMaxResults,
+	tavilySearchClient := websearch.NewTavilySearch(websearch.TavilyConfig{
+		Enabled:     cfg.SearchEnabled,
+		BaseURL:     cfg.TavilySearch.BaseURL,
+		APIKey:      cfg.TavilySearch.APIKey,
+		SearchDepth: cfg.TavilySearch.SearchDepth,
+		Timeout:     max(cfg.SearchTimeout, cfg.DeepSearch.WebTimeout),
+		MaxResults:  cfg.SearchMaxResults,
 	})
 	var searchClient usecase.WebSearchClient
 	switch cfg.SearchProvider {
 	case "searxng":
 		searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "searxng", searxClient, nil)
-	case "ark":
-		searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "ark", arkSearchClient, nil)
+	case "tavily":
+		searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "tavily", tavilySearchClient, nil)
 	default:
-		if cfg.ArkSearch.APIKey != "" {
-			searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "auto", arkSearchClient, searxClient)
+		if cfg.TavilySearch.APIKey != "" {
+			searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "auto", tavilySearchClient, searxClient)
 		} else {
 			searchClient = websearch.NewFallbackSearch(cfg.SearchEnabled, "auto", searxClient, nil)
 		}
@@ -205,13 +205,12 @@ func main() {
 		Timeout:       cfg.WebFetch.NaiveTimeout,
 		MinValidChars: cfg.WebFetch.MinValidChars,
 	})
-	var arkFetcher webfetch.Fetcher
-	if cfg.ArkSearch.APIKey != "" {
-		arkFetcher = webfetch.NewArkFetcher(webfetch.ArkFetchConfig{
-			BaseURL:       cfg.ArkSearch.BaseURL,
-			APIKey:        cfg.ArkSearch.APIKey,
-			Model:         cfg.ArkSearch.Model,
-			Timeout:       cfg.WebFetch.ArkTimeout,
+	var tavilyFetcher webfetch.Fetcher
+	if cfg.TavilySearch.APIKey != "" {
+		tavilyFetcher = webfetch.NewTavilyFetcher(webfetch.TavilyFetchConfig{
+			BaseURL:       cfg.TavilySearch.BaseURL,
+			APIKey:        cfg.TavilySearch.APIKey,
+			Timeout:       cfg.WebFetch.TavilyTimeout,
 			MinValidChars: max(80, cfg.WebFetch.MinValidChars/2),
 		})
 	}
@@ -219,7 +218,7 @@ func main() {
 		Enabled:     cfg.WebFetch.Enabled,
 		Impls:       cfg.WebFetch.CrawlerImpls,
 		RawMaxChars: cfg.WebFetch.RawMaxChars,
-	}, naiveFetcher, arkFetcher)
+	}, naiveFetcher, tavilyFetcher)
 
 	accountService := account.NewService(stores.Account, password.Bcrypt{}, 7*24*time.Hour)
 	catalogService := catalog.NewService(stores.Catalog)
@@ -257,7 +256,7 @@ func main() {
 		MaxToolCalls:       cfg.DeepSearch.MaxToolCalls,
 		PassthroughChars:   cfg.WebFetch.PassthroughChars,
 		ExtractTargetChars: cfg.WebFetch.ExtractTargetChars,
-		ExtractTimeout:     cfg.WebFetch.ArkTimeout,
+		ExtractTimeout:     cfg.WebFetch.TavilyTimeout,
 		WebEnabled:         cfg.SearchEnabled,
 	}
 	webPageFetchAdapter := assistantagent.NewWebPageFetchAdapter(chainFetcher)

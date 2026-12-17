@@ -35,7 +35,7 @@ type Config struct {
 	SearchEndpoint          string
 	SearchTimeout           time.Duration
 	SearchMaxResults        int
-	ArkSearch               ArkSearchConfig
+	TavilySearch            TavilySearchConfig
 	WebFetch                WebFetchConfig
 	DeepSearch              DeepSearchConfig
 	SteamPrice              SteamPriceConfig
@@ -56,10 +56,10 @@ type SteamPriceConfig struct {
 	SearchTTL time.Duration
 }
 
-type ArkSearchConfig struct {
+type TavilySearchConfig struct {
 	BaseURL       string
 	APIKey        string
-	Model         string
+	SearchDepth   string
 	AllowInsecure bool
 }
 
@@ -67,7 +67,7 @@ type WebFetchConfig struct {
 	Enabled            bool
 	CrawlerImpls       []string
 	NaiveTimeout       time.Duration
-	ArkTimeout         time.Duration
+	TavilyTimeout      time.Duration
 	MinValidChars      int
 	RawMaxChars        int
 	PassthroughChars   int
@@ -226,10 +226,10 @@ func Load() (Config, error) {
 		return Config{}, errors.New("XLH_SEARCH_ENABLED must be true or false")
 	}
 	searchProvider := strings.ToLower(strings.TrimSpace(env("XLH_SEARCH_PROVIDER", "auto")))
-	if searchProvider != "auto" && searchProvider != "ark" && searchProvider != "searxng" {
-		return Config{}, errors.New("XLH_SEARCH_PROVIDER must be auto, ark, or searxng")
+	if searchProvider != "auto" && searchProvider != "tavily" && searchProvider != "searxng" {
+		return Config{}, errors.New("XLH_SEARCH_PROVIDER must be auto, tavily, or searxng")
 	}
-	arkCfg, err := loadArkSearch(searchEnabled, searchProvider)
+	tavilyCfg, err := loadTavilySearch(searchEnabled, searchProvider)
 	if err != nil {
 		return Config{}, err
 	}
@@ -298,7 +298,7 @@ func Load() (Config, error) {
 		SearchEndpoint:          strings.TrimSpace(env("SEARXNG_BASE_URL", "http://127.0.0.1:8080")),
 		SearchTimeout:           searchTimeout,
 		SearchMaxResults:        searchMaxResults,
-		ArkSearch:               arkCfg,
+		TavilySearch:            tavilyCfg,
 		WebFetch:                webFetchCfg,
 		DeepSearch:              deepSearchCfg,
 		SteamPrice:              steamPriceCfg,
@@ -331,34 +331,34 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-func loadArkSearch(searchEnabled bool, provider string) (ArkSearchConfig, error) {
-	allowInsecure, err := strconv.ParseBool(env("XLH_VOLC_ARK_ALLOW_INSECURE", "false"))
+func loadTavilySearch(searchEnabled bool, provider string) (TavilySearchConfig, error) {
+	allowInsecure, err := strconv.ParseBool(env("XLH_TAVILY_ALLOW_INSECURE", "false"))
 	if err != nil {
-		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_ALLOW_INSECURE must be true or false")
+		return TavilySearchConfig{}, errors.New("XLH_TAVILY_ALLOW_INSECURE must be true or false")
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(env("XLH_VOLC_ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3")), "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(env("XLH_TAVILY_BASE_URL", "https://api.tavily.com")), "/")
 	parsed, parseErr := url.Parse(baseURL)
 	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
-		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_BASE_URL must be an absolute http(s) URL without credentials")
+		return TavilySearchConfig{}, errors.New("XLH_TAVILY_BASE_URL must be an absolute http(s) URL without credentials")
 	}
 	if parsed.Scheme == "http" && !allowInsecure {
-		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_BASE_URL must use https unless XLH_VOLC_ARK_ALLOW_INSECURE=true")
+		return TavilySearchConfig{}, errors.New("XLH_TAVILY_BASE_URL must use https unless XLH_TAVILY_ALLOW_INSECURE=true")
 	}
-	apiKey := strings.TrimSpace(os.Getenv("XLH_VOLC_ARK_API_KEY"))
+	apiKey := strings.TrimSpace(os.Getenv("XLH_TAVILY_API_KEY"))
 	if strings.ContainsAny(apiKey, "\r\n") {
-		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_API_KEY must not contain line breaks")
+		return TavilySearchConfig{}, errors.New("XLH_TAVILY_API_KEY must not contain line breaks")
 	}
-	if searchEnabled && provider == "ark" && apiKey == "" {
-		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_API_KEY is required when XLH_SEARCH_PROVIDER=ark")
+	if searchEnabled && provider == "tavily" && apiKey == "" {
+		return TavilySearchConfig{}, errors.New("XLH_TAVILY_API_KEY is required when XLH_SEARCH_PROVIDER=tavily")
 	}
-	model := strings.TrimSpace(env("XLH_VOLC_ARK_MODEL", "doubao-seed-2-1-lite-260915"))
-	if model == "" || strings.ContainsAny(model, " \t\r\n") {
-		return ArkSearchConfig{}, errors.New("XLH_VOLC_ARK_MODEL is invalid")
+	depth := strings.ToLower(strings.TrimSpace(env("XLH_TAVILY_SEARCH_DEPTH", "basic")))
+	if depth != "basic" && depth != "advanced" && depth != "fast" && depth != "ultra-fast" {
+		return TavilySearchConfig{}, errors.New("XLH_TAVILY_SEARCH_DEPTH must be basic, advanced, fast, or ultra-fast")
 	}
-	return ArkSearchConfig{
+	return TavilySearchConfig{
 		BaseURL:       baseURL,
 		APIKey:        apiKey,
-		Model:         model,
+		SearchDepth:   depth,
 		AllowInsecure: allowInsecure,
 	}, nil
 }
@@ -368,7 +368,7 @@ func loadWebFetch() (WebFetchConfig, error) {
 	if err != nil {
 		return WebFetchConfig{}, errors.New("XLH_WEB_FETCH_ENABLED must be true or false")
 	}
-	rawImpls := splitNonEmpty(env("XLH_CRAWLER_IMPLS", "naive,ark"))
+	rawImpls := splitNonEmpty(env("XLH_CRAWLER_IMPLS", "naive,tavily"))
 	if len(rawImpls) == 0 {
 		return WebFetchConfig{}, errors.New("XLH_CRAWLER_IMPLS must specify at least one crawler implementation")
 	}
@@ -376,7 +376,7 @@ func loadWebFetch() (WebFetchConfig, error) {
 	seen := map[string]bool{}
 	for _, item := range rawImpls {
 		name := strings.ToLower(item)
-		if name != "naive" && name != "ark" {
+		if name != "naive" && name != "tavily" {
 			return WebFetchConfig{}, fmt.Errorf("unsupported crawler implementation %q in XLH_CRAWLER_IMPLS", item)
 		}
 		if !seen[name] {
@@ -388,7 +388,7 @@ func loadWebFetch() (WebFetchConfig, error) {
 	if err != nil {
 		return WebFetchConfig{}, err
 	}
-	arkTimeout, err := positiveDuration("XLH_WEB_FETCH_ARK_TIMEOUT", "8s")
+	tavilyTimeout, err := positiveDuration("XLH_WEB_FETCH_TAVILY_TIMEOUT", "12s")
 	if err != nil {
 		return WebFetchConfig{}, err
 	}
@@ -412,7 +412,7 @@ func loadWebFetch() (WebFetchConfig, error) {
 		Enabled:            enabled,
 		CrawlerImpls:       impls,
 		NaiveTimeout:       naiveTimeout,
-		ArkTimeout:         arkTimeout,
+		TavilyTimeout:      tavilyTimeout,
 		MinValidChars:      minValid,
 		RawMaxChars:        rawMax,
 		PassthroughChars:   passthrough,
