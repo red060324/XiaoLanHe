@@ -4,7 +4,8 @@ import AuthCard from './components/AuthCard';
 import AssistantDrawer, { CopilotContextHint } from './components/AssistantDrawer';
 import CommercePage, { createCommerceIdempotencyKeys } from './components/CommercePage';
 import CommunityPage from './components/CommunityPage';
-import PostComposerPage from './components/PostComposerPage';
+import type { Channel } from './lib/api';
+import PostComposerPage, { resumeGuestDraft } from './components/PostComposerPage';
 import {
   GameCoverTile,
   IconArrowLeft,
@@ -106,9 +107,13 @@ export default function App() {
 	const [selectedGamePosts, setSelectedGamePosts] = useState<CommunityPost[]>([]);
 	const [activeCommunityPost, setActiveCommunityPost] = useState<CommunityPost | null>(null);
 	const [pendingCommunityPost, setPendingCommunityPost] = useState<CommunityPost | null>(null);
+	const activeChannel = useRef<Channel | undefined>(undefined);
+	const [composerChannel, setComposerChannel] = useState<Channel>();
+	const resumeComposer = useRef(false);
 	const [composerGameId, setComposerGameId] = useState('');
 	const [pendingGraphLabel, setPendingGraphLabel] = useState('');
 	const [drawerOpen, setDrawerOpen] = useState(false);
+	const [editingCommunityPost, setEditingCommunityPost] = useState(false);
 	const [renamingId, setRenamingId] = useState<string | null>(null);
 	const [renamingValue, setRenamingValue] = useState('');
 	const [catalogQuery, setCatalogQuery] = useState('');
@@ -140,20 +145,25 @@ export default function App() {
   const commerceKeysOwnerRef = useRef<User['id'] | null>(null);
 
   function navigate(nextView: View) {
+    if (nextView !== 'account') resumeComposer.current = false;
+    if (nextView !== 'community') {
+      activeChannel.current = undefined;
+      setEditingCommunityPost(false);
+    }
     if (view === 'discover' && nextView !== 'discover') {
       detailRequestRef.current += 1;
       setDetailLoading(false);
     }
-    if (nextView === 'assistant') {
+    if (nextView === 'assistant' || nextView === 'create-post') {
       setDrawerOpen(false);
     }
     setError(null);
     setView(nextView);
   }
 
-  function openCreatePost(prefillGameId = '') {
+  function openCreatePost(prefillGameId = '', channel?: Channel) {
+    setComposerChannel(channel ?? (!prefillGameId && view === 'community' ? activeChannel.current : undefined));
     setComposerGameId(prefillGameId);
-    setDrawerOpen(false);
     navigate('create-post');
   }
 
@@ -622,7 +632,10 @@ export default function App() {
 			setUser(nextUser);
 			switchConversationOwner(nextUser.id);
 			setPassword('');
-			navigate('assistant');
+			if (resumeComposer.current) {
+                resumeGuestDraft(nextUser.id);
+                navigate('create-post');
+            } else navigate('assistant');
 		} catch (requestError) {
 			if (authStateVersion === authStateVersionRef.current) {
 				setError(requestError instanceof Error ? requestError.message : '认证失败');
@@ -1042,14 +1055,14 @@ export default function App() {
             initialPost={pendingCommunityPost}
             onInitialPostConsumed={() => setPendingCommunityPost(null)}
             onRequireLogin={() => navigate('account')}
-            onCreatePost={(prefillId) => openCreatePost(prefillId)}
+            onCreatePost={channel => openCreatePost('', channel)}
+            onChannelChange={channel => { activeChannel.current = channel; }}
             onActivePostChange={setActiveCommunityPost}
-            onAskAssistant={askInDrawer}
-            onOpenGame={(slug) => {
-              navigate('discover');
-              void openGame(slug);
+            onEditingChange={(editing) => {
+              setEditingCommunityPost(editing);
+              if (editing) setDrawerOpen(false);
             }}
-            onBrowseGames={() => navigate('discover')}
+            onAskAssistant={askInDrawer}
           />
         ) : null}
 
@@ -1058,7 +1071,8 @@ export default function App() {
             user={user}
             games={games}
             initialGameId={composerGameId}
-            onRequireLogin={() => navigate('account')}
+            initialChannel={composerChannel}
+            onRequireLogin={() => { resumeComposer.current = true; navigate('account'); }}
             onCancel={() => navigate('community')}
             onPublished={(created) => {
               setPendingCommunityPost(created);
@@ -1097,7 +1111,7 @@ export default function App() {
         ) : null}
       </main>
 
-      {view !== 'assistant' ? (
+      {view !== 'assistant' && view !== 'create-post' && !editingCommunityPost ? (
         <AssistantDrawer
           open={drawerOpen}
           conversation={activeConversation}

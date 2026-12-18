@@ -9,18 +9,23 @@ import (
 )
 
 type PostRequest struct {
-	GameID  string   `json:"gameId"`
-	Title   string   `json:"title"`
-	Content string   `json:"content"`
-	Topics  []string `json:"topics,omitempty"`
+	GameID      *string  `json:"gameId"`
+	ChannelKeys []string `json:"channelKeys"`
+	Title       string   `json:"title"`
+	Content     string   `json:"content"`
+	Topics      []string `json:"topics,omitempty"`
 }
 
 func (r PostRequest) Draft() (entity.PostDraft, error) {
-	gameID, err := OptionalID(r.GameID)
+	var gameID int64
+	var err error
+	if r.GameID != nil {
+		gameID, err = OptionalID(*r.GameID)
+	}
 	if err != nil {
 		return entity.PostDraft{}, err
 	}
-	return entity.PostDraft{GameID: gameID, Title: r.Title, Content: r.Content, Topics: r.Topics}, nil
+	return entity.PostDraft{GameID: gameID, GameSpecified: r.GameID != nil, ChannelKeys: r.ChannelKeys, Title: r.Title, Content: r.Content, Topics: r.Topics}, nil
 }
 
 type CommentRequest struct {
@@ -56,6 +61,7 @@ type GameResponse struct {
 }
 
 type PostResponse struct {
+	Channels         []entity.Channel `json:"channels"`
 	ID               string           `json:"id"`
 	Title            string           `json:"title"`
 	Content          string           `json:"content"`
@@ -99,7 +105,7 @@ type ReactionResponse struct {
 func PresentPost(post entity.Post) PostResponse {
 	topics := make([]string, len(post.Topics))
 	copy(topics, post.Topics)
-	result := PostResponse{
+	result := PostResponse{Channels: append([]entity.Channel{}, post.Channels...),
 		ID: strconv.FormatInt(post.ID, 10), Title: post.Title, Content: post.Content, Topics: topics,
 		Status: string(post.Status), Author: presentAuthor(post.Author),
 		ViewCount: post.ViewCount, CommentCount: post.CommentCount, BookmarkCount: post.BookmarkCount,

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CommunityPage from './CommunityPage';
 
 const api = vi.hoisted(() => ({
+  listChannels:vi.fn().mockResolvedValue({items:[]}),
+  listTopics:vi.fn().mockResolvedValue({items:[{name:'攻略心得',official:true,count:1}]}),
   createCommunityComment: vi.fn(),
   createCommunityPost: vi.fn(),
   deleteCommunityComment: vi.fn(),
@@ -85,7 +87,7 @@ describe('CommunityPage', () => {
     expect(await screen.findByText('Boss Guide')).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: '#攻略心得' })[0]);
 
-    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '攻略心得'));
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '攻略心得','recommend','',false,false));
     expect(await screen.findByText('Topic Filtered Post')).toBeInTheDocument();
   });
 
@@ -218,9 +220,11 @@ describe('CommunityPage', () => {
       .mockReturnValueOnce(new Promise((resolve) => { resolveFiltered = resolve; }));
     render(<CommunityPage user={user} games={[{ id: '3', slug: 'demo', name: 'Demo', summary: '', owned: false }]} onRequireLogin={vi.fn()} />);
 
-    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('', '', ''));
-    fireEvent.change(screen.getByLabelText('筛选游戏'), { target: { value: '3' } });
-    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('3', '', ''));
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('', '', '', 'recommend','',false,false));
+    api.listChannels.mockResolvedValueOnce({items:[{key:'game:3',name:'Demo',kind:'game',iconUrl:'',postCount:1,replyCount:0}]});
+    fireEvent.click(screen.getByRole('button',{name:/发现分区/}));
+    fireEvent.click(await screen.findByRole('button',{name:/Demo/}));
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalledWith('game:3', '', '', 'recommend','',false,false));
 
     await act(async () => resolveFiltered({ items: [{ ...post, id: '10', title: 'Filtered Guide' }] }));
     expect(await screen.findByText('Filtered Guide')).toBeInTheDocument();
@@ -418,14 +422,14 @@ describe('CommunityPage', () => {
     // Switch to Recommend tab
     fireEvent.click(screen.getByRole('tab', { name: '推荐' }));
     await waitFor(() =>
-      expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '', 'recommend', '', false)
+      expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '', 'recommend', '', false,false)
     );
 
     // Search posts
     fireEvent.change(screen.getByLabelText('搜索社区帖子'), { target: { value: 'Boss' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索' }));
     await waitFor(() =>
-      expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '', 'recommend', 'Boss', false)
+      expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '', 'recommend', 'Boss', false,false)
     );
 
     // Open post -> bookmark + L2 reply
@@ -447,4 +451,15 @@ describe('CommunityPage', () => {
     );
     expect(await screen.findByText('回复 @Alice')).toBeInTheDocument();
   });
+});
+
+it('combines featured and exact topic search, then clears scope when switching channels',async()=>{
+  render(<CommunityPage user={user} games={[]} onRequireLogin={vi.fn()}/>);
+  await screen.findByText('Boss Guide');
+  fireEvent.click(screen.getByLabelText('只看精华'));
+  fireEvent.change(screen.getByLabelText('搜索社区帖子'),{target:{value:'#排位'}});
+  fireEvent.click(screen.getByText('搜索'));
+  expect(api.listCommunityPosts).toHaveBeenLastCalledWith('','','排位','recommend','',false,true);
+  fireEvent.click(screen.getByText('全部讨论'));
+  expect(api.listCommunityPosts).toHaveBeenLastCalledWith('','','','recommend','',false,true);
 });

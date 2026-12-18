@@ -28,15 +28,17 @@ type Cursor struct {
 }
 
 type PostFilter struct {
-	GameID     int64
-	Cursor     Cursor
-	Offset     int
-	Limit      int
-	ViewerID   int64
-	Query      string
-	Topic      string
-	Sort       entity.SortMode
-	Bookmarked bool
+	ChannelKey   string
+	FeaturedOnly bool
+	GameID       int64
+	Cursor       Cursor
+	Offset       int
+	Limit        int
+	ViewerID     int64
+	Query        string
+	Topic        string
+	Sort         entity.SortMode
+	Bookmarked   bool
 }
 
 type CommentFilter struct {
@@ -56,6 +58,7 @@ type V2Store interface {
 }
 
 type Store interface {
+	Directory
 	ListPosts(context.Context, PostFilter) ([]entity.Post, error)
 	GetPost(context.Context, int64, int64, bool) (entity.Post, error)
 	CreatePost(context.Context, int64, entity.PostDraft) (entity.Post, error)
@@ -107,6 +110,8 @@ func (s *Service) WithRecommendConfig(cfg entity.RecommendConfig) *Service {
 }
 
 type ListPostsInput struct {
+	ChannelKey       string
+	FeaturedOnly     bool
 	GameID, ViewerID int64
 	Cursor           string
 	Query            string
@@ -122,6 +127,18 @@ type PostPage struct {
 }
 
 func (s *Service) ListPosts(ctx context.Context, in ListPostsInput) (PostPage, error) {
+	if in.GameID > 0 {
+		key := entity.GameKey(in.GameID)
+		if in.ChannelKey != "" && in.ChannelKey != key {
+			return PostPage{}, ErrInvalidInput
+		}
+		in.ChannelKey = key
+	}
+	if in.ChannelKey != "" {
+		if _, _, err := entity.ParseChannel(in.ChannelKey); err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+	}
 	query := strings.TrimSpace(in.Query)
 	topic := strings.TrimSpace(in.Topic)
 	if topic != "" {
@@ -156,13 +173,15 @@ func (s *Service) ListPosts(ctx context.Context, in ListPostsInput) (PostPage, e
 
 func (s *Service) listStandardPosts(ctx context.Context, in ListPostsInput, sortMode entity.SortMode, limit int, topic, query string) (PostPage, error) {
 	filter := PostFilter{
-		GameID:     in.GameID,
-		Limit:      limit + 1,
-		ViewerID:   in.ViewerID,
-		Query:      query,
-		Topic:      topic,
-		Sort:       sortMode,
-		Bookmarked: in.Bookmarked,
+		ChannelKey:   in.ChannelKey,
+		FeaturedOnly: in.FeaturedOnly,
+		GameID:       in.GameID,
+		Limit:        limit + 1,
+		ViewerID:     in.ViewerID,
+		Query:        query,
+		Topic:        topic,
+		Sort:         sortMode,
+		Bookmarked:   in.Bookmarked,
 	}
 	useOffset := sortMode == entity.SortHot || sortMode == entity.SortFeatured || in.Bookmarked
 	if useOffset {
