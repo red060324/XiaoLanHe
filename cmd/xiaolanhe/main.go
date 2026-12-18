@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
@@ -26,6 +27,8 @@ import (
 	catalogentry "github.com/red060324/XiaoLanHe/internal/catalog/entry"
 	catalog "github.com/red060324/XiaoLanHe/internal/catalog/usecase"
 	communityentry "github.com/red060324/XiaoLanHe/internal/community/entry"
+	communityembed "github.com/red060324/XiaoLanHe/internal/community/repository/embedding"
+	communityredis "github.com/red060324/XiaoLanHe/internal/community/repository/redis"
 	community "github.com/red060324/XiaoLanHe/internal/community/usecase"
 	"github.com/red060324/XiaoLanHe/internal/config"
 	"github.com/red060324/XiaoLanHe/internal/entry"
@@ -223,7 +226,28 @@ func main() {
 
 	accountService := account.NewService(stores.Account, password.Bcrypt{}, 7*24*time.Hour)
 	catalogService := catalog.NewService(stores.Catalog)
-	communityService := community.NewService(stores.Community, catalogService)
+	communityCache := communityredis.NewStore(redisConnection, cfg.Redis.KeyPrefix)
+	communityService := community.NewService(stores.Community, catalogService).WithRecommendCache(communityCache)
+	if embedStore, ok := stores.Community.(communityembed.PostEmbeddingStore); ok {
+		embedBase := strings.TrimSpace(os.Getenv("XLH_EMBEDDING_BASE_URL"))
+		if embedBase == "" {
+			embedBase = cfg.AIBaseURL
+		}
+		embedKey := strings.TrimSpace(os.Getenv("XLH_EMBEDDING_API_KEY"))
+		if embedKey == "" {
+			embedKey = cfg.AIAPIKey
+		}
+		embedModel := strings.TrimSpace(os.Getenv("XLH_EMBEDDING_MODEL"))
+		if embedClient := communityembed.NewClient(communityembed.Config{
+			BaseURL: embedBase,
+			APIKey:  embedKey,
+			Model:   embedModel,
+		}); embedClient != nil {
+			embedWorker := communityembed.NewAsyncWorker(embedClient, embedStore, 128)
+			defer embedWorker.Stop()
+			communityService.WithEmbeddingEnqueuer(embedWorker)
+		}
+	}
 	nodes := einoadapter.NewModelNodes(answerChatModel, cfg.AIModel, cfg.DirectPrompt, cfg.SynthesisPrompt)
 	registry, registryErr := assistantskill.Load(assistantentity.BudgetLimit{
 		ModelCalls: cfg.AdvancedAI.MaxModelCalls, ToolCalls: cfg.AdvancedAI.MaxToolCalls,

@@ -1,9 +1,42 @@
-import { FormEvent, KeyboardEvent, useState } from 'react';
+import { FormEvent, KeyboardEvent, useEffect, useState } from 'react';
 import { CommunityPost, Game, User, createCommunityPost } from '../lib/api';
+import { SafeMarkdown } from '../lib/markdown';
 import { IconArrowLeft } from './ui/primitives';
 
 export const PRESET_TOPICS = ['攻略心得', '评测避坑', '版本讨论', '求助问答', '组队交友'] as const;
 const MAX_TOPICS = 5;
+const DRAFT_STORAGE_KEY = 'xlh_post_draft_v1';
+
+type SavedDraft = {
+  gameId: string;
+  title: string;
+  content: string;
+  topics: string[];
+};
+
+function loadDraft(): SavedDraft | null {
+  try {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedDraft>;
+    return {
+      gameId: typeof parsed.gameId === 'string' ? parsed.gameId : '',
+      title: typeof parsed.title === 'string' ? parsed.title : '',
+      content: typeof parsed.content === 'string' ? parsed.content : '',
+      topics: Array.isArray(parsed.topics) ? parsed.topics.filter((t): t is string => typeof t === 'string') : []
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearSavedDraft() {
+  try {
+    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type Props = {
   user: User | null;
@@ -26,13 +59,39 @@ export default function PostComposerPage({
   onCancel,
   onPublished
 }: Props) {
-  const [gameId, setGameId] = useState(initialGameId);
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [topics, setTopics] = useState<string[]>([]);
+  const savedDraft = loadDraft();
+  const [gameId, setGameId] = useState(initialGameId || savedDraft?.gameId || '');
+  const [title, setTitle] = useState(savedDraft?.title || '');
+  const [content, setContent] = useState(savedDraft?.content || '');
+  const [topics, setTopics] = useState<string[]>(savedDraft?.topics || []);
   const [customTopic, setCustomTopic] = useState('');
+  const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (!title.trim() && !content.trim() && topics.length === 0) {
+        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+        return;
+      }
+      window.localStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({ gameId, title, content, topics } satisfies SavedDraft)
+      );
+    } catch {
+      // ignore quota/private mode errors
+    }
+  }, [gameId, title, content, topics]);
+
+  function handleClearDraft() {
+    setTitle('');
+    setContent('');
+    setTopics([]);
+    setCustomTopic('');
+    setEditorMode('edit');
+    clearSavedDraft();
+  }
 
   function addTopic(raw: string) {
     const clean = normalizeTopicInput(raw);
@@ -88,6 +147,7 @@ export default function PostComposerPage({
         content: content.trim(),
         topics: finalTopics
       });
+      clearSavedDraft();
       onPublished(created);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : '发布失败，请稍后重试');
@@ -207,20 +267,50 @@ export default function PostComposerPage({
           ) : null}
         </div>
 
-        <label className="composer-field">
+        <div className="composer-field">
           <div className="composer-field-label-row">
-            <span>正文内容</span>
+            <div className="composer-mode-tabs" role="tablist" aria-label="正文编辑模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={editorMode === 'edit'}
+                className={`composer-mode-tab ${editorMode === 'edit' ? 'active' : ''}`}
+                onClick={() => setEditorMode('edit')}
+              >
+                编辑（支持 Markdown）
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={editorMode === 'preview'}
+                className={`composer-mode-tab ${editorMode === 'preview' ? 'active' : ''}`}
+                onClick={() => setEditorMode('preview')}
+              >
+                预览效果
+              </button>
+            </div>
             <small>{content.length} / 10000</small>
           </div>
-          <textarea
-            value={content}
-            onChange={(event) => setContent(event.target.value)}
-            maxLength={10000}
-            rows={10}
-            placeholder="写下你的攻略步骤、游玩体验或提问细节…"
-            required
-          />
-        </label>
+          {editorMode === 'edit' ? (
+            <textarea
+              aria-label="正文内容"
+              value={content}
+              onChange={(event) => setContent(event.target.value)}
+              maxLength={10000}
+              rows={10}
+              placeholder="支持 Markdown（# 标题、**加粗**、- 列表、> 引用、```代码块```），自动保存草稿…"
+              required
+            />
+          ) : (
+            <div className="composer-preview-box" data-testid="composer-markdown-preview">
+              {content.trim() ? (
+                <SafeMarkdown content={content} />
+              ) : (
+                <p className="composer-preview-empty">暂无正文内容，切回「编辑」输入 Markdown 后即可实时预览。</p>
+              )}
+            </div>
+          )}
+        </div>
 
         {error ? (
           <div className="error-banner" role="alert">
@@ -229,9 +319,16 @@ export default function PostComposerPage({
         ) : null}
 
         <div className="composer-studio-footer">
-          <button type="button" className="secondary-btn" onClick={onCancel} disabled={submitting}>
-            取消
-          </button>
+          <div className="composer-footer-left">
+            <button type="button" className="secondary-btn" onClick={onCancel} disabled={submitting}>
+              取消
+            </button>
+            {(title.trim() || content.trim() || topics.length > 0) ? (
+              <button type="button" className="secondary-btn" onClick={handleClearDraft} disabled={submitting}>
+                清空草稿
+              </button>
+            ) : null}
+          </div>
           {user ? (
             <button type="submit" className="primary-cta" disabled={submitting || !title.trim() || !content.trim()}>
               {submitting ? '发布中…' : '发布帖子'}

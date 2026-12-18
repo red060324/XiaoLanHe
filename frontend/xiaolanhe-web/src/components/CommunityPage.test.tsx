@@ -10,6 +10,9 @@ const api = vi.hoisted(() => ({
   getCommunityPost: vi.fn(),
   listCommunityComments: vi.fn(),
   listCommunityPosts: vi.fn(),
+  recordCommunityPostView: vi.fn().mockResolvedValue(undefined),
+  setCommunityBookmark: vi.fn(),
+  setCommunityPostFlags: vi.fn(),
   setCommunityReaction: vi.fn(),
   updateCommunityComment: vi.fn(),
   updateCommunityPost: vi.fn()
@@ -376,5 +379,72 @@ describe('CommunityPage', () => {
     await act(async () => rejectReaction(new Error('old reaction failed')));
 
     expect(screen.queryByText('old reaction failed')).not.toBeInTheDocument();
+  });
+
+  it('switches sort tabs, runs search, bookmarks posts, and submits L2 replies', async () => {
+    api.recordCommunityPostView.mockResolvedValue(undefined);
+    api.setCommunityBookmark.mockResolvedValue({ bookmarked: true, bookmarkCount: 1 });
+    api.listCommunityComments.mockResolvedValue({
+      items: [
+        {
+          id: '50',
+          postId: '9',
+          content: '主评论内容',
+          status: 'published',
+          author: { id: '8', username: 'alice', displayName: 'Alice' },
+          replyCount: 0,
+          replies: [],
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-18T00:00:00Z'
+        }
+      ]
+    });
+    api.createCommunityComment.mockResolvedValue({
+      id: '51',
+      postId: '9',
+      rootId: '50',
+      replyToCommentId: '50',
+      replyToUser: { id: '8', username: 'alice', displayName: 'Alice' },
+      content: '楼中楼回复',
+      status: 'published',
+      author: user,
+      createdAt: '2026-12-18T00:01:00Z',
+      updatedAt: '2026-12-18T00:01:00Z'
+    });
+
+    render(<CommunityPage user={user} games={[]} onRequireLogin={vi.fn()} />);
+    await screen.findByRole('button', { name: /Boss Guide/ });
+
+    // Switch to Recommend tab
+    fireEvent.click(screen.getByRole('tab', { name: '推荐' }));
+    await waitFor(() =>
+      expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '', 'recommend', '', false)
+    );
+
+    // Search posts
+    fireEvent.change(screen.getByLabelText('搜索社区帖子'), { target: { value: 'Boss' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
+    await waitFor(() =>
+      expect(api.listCommunityPosts).toHaveBeenLastCalledWith('', '', '', 'recommend', 'Boss', false)
+    );
+
+    // Open post -> bookmark + L2 reply
+    fireEvent.click(await screen.findByRole('button', { name: /Boss Guide/ }));
+    await screen.findByRole('heading', { name: 'Boss Guide', level: 1 });
+    expect(api.recordCommunityPostView).toHaveBeenCalledWith('9');
+
+    fireEvent.click(screen.getByRole('button', { name: /收藏/ }));
+    await waitFor(() => expect(api.setCommunityBookmark).toHaveBeenCalledWith('9', true));
+
+    fireEvent.click(screen.getByRole('button', { name: '回复' }));
+    fireEvent.change(screen.getByLabelText('回复 @Alice'), { target: { value: '楼中楼回复' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送回复' }));
+    await waitFor(() =>
+      expect(api.createCommunityComment).toHaveBeenCalledWith('9', '楼中楼回复', {
+        rootId: '50',
+        replyToCommentId: '50'
+      })
+    );
+    expect(await screen.findByText('回复 @Alice')).toBeInTheDocument();
   });
 });
