@@ -4,7 +4,9 @@
 - Owner:
 - Source:
 - Branch: `codex/...`
-- Mode: `LITE` or `FULL`
+- Mode: `LITE`
+
+<!-- Set Mode to FULL for cross-module, API, storage, config or rollout work. -->
 
 ## Goal
 

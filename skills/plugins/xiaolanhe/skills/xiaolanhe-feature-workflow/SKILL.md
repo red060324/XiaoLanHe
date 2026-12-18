@@ -5,6 +5,17 @@ description: Use for XiaoLanHe feature requests, behavior or architecture change
 
 # XiaoLanHe Feature Workflow
 
+## Start without prior context
+
+Read this file directly from the target revision. Local installation and
+event hooks are optional. For changes, run `make agent-check` from the Git
+root before editing and after changing branches. Inspect the returned
+`specPath`, tasks and test plan. If the tool is unavailable, check the
+branch, base, mode, files and approval manually. A URL-only review can
+inspect the documents but cannot establish the state of a working tree.
+Only continue an existing task if its scope matches the current request.
+Never infer human permission from the JSON, a historical spec or a label.
+
 ## Intake
 
 1. From the repository root, read `AGENTS.md`, `ARCHITECTURE.md`, the lifecycle
@@ -12,6 +23,15 @@ description: Use for XiaoLanHe feature requests, behavior or architecture change
 2. Classify nearby code as reusable, migration debt, or uncertain.
 3. Clarify goal, non-goals, acceptance criteria, modules, contracts, storage,
    dependencies, failure behavior, rollout, and verification.
+
+## Branch, scope and approval
+
+- For read-only questions, inspect and answer without creating a branch or spec.
+- Before any edit, including CI, configuration and documentation, check the
+  working tree and create or reuse a short-lived branch from current master.
+  Leave unrelated work intact. Never commit or push directly to master.
+- Use the exact branch name and explicit Status and Mode in the spec header.
+  Hooks are advisory. File presence or silence does not grant approval.
 
 ## Spec Gate
 
@@ -42,3 +62,11 @@ executed tests, failures, skipped checks, and environment blockers.
 Map acceptance criteria to the final diff and evidence. Report retained debt,
 rollout/rollback state, and residual risk. A full spec is not READY while any
 PRE_MERGE task is incomplete.
+
+## PR and rollout
+
+Once verified, promptly open a PR and check the final diff and required CI.
+Get explicit human approval before merging or deploying. A merge into master
+triggers automatic deployment. After approval and passing checks, merge via PR,
+verify rollout, and clean up only the merged feature branch. Keep the local
+trunk synchronized without disturbing other work.
