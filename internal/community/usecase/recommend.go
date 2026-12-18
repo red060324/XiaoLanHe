@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"math"
 	"sort"
 	"strconv"
@@ -44,9 +45,9 @@ type SemanticCandidate struct {
 // RecommendStore is an optional Store extension providing multi-channel recall queries.
 type RecommendStore interface {
 	ListUserRecentEvents(ctx context.Context, userID int64, limit int) ([]UserEventRecord, error)
-	RecallSemanticPosts(ctx context.Context, viewerID int64, vector []float32, gameID int64, topic, query string, limit int) ([]SemanticCandidate, error)
-	RecallAffinityPosts(ctx context.Context, viewerID int64, gameIDs []int64, topics []string, gameID int64, topic, query string, limit int) ([]entity.Post, error)
-	RecallExplorePosts(ctx context.Context, viewerID int64, gameID int64, topic, query string, limit int) ([]entity.Post, error)
+	RecallSemanticPosts(ctx context.Context, viewerID int64, vector []float32, filter PostFilter, limit int) ([]SemanticCandidate, error)
+	RecallAffinityPosts(ctx context.Context, viewerID int64, gameIDs []int64, topics []string, filter PostFilter, limit int) ([]entity.Post, error)
+	RecallExplorePosts(ctx context.Context, viewerID int64, filter PostFilter, limit int) ([]entity.Post, error)
 }
 
 // RecommendCache is an optional Redis-backed cache for profiles, 24h seen sets, and 6h view dedup.
@@ -273,16 +274,17 @@ func conflictsWithWindow(emitted []entity.Post, cand entity.Post, lookback int) 
 }
 
 func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit int, topic, query string) (PostPage, error) {
-	offset, err := decodeOffsetCursor(in.Cursor)
-	if err != nil {
-		return PostPage{}, ErrInvalidInput
-	}
+	filter := PostFilter{ChannelKey: in.ChannelKey, FeaturedOnly: in.FeaturedOnly, Topic: topic, Query: query}
 	rs, ok := s.store.(RecommendStore)
 	if !ok {
 		// Graceful fallback to latest feed when store does not support recall.
 		return s.listStandardPosts(ctx, in, entity.SortLatest, limit, topic, query)
 	}
 
+	sent, offset, err := decodeRecommendationCursor(in.Cursor)
+	if err != nil {
+		return PostPage{}, ErrInvalidInput
+	}
 	now := time.Now().UTC()
 	cfg := s.recommendCfg
 	chLimit := cfg.ChannelCandidateLimit
@@ -333,7 +335,7 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 
 	// Channel 1: Semantic vector recall
 	if len(profile.Vector) > 0 {
-		if semItems, semErr := rs.RecallSemanticPosts(ctx, in.ViewerID, profile.Vector, in.GameID, topic, query, chLimit); semErr == nil {
+		if semItems, semErr := rs.RecallSemanticPosts(ctx, in.ViewerID, profile.Vector, filter, chLimit); semErr == nil {
 			for _, item := range semItems {
 				upsert(item.Post, item.Similarity)
 			}
@@ -341,8 +343,8 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	}
 
 	// Channel 2: Explicit game + topic affinity recall
-	if len(profile.GameIDs) > 0 || len(profile.Topics) > 0 {
-		if affItems, affErr := rs.RecallAffinityPosts(ctx, in.ViewerID, profile.GameIDs, profile.Topics, in.GameID, topic, query, chLimit); affErr == nil {
+	if in.ViewerID > 0 || len(profile.GameIDs) > 0 || len(profile.Topics) > 0 {
+		if affItems, affErr := rs.RecallAffinityPosts(ctx, in.ViewerID, profile.GameIDs, profile.Topics, filter, chLimit); affErr == nil {
 			for _, p := range affItems {
 				upsert(p, 0)
 			}
@@ -350,7 +352,7 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	}
 
 	// Channel 3: Global hot + featured explore recall (always runs for diversity & cold-start)
-	exploreItems, expErr := rs.RecallExplorePosts(ctx, in.ViewerID, in.GameID, topic, query, chLimit)
+	exploreItems, expErr := rs.RecallExplorePosts(ctx, in.ViewerID, filter, chLimit)
 	if expErr != nil && len(candidateMap) == 0 {
 		return PostPage{}, expErr
 	}
@@ -360,7 +362,9 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 
 	candidates := make([]rankedCandidate, 0, len(candidateMap))
 	for _, c := range candidateMap {
-		candidates = append(candidates, *c)
+		if !sent[c.post.ID] {
+			candidates = append(candidates, *c)
+		}
 	}
 
 	var seen map[int64]bool
@@ -375,7 +379,10 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	end := offset + limit
 	nextCursor := ""
 	if end < len(ranked) {
-		nextCursor = encodeOffsetCursor(end)
+		for _, post := range ranked[:end] {
+			sent[post.ID] = true
+		}
+		nextCursor = encodeRecommendationCursor(sent)
 	} else {
 		end = len(ranked)
 	}
@@ -396,6 +403,14 @@ func computeAffinity(post entity.Post, gameSet map[int64]bool, topicSet map[stri
 	var score float64
 	if post.Game != nil && gameSet[post.Game.ID] {
 		score += 0.6
+	} else {
+		for _, ch := range post.Channels {
+			kind, id, _ := entity.ParseChannel(ch.Key)
+			if ch.Enabled && ch.Followed || (kind == "game" && gameSet[id]) {
+				score += 0.6
+				break
+			}
+		}
 	}
 	if len(topicSet) > 0 {
 		for _, t := range post.Topics {
@@ -482,4 +497,47 @@ func decodeOffsetCursor(raw string) (int, error) {
 		return 0, ErrInvalidInput
 	}
 	return n, nil
+}
+
+// The seen cache changes the order immediately after a page is read.
+// Carry delivered IDs instead of applying an offset to the reordered candidates.
+const maxDelivered = 384
+
+func encodeRecommendationCursor(sent map[int64]bool) string {
+	if len(sent) >= maxDelivered {
+		return ""
+	}
+	ids := make([]int64, 0, len(sent))
+	for id := range sent {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	data := make([]byte, 0, len(ids)*8)
+	for _, id := range ids {
+		data = binary.BigEndian.AppendUint64(data, uint64(id))
+	}
+	return "r." + base64.RawURLEncoding.EncodeToString(data)
+}
+func decodeRecommendationCursor(cursor string) (map[int64]bool, int, error) {
+	ids := map[int64]bool{}
+	if !strings.HasPrefix(cursor, "r.") {
+		offset, err := decodeOffsetCursor(cursor)
+		return ids, offset, err
+	}
+	if len(cursor) > 2+base64.RawURLEncoding.EncodedLen(maxDelivered*8) {
+		return nil, 0, ErrInvalidInput
+	}
+	data, err := base64.RawURLEncoding.DecodeString(cursor[2:])
+	if err != nil || len(data) == 0 || len(data)%8 != 0 {
+		return nil, 0, ErrInvalidInput
+	}
+	for len(data) > 0 {
+		id := int64(binary.BigEndian.Uint64(data))
+		if id <= 0 || ids[id] {
+			return nil, 0, ErrInvalidInput
+		}
+		ids[id] = true
+		data = data[8:]
+	}
+	return ids, 0, nil
 }

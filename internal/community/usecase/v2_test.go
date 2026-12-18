@@ -11,6 +11,7 @@ import (
 )
 
 type v2FakeStore struct {
+	Directory
 	posts       map[int64]entity.Post
 	comments    map[int64]entity.Comment
 	nextComment int64
@@ -133,13 +134,13 @@ func (f *v2FakeStore) ListReplies(context.Context, int64, int64, Cursor, int) ([
 func (f *v2FakeStore) ListUserRecentEvents(context.Context, int64, int) ([]UserEventRecord, error) {
 	return f.events, nil
 }
-func (f *v2FakeStore) RecallSemanticPosts(context.Context, int64, []float32, int64, string, string, int) ([]SemanticCandidate, error) {
+func (f *v2FakeStore) RecallSemanticPosts(context.Context, int64, []float32, PostFilter, int) ([]SemanticCandidate, error) {
 	return []SemanticCandidate{{Post: f.posts[1], Similarity: 0.9}}, nil
 }
-func (f *v2FakeStore) RecallAffinityPosts(context.Context, int64, []int64, []string, int64, string, string, int) ([]entity.Post, error) {
+func (f *v2FakeStore) RecallAffinityPosts(context.Context, int64, []int64, []string, PostFilter, int) ([]entity.Post, error) {
 	return []entity.Post{f.posts[1]}, nil
 }
-func (f *v2FakeStore) RecallExplorePosts(context.Context, int64, int64, string, string, int) ([]entity.Post, error) {
+func (f *v2FakeStore) RecallExplorePosts(context.Context, int64, PostFilter, int) ([]entity.Post, error) {
 	return []entity.Post{f.posts[2], f.posts[1]}, nil
 }
 
@@ -188,5 +189,50 @@ func TestServiceV2TwoLevelRepliesBookmarksFlagsAndRecommend(t *testing.T) {
 	}
 	if !page.Items[0].IsPinned {
 		t.Fatalf("expected pinned post first in recommend feed, got id=%d", page.Items[0].ID)
+	}
+}
+
+func TestRecommendationPaginationWhenRankingChanges(t *testing.T) {
+	store := newV2FakeStore()
+	service := NewService(store, noopCatalog{})
+	input := ListPostsInput{Sort: "recommend", ViewerID: 30, Limit: 1}
+	first, err := service.ListPosts(context.Background(), input)
+	if err != nil || len(first.Items) != 1 || first.NextCursor == "" {
+		t.Fatal(first, err)
+	}
+	post := first.Items[0]
+	post.CreatedAt = time.Now().Add(-365 * 24 * time.Hour)
+	post.IsFeatured = false
+	store.posts[post.ID] = post
+	input.Cursor = first.NextCursor
+	next, err := service.ListPosts(context.Background(), input)
+	if err != nil || len(next.Items) != 1 || next.Items[0].ID == post.ID || next.NextCursor != "" {
+		t.Fatal(next, err)
+	}
+	input.Cursor = "r.AA"
+	if _, err = service.ListPosts(context.Background(), input); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal(err)
+	}
+}
+
+type failedSemanticStore struct{ *v2FakeStore }
+
+func (s failedSemanticStore) RecallSemanticPosts(context.Context, int64, []float32, PostFilter, int) ([]SemanticCandidate, error) {
+	return nil, errors.New("vector unavailable")
+}
+
+type offlineProfile struct{ RecommendCache }
+
+func (offlineProfile) GetUserProfile(context.Context, int64) (UserProfile, bool) {
+	return UserProfile{Vector: []float32{1}}, true
+}
+func (offlineProfile) GetSeenPostIDs(context.Context, int64) map[int64]bool           { return nil }
+func (offlineProfile) MarkSeenPostIDs(context.Context, int64, []int64, time.Duration) {}
+
+func TestRecommendationRetainsOtherSourcesOnVectorFailure(t *testing.T) {
+	svc := NewService(failedSemanticStore{newV2FakeStore()}, noopCatalog{}).WithRecommendCache(offlineProfile{})
+	page, err := svc.ListPosts(context.Background(), ListPostsInput{Sort: "recommend", ViewerID: 7})
+	if err != nil || len(page.Items) != 2 || page.Items[0].ID == page.Items[1].ID {
+		t.Fatal(page, err)
 	}
 }

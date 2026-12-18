@@ -231,6 +231,7 @@ type fakeCatalog struct {
 func (c *fakeCatalog) GameExists(context.Context, int64) (bool, error) { return c.exists, c.err }
 
 type fakeStore struct {
+	Directory
 	posts           []entity.Post
 	post            entity.Post
 	postErr         error

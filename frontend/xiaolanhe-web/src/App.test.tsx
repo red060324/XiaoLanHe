@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 
 const api = vi.hoisted(() => ({
+  listChannels:vi.fn().mockResolvedValue({items:[]}),
+  listTopics:vi.fn().mockResolvedValue({items:[{name:'攻略心得',official:true,count:1}]}),
   getMe: vi.fn(),
   listGames: vi.fn(),
   getGame: vi.fn(),
@@ -61,7 +63,7 @@ describe('App', () => {
   it('opens on community homepage by default and navigates to game library', async () => {
     render(<App />);
     expect(screen.getByRole('heading', { name: '玩家社区' })).toBeInTheDocument();
-    expect(api.listCommunityPosts).toHaveBeenCalledWith('', '', '');
+    expect(api.listCommunityPosts).toHaveBeenCalledWith('', '', '', 'recommend','',false,false);
 
     fireEvent.click(screen.getByRole('button', { name: '游戏库' }));
     expect(screen.getByRole('heading', { name: '游戏库' })).toBeInTheDocument();

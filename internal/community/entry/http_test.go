@@ -91,6 +91,7 @@ func TestHTTP(t *testing.T) {
 }
 
 type httpStore struct {
+	community.Directory
 	post         entity.Post
 	created      bool
 	createdDraft entity.PostDraft
@@ -155,5 +156,44 @@ func (httpAuthenticator) Authenticate(_ context.Context, token string) (auth.Pri
 		return auth.Principal{UserID: 1, Role: auth.RoleAdmin}, nil
 	default:
 		return auth.Principal{}, auth.ErrUnauthenticated
+	}
+}
+
+func TestCommunityV3AuthorizationAndInput(t *testing.T) {
+	store := &httpStore{post: entity.Post{ID: 9, Author: entity.Author{ID: 7}}}
+	router := server.Default()
+	NewHTTP(community.NewService(store, httpCatalog{}), httpAuthenticator{}, "https://play.example").Register(router)
+	for _, tt := range []struct {
+		method, path, who, origin, payload string
+		status                             int
+	}{
+		{"GET", "/api/community/channels?view=following", "", "", "", 401},
+		{"GET", "/api/community/channels?view=manage", "user", "", "", 403},
+		{"GET", "/api/community/channels?limit=51", "", "", "", 400},
+		{"GET", "/api/community/topics?channelKey=bad", "", "", "", 400},
+		{"GET", "/api/community/posts?gameId=1&channelKey=game:2", "", "", "", 400},
+		{"PUT", "/api/community/channels/game:1/follow", "", "https://play.example", "", 401},
+		{"PUT", "/api/community/channels/game:1/follow", "user", "https://other.example", "", 403},
+		{"POST", "/api/admin/community/channels", "user", "https://play.example", `{"name":"测试"}`, 403},
+		{"POST", "/api/admin/community/channels", "admin", "https://play.example", `{"name":"测试","iconUrl":"javascript:alert(1)"}`, 400},
+		{"PUT", "/api/admin/community/topic-presets", "admin", "https://play.example", `{"topics":["foo","#Foo"]}`, 400},
+		{"PUT", "/api/community/posts/9", "other", "https://play.example", `{"title":"t","content":"c","channelKeys":[]}`, 403},
+		{"POST", "/api/community/posts", "user", "https://play.example", `{"title":"t","content":"c","channelKeys":["game:1","game:1"]}`, 400},
+		{"POST", "/api/community/posts", "user", "https://play.example", `{"title":"t","content":"test #test","channelKeys":[],"topics":["Test"]}`, 201},
+	} {
+		headers := []ut.Header{}
+		if tt.who != "" {
+			headers = append(headers, ut.Header{Key: "Cookie", Value: httpauth.CookieName + "=" + tt.who})
+		}
+		if tt.origin != "" {
+			headers = append(headers, ut.Header{Key: "Origin", Value: tt.origin})
+		}
+		response := ut.PerformRequest(router.Engine, tt.method, tt.path, &ut.Body{Body: bytes.NewBufferString(tt.payload), Len: -1}, headers...)
+		if response.Code != tt.status {
+			t.Errorf("%s %s got %d want %d", tt.method, tt.path, response.Code, tt.status)
+		}
+	}
+	if store.createdDraft.Content != "test #test" || len(store.createdDraft.Topics) != 1 || store.createdDraft.Topics[0] != "Test" {
+		t.Fatal(store.createdDraft)
 	}
 }

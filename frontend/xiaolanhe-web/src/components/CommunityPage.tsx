@@ -19,13 +19,12 @@ import {
   updateCommunityPost
 } from '../lib/api';
 import { SafeMarkdown } from '../lib/markdown';
-import { PRESET_TOPICS } from './PostComposerPage';
+import { PostEditor, PostInput } from './PostComposerPage';
+import { ChannelSidebar, useTopics, ChannelIcon } from './ChannelPicker';
+import type { Channel } from '../lib/api';
 import {
-  GameCoverTile,
   IconArrowLeft,
   IconAward,
-  IconChevronRight,
-  IconGamepad,
   IconMessage,
   IconPenLine,
   IconSparkles,
@@ -39,11 +38,10 @@ type Props = {
   initialPost?: CommunityPost | null;
   onInitialPostConsumed?: () => void;
   onRequireLogin: () => void;
-  onCreatePost?: (gameId?: string) => void;
+  onCreatePost?: (channel?: Channel) => void;
+  onChannelChange?: (channel?: Channel) => void;
   onActivePostChange?: (post: CommunityPost | null) => void;
   onAskAssistant?: (prompt: string) => void;
-  onOpenGame?: (slug: string) => void;
-  onBrowseGames?: () => void;
 };
 
 const reactions = [
@@ -61,15 +59,16 @@ export default function CommunityPage({
   onCreatePost,
   onActivePostChange,
   onAskAssistant,
-  onOpenGame,
-  onBrowseGames
+  onChannelChange
 }: Props) {
   const viewerId = user?.id ?? null;
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [nextCursor, setNextCursor] = useState('');
-  const [gameId, setGameId] = useState('');
+  const [active,setActive]=useState<Channel>();
+  const channelKey=active?.key||'';
+  const [featured,setFeatured]=useState(false);
   const [selectedTopic, setSelectedTopic] = useState('');
-  const [sortMode, setSortMode] = useState<CommunitySort>('latest');
+  const [sortMode, setSortMode] = useState<CommunitySort>('recommend');
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -83,10 +82,8 @@ export default function CommunityPage({
   const [expandedRoots, setExpandedRoots] = useState<Record<string, boolean>>({});
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [flagsBusy, setFlagsBusy] = useState(false);
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [postGameId, setPostGameId] = useState('');
-  const [postTopicsText, setPostTopicsText] = useState('');
+  const isTopicSearch=/^[#＃]/.test(searchInput.trim());
+  const hints=useTopics(searchInput.trim().slice(1),channelKey,isTopicSearch);
   const [comment, setComment] = useState('');
   const [editingPost, setEditingPost] = useState(false);
   const [editingComment, setEditingComment] = useState<string | null>(null);
@@ -106,16 +103,18 @@ export default function CommunityPage({
 
   useEffect(() => {
     const postId = selectedPostId.current;
-    if (activeViewerId.current !== viewerId) {
+    const changedViewer = activeViewerId.current !== viewerId;
+    if (changedViewer) {
       activeViewerId.current = viewerId;
       viewerGeneration.current++;
       postRequest.current++;
       detailRequest.current++;
       detailGeneration.current++;
       commentSubmitting.current = null;
-      setPosts((current) => current.map((item) => item.viewerReactions.length === 0 ? item : { ...item, viewerReactions: [] }));
+      setBookmarkedOnly(false);
+      setPosts([]);
       setNextCursor('');
-      setSelectedPost((current) => current ? { ...current, viewerReactions: [] } : current);
+      setSelectedPost(null);
       setSelectedPostViewerId(undefined);
       setEditingPost(false);
       setEditingComment(null);
@@ -123,7 +122,7 @@ export default function CommunityPage({
       setComment('');
     }
     setError(null);
-    void loadPosts('', false, !postId);
+    void loadPosts('', false, !postId, channelKey, selectedTopic, sortMode, searchQuery, changedViewer?false:bookmarkedOnly);
     if (postId) void openPost(postId);
   }, [viewerId]);
 
@@ -152,26 +151,25 @@ export default function CommunityPage({
     cursor: string,
     append: boolean,
     manageStatus = true,
-    nextGameId = gameId,
+    nextChannelKey = channelKey,
     nextTopic = selectedTopic,
     nextSort: CommunitySort = sortMode,
     nextQuery = searchQuery,
-    nextBookmarked = bookmarkedOnly
+    nextBookmarked = bookmarkedOnly,
+    nextFeatured = featured
   ) {
     const request = ++postRequest.current;
     const revision = feedRevision.current;
     const requestViewer = viewerGeneration.current;
     if (manageStatus) {
+      if(!append){setPosts([]);setNextCursor('');}
       setLoading(true);
       setError(null);
     }
     try {
-      const page =
-        nextSort === 'latest' && !nextQuery.trim() && !nextBookmarked
-          ? await listCommunityPosts(nextGameId, cursor, nextTopic)
-          : await listCommunityPosts(nextGameId, cursor, nextTopic, nextSort, nextQuery, nextBookmarked);
+      const page = await listCommunityPosts(nextChannelKey,cursor,nextTopic,nextSort,nextQuery,nextBookmarked,nextFeatured);
       if (request !== postRequest.current || revision !== feedRevision.current || viewerGeneration.current !== requestViewer) return;
-      setPosts((current) => append ? [...current, ...page.items] : page.items);
+      setPosts(current => append ? [...new Map([...current,...page.items].map(p=>[p.id,p])).values()] : page.items);
       setNextCursor(page.nextCursor ?? '');
     } catch (requestError) {
       if (manageStatus && request === postRequest.current && revision === feedRevision.current && viewerGeneration.current === requestViewer && selectedPostId.current === null) setError(messageOf(requestError, '社区加载失败'));
@@ -210,8 +208,7 @@ export default function CommunityPage({
     }
   }
 
-  async function savePost(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function savePost(data:PostInput) {
     if (!selectedPost) return;
     const postId = selectedPost.id;
     const generation = detailGeneration.current;
@@ -219,21 +216,13 @@ export default function CommunityPage({
     const requestViewerId = activeViewerId.current;
     setLoading(true);
     setError(null);
-    const parsedTopics = postTopicsText
-      .split(/[,，\s]+/)
-      .map((item) => item.trim().replace(/^[#＃]+/, ''))
-      .filter(Boolean)
-      .slice(0, 5);
     try {
-      const updated = await updateCommunityPost(postId, {
-        gameId: postGameId || undefined,
-        title,
-        content,
-        topics: parsedTopics
-      });
+      const updated = await updateCommunityPost(postId,data);
       if (viewerGeneration.current === requestViewer) {
         feedRevision.current++;
-        setPosts((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setPosts(current => current.map(item=>item.id===updated.id?updated:item).filter(item=>
+          item.id!==updated.id || ((!channelKey || item.channels?.some(c=>c.key===channelKey)) &&
+          (!selectedTopic || item.topics?.some(t=>t.toLowerCase()===selectedTopic.toLowerCase())))));
       }
       if (!isCurrentDetail(postId, generation, requestViewer)) return;
       setSelectedPostViewerId(requestViewerId);
@@ -248,17 +237,13 @@ export default function CommunityPage({
 
   function beginPostEdit() {
     if (!selectedPost) return;
-    setTitle(selectedPost.title);
-    setContent(selectedPost.content);
-    setPostGameId(selectedPost.game?.id ?? '');
-    setPostTopicsText((selectedPost.topics ?? []).join(' '));
     setEditingPost(true);
   }
 
   function handleSelectTopic(topic: string) {
     const nextTopic = selectedTopic === topic ? '' : topic;
     setSelectedTopic(nextTopic);
-    void loadPosts('', false, true, gameId, nextTopic, sortMode, searchQuery, bookmarkedOnly);
+    void loadPosts('', false, true, channelKey, nextTopic, sortMode, searchQuery, bookmarkedOnly);
   }
 
   function handleSelectSort(nextSort: CommunitySort, nextBookmarked = false) {
@@ -268,20 +253,21 @@ export default function CommunityPage({
     }
     setSortMode(nextSort);
     setBookmarkedOnly(nextBookmarked);
-    void loadPosts('', false, true, gameId, selectedTopic, nextSort, searchQuery, nextBookmarked);
+    void loadPosts('', false, true, channelKey, selectedTopic, nextSort, searchQuery, nextBookmarked);
   }
 
   function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = searchInput.trim();
+    if(isTopicSearch){chooseHint(trimmed.replace(/^[#＃]+|[#＃]+$/gu,'').trim());return;}
     setSearchQuery(trimmed);
-    void loadPosts('', false, true, gameId, selectedTopic, sortMode, trimmed, bookmarkedOnly);
+    void loadPosts('', false, true, channelKey, selectedTopic, sortMode, trimmed, bookmarkedOnly);
   }
 
   function handleClearSearch() {
     setSearchInput('');
     setSearchQuery('');
-    void loadPosts('', false, true, gameId, selectedTopic, sortMode, '', bookmarkedOnly);
+    void loadPosts('', false, true, channelKey, selectedTopic, sortMode, '', bookmarkedOnly);
   }
 
   async function toggleBookmark() {
@@ -380,9 +366,23 @@ export default function CommunityPage({
     }
   }
 
-  function handleSelectGameFilter(nextGameId: string) {
-    setGameId(nextGameId);
-    void loadPosts('', false, true, nextGameId, selectedTopic);
+  function selectChannel(item?:Channel) {
+    if(selectedPost)closePost();
+    setActive(item);onChannelChange?.(item);
+    setSelectedTopic('');setSearchInput('');setSearchQuery('');
+    setPosts([]);setNextCursor('');
+    void loadPosts('',false,true,item?.key||'','',sortMode,'',bookmarkedOnly);
+  }
+
+  function chooseHint(name:string){
+    setSearchInput('');setSearchQuery('');setSelectedTopic(name);
+    void loadPosts('',false,true,channelKey,name,sortMode,'',bookmarkedOnly);
+  }
+
+  function labels(p:CommunityPost){
+    return p.channels?.map(c=><button key={c.key} type="button" className="community-game-pill v3-pill" disabled={!c.enabled}
+      onClick={()=>selectChannel(c)}><ChannelIcon item={c}/>{c.name}</button>) ??
+      (p.game && <span className="community-game-pill">{p.game.name}</span>);
   }
 
   function closePost() {
@@ -395,9 +395,6 @@ export default function CommunityPage({
     setEditingPost(false);
     setEditingComment(null);
     setEditingCommentContent('');
-    setTitle('');
-    setContent('');
-    setPostGameId('');
     setLoading(false);
     setError(null);
   }
@@ -551,10 +548,7 @@ export default function CommunityPage({
           {error ? <div className="error-banner" role="alert">{error}</div> : null}
           <article className="community-detail">
             {editingPost ? (
-              <form className="community-form" onSubmit={savePost}>
-                <PostFields games={games} gameId={postGameId} title={title} content={content} topicsText={postTopicsText} onGameId={setPostGameId} onTitle={setTitle} onContent={setContent} onTopicsText={setPostTopicsText} />
-                <div className="row-actions"><button type="submit" disabled={loading}>保存</button><button type="button" onClick={() => setEditingPost(false)}>取消</button></div>
-              </form>
+              <PostEditor post={selectedPost} viewer={viewerId} games={games} cancel={()=>setEditingPost(false)} login={onRequireLogin} submit={savePost}/>
             ) : (
               <>
                 <div className="xlh-post-author-bar">
@@ -563,10 +557,7 @@ export default function CommunityPage({
                     <strong>{selectedPost.author.displayName}</strong>
                     <span>{formatDate(selectedPost.createdAt)}</span>
                   </div>
-                  <span className="community-game-pill">
-                    <IconGamepad />
-                    {selectedPost.game?.name ?? '综合讨论'}
-                  </span>
+                  {labels(selectedPost)}
                 </div>
                 <h1>
                   {selectedPost.isPinned ? <span className="xlh-post-badge pinned">置顶</span> : null}
@@ -737,29 +728,17 @@ export default function CommunityPage({
 
   return (
     <section className="page-stage community-stage">
-      <div className="xlh-container xlh-hub-grid">
+      <div className="xlh-container v3-grid">
+        <ChannelSidebar key={viewerId} viewer={viewerId} active={active} select={selectChannel} login={onRequireLogin}/>
         <div className="xlh-hub-main">
-          <header className="xlh-feed-header">
-            <div>
-              <h1>玩家社区</h1>
-              <p>攻略心得、避坑评测与版本讨论</p>
-            </div>
-            <div className="community-game-select">
-              <IconGamepad />
-              <label htmlFor="community-game-filter" className="sr-only">筛选游戏</label>
-              <select id="community-game-filter" aria-label="筛选游戏" value={gameId} onChange={(event) => handleSelectGameFilter(event.target.value)}>
-                <option value="">全部游戏</option>
-                {games.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}
-              </select>
-            </div>
-          </header>
+          <header className="xlh-feed-header"><h1>{active?.name || '玩家社区'}</h1></header>
 
           {onCreatePost ? (
             <button
               type="button"
               className="xlh-compose-trigger"
               aria-label="+ 发布新帖"
-              onClick={() => onCreatePost(gameId || undefined)}
+              onClick={() => onCreatePost(active)}
             >
               <UserAvatar name={user?.displayName ?? '游'} size="sm" />
               <span className="xlh-compose-placeholder">分享攻略心得、评测避坑，或发起一个游戏讨论…</span>
@@ -776,8 +755,7 @@ export default function CommunityPage({
                 [
                   ['recommend', '推荐'],
                   ['hot', '最热'],
-                  ['latest', '最新'],
-                  ['featured', '精华']
+                  ['latest', '最新']
                 ] as const
               ).map(([mode, label]) => (
                 <button
@@ -809,7 +787,7 @@ export default function CommunityPage({
                 aria-label="搜索社区帖子"
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
-                placeholder="搜索攻略、游戏名或关键词…"
+                placeholder="搜索帖子或 #话题"
               />
               {searchQuery ? (
                 <button type="button" className="xlh-search-clear" onClick={handleClearSearch}>
@@ -820,39 +798,20 @@ export default function CommunityPage({
             </form>
           </div>
 
-          <div className="xlh-filter-strip" role="tablist" aria-label="话题筛选">
-            <button
-              type="button"
-              className={`xlh-filter-pill ${selectedTopic === '' ? 'active' : ''}`}
-              aria-pressed={selectedTopic === ''}
-              onClick={() => handleSelectTopic('')}
-            >
-              全部
-            </button>
-            {PRESET_TOPICS.map((topic) => (
-              <button
-                key={topic}
-                type="button"
-                className={`xlh-filter-pill ${selectedTopic === topic ? 'active' : ''}`}
-                aria-pressed={selectedTopic === topic}
-                onClick={() => handleSelectTopic(topic)}
-              >
-                #{topic}
-              </button>
-            ))}
-            {selectedTopic && !PRESET_TOPICS.includes(selectedTopic as typeof PRESET_TOPICS[number]) ? (
-              <button type="button" className="xlh-filter-pill active" aria-pressed="true" onClick={() => handleSelectTopic('')}>
-                #{selectedTopic} ×
-              </button>
-            ) : null}
+          {isTopicSearch && <div className="v3-hints">
+            {hints.items.map(t=><button type="button" key={t.name} onClick={()=>chooseHint(t.name)}>#{t.name} · {t.count}</button>)}
+            {hints.error && <button onClick={hints.retry}>重试</button>}
+          </div>}
+          <div className="v3-filter">
+            <label><input type="checkbox" checked={featured} onChange={e=>{setFeatured(e.target.checked);void loadPosts('',false,true,channelKey,selectedTopic,sortMode,searchQuery,bookmarkedOnly,e.target.checked);}}/> 只看精华</label>
+            {selectedTopic && <button type="button" className="post-topic-badge" onClick={()=>handleSelectTopic('')}>#{selectedTopic} ×</button>}
           </div>
-
           {error ? <div className="error-banner" role="alert">{error}</div> : null}
           {loading && posts.length === 0 ? <p className="empty-state">正在加载社区…</p> : posts.length === 0 ? (
             <div className="empty-state-card">
-              <p>{selectedTopic || gameId ? '当前筛选下还没有帖子。' : '还没有帖子，来发布第一篇攻略或讨论吧。'}</p>
+              <p>{selectedTopic || channelKey ? '当前筛选下还没有帖子。' : '还没有帖子，来发布第一篇攻略或讨论吧。'}</p>
               {onCreatePost ? (
-                <button type="button" className="primary-cta" onClick={() => onCreatePost(gameId || undefined)}>
+                <button type="button" className="primary-cta" onClick={() => onCreatePost(active)}>
                   <IconPenLine />
                   <span>发布第一篇帖子</span>
                 </button>
@@ -868,10 +827,7 @@ export default function CommunityPage({
                     <span className="xlh-meta-dot" aria-hidden="true">·</span>
                     <time className="xlh-post-date">{formatDate(post.createdAt)}</time>
                   </div>
-                  <span className="community-game-pill">
-                    <IconGamepad />
-                    <span>{post.game?.name ?? '综合讨论'}</span>
-                  </span>
+                  {labels(post)}
                 </div>
 
                 <button type="button" className="xlh-post-card-main" onClick={() => void openPost(post.id)}>
@@ -903,107 +859,8 @@ export default function CommunityPage({
           {nextCursor ? <button className="load-more" type="button" onClick={() => void loadPosts(nextCursor, true)}>加载更多帖子</button> : null}
         </div>
 
-        <aside className="xlh-hub-rail" aria-label="社区侧边栏">
-          {onAskAssistant ? (
-            <section className="xlh-rail-card xlh-rail-copilot">
-              <div className="xlh-rail-copilot-badge">
-                <IconSparkles />
-                <span>AI 游戏助手</span>
-              </div>
-              <h2>卡关了，或纠结买哪个版本？</h2>
-              <p>支持实时联网检索与多源深度对比，附带可溯源网页引用。</p>
-              <div className="xlh-rail-prompts">
-                <button type="button" onClick={() => onAskAssistant('Apex 和 PUBG 核心玩法与节奏对比')}>
-                  <span>Apex 与 PUBG 玩法对比</span>
-                  <IconChevronRight />
-                </button>
-                <button type="button" onClick={() => onAskAssistant('近期高口碑单机动作或肉鸽游戏推荐')}>
-                  <span>高口碑动作肉鸽游戏推荐</span>
-                  <IconChevronRight />
-                </button>
-                <button type="button" onClick={() => onAskAssistant('Steam 新手买游戏怎么看标准版和豪华版区别？')}>
-                  <span>标准版与豪华版选购指南</span>
-                  <IconChevronRight />
-                </button>
-              </div>
-            </section>
-          ) : null}
-
-          {games.length > 0 ? (
-            <section className="xlh-rail-card">
-              <div className="xlh-rail-card-head">
-                <h2>热门收录游戏</h2>
-                {onBrowseGames ? (
-                  <button type="button" className="xlh-rail-more" onClick={onBrowseGames}>
-                    全部 →
-                  </button>
-                ) : null}
-              </div>
-              <div className="xlh-rail-games">
-                {games.slice(0, 5).map((game) => {
-                  const editionPrice = game.editions?.find((e) => e.price)?.price;
-                  return (
-                    <button
-                      key={game.id}
-                      type="button"
-                      className="xlh-rail-game-row"
-                      onClick={() => (onOpenGame ? onOpenGame(game.slug) : handleSelectGameFilter(game.id))}
-                    >
-                      <GameCoverTile name={game.name} coverUrl={game.coverUrl} size="sm" />
-                      <div className="xlh-rail-game-info">
-                        <strong>{game.name}</strong>
-                        <span>{game.summary || game.developer || '查看资料与讨论'}</span>
-                      </div>
-                      {editionPrice ? (
-                        <small className="xlh-tabular-price">
-                          ¥{(editionPrice.amountMinor / 100).toFixed(0)}
-                        </small>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
-
-          <section className="xlh-rail-card">
-            <div className="xlh-rail-card-head">
-              <h2>话题板块</h2>
-            </div>
-            <div className="xlh-rail-topics">
-              {[
-                ['攻略心得', 'Boss 打法、收集路线与机制拆解'],
-                ['评测避坑', '通关真实体验与版本选购建议'],
-                ['版本讨论', '最新补丁改动、赛季平衡与资讯'],
-                ['求助问答', '卡关求助、配装搭配与报错排查'],
-                ['组队交友', '联机开黑、固定队招募']
-              ].map(([topic, desc]) => (
-                <button
-                  key={topic}
-                  type="button"
-                  className={`xlh-rail-topic-item ${selectedTopic === topic ? 'active' : ''}`}
-                  onClick={() => handleSelectTopic(topic)}
-                >
-                  <strong>#{topic}</strong>
-                  <span>{desc}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        </aside>
       </div>
     </section>
-  );
-}
-
-function PostFields({ games, gameId, title, content, topicsText, onGameId, onTitle, onContent, onTopicsText }: { games: Game[]; gameId: string; title: string; content: string; topicsText: string; onGameId: (value: string) => void; onTitle: (value: string) => void; onContent: (value: string) => void; onTopicsText: (value: string) => void }) {
-  return (
-    <>
-      <label>关联游戏<select value={gameId} onChange={(event) => onGameId(event.target.value)}><option value="">综合讨论</option>{games.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}</select></label>
-      <label>标题<input value={title} onChange={(event) => onTitle(event.target.value)} maxLength={160} required /></label>
-      <label>话题（空格或逗号分隔，最多 5 个）<input value={topicsText} onChange={(event) => onTopicsText(event.target.value)} placeholder="攻略心得 新手开荒" /></label>
-      <label>内容<textarea value={content} onChange={(event) => onContent(event.target.value)} maxLength={10000} rows={5} required /></label>
-    </>
   );
 }
 
