@@ -2,7 +2,7 @@
   "id": "generic_qa",
   "version": "1.0.0",
   "promptVersion": "generic_qa_v1",
-  "intents": ["greeting", "clarification", "generic_qa"],
+  "intents": ["greeting", "clarification", "generic_qa", "off_topic"],
   "routes": ["DIRECT", "CLARIFY", "RESEARCH"],
   "delegates": ["research"],
   "tools": ["search_lightrag", "search_catalog", "search_forum", "search_web"],

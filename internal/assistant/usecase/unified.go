@@ -207,6 +207,26 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	runCtx, cancel := budget.Context(parent)
 	runCtx = context.WithValue(runCtx, runIDContextKey{}, runID)
 
+	// Layer 1 pre-flight guardrail: short-circuit overt direct prompt-injection /
+	// system-prompt-extraction attempts before Triage, DeepSearch, or any retrieval.
+	if ruleName, blocked := DetectDirectPromptInjection(input.Message); blocked {
+		slog.WarnContext(runCtx, "assistant direct prompt injection blocked",
+			"event", "assistant.guardrail",
+			"run_id", runID,
+			"rule", ruleName,
+			"deep_search", input.DeepSearch,
+			"outcome", "blocked",
+		)
+		request := legacy.AnswerRequest{
+			Message:      input.Message,
+			Context:      "",
+			ResponseMode: "guardrail_refusal",
+			Route:        legacy.RouteDirect,
+			Notes:        []string{"guardrail:direct_prompt_injection"},
+		}
+		return request, budget, runCtx, cancel, entity.TierDirect, nil, nil
+	}
+
 	// Load explicit user profile before triage so constraints & region are available.
 	profile := entity.EmptyProfile()
 	if input.UserID > 0 {
