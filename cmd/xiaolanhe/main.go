@@ -12,6 +12,7 @@ import (
 
 	accountentry "github.com/red060324/XiaoLanHe/internal/account/entry"
 	"github.com/red060324/XiaoLanHe/internal/account/repository/password"
+	accountredis "github.com/red060324/XiaoLanHe/internal/account/repository/redis"
 	account "github.com/red060324/XiaoLanHe/internal/account/usecase"
 	einoadapter "github.com/red060324/XiaoLanHe/internal/adapter/eino"
 	"github.com/red060324/XiaoLanHe/internal/adapter/steamprice"
@@ -224,7 +225,8 @@ func main() {
 		Cache:       webfetch.NewRedisPageCache(redisConnection, cfg.Redis.KeyPrefix, cfg.WebFetch.CacheTTL),
 	}, naiveFetcher, tavilyFetcher)
 
-	accountService := account.NewService(stores.Account, password.Bcrypt{}, 7*24*time.Hour)
+	accountService := account.NewService(stores.Account, password.HybridHasher{}, 7*24*time.Hour).
+		WithAuthLimiter(accountredis.NewAuthLimiter(redisConnection, cfg.Redis.KeyPrefix))
 	catalogService := catalog.NewService(stores.Catalog)
 	communityCache := communityredis.NewStore(redisConnection, cfg.Redis.KeyPrefix)
 	communityService := community.NewService(stores.Community, catalogService).WithRecommendCache(communityCache)
