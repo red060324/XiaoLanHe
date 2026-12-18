@@ -17,12 +17,13 @@ Run from the repository root. `Makefile` is the canonical command interface.
 | `make architecture` | Clean Architecture import boundary check |
 | `make spec-drift BASE_REF=origin/master` | Require spec/docs evidence for risky diffs |
 | `make verify` | Normal local Go/frontend/architecture gate |
-| `make ci BASE_REF=origin/master` | Full repository CI gate |
+| `make pr-check BASE_REF=origin/master` | Reproduce the GitHub Actions check job |
+| `make ci BASE_REF=origin/master` | Extended local suite including race tests, eval and production web build |
 | `make docker-build` | Deployment image build when deployment files change |
 | `make lightrag-static` | Verify the immutable native-store manifest and lifecycle script syntax |
 | `make lightrag-live` | Verify auth, public-health redaction, version, topology, stores and pipeline contract on a running service |
 | `make lightrag-lifecycle` | Explicitly acknowledged isolated real-provider ingest/query/restart/backup/restore/delete gate |
-| `make integration-live` | Fail-fast PostgreSQL, Redis, RocketMQ and LightRAG integration gate after provisioning the real local/CI stack |
+| `make integration-live` | Fail-fast PostgreSQL, Redis, RocketMQ and LightRAG integration gate after provisioning the real local stack |
 
 Use an exact package/test first during development:
 
@@ -30,8 +31,31 @@ Use an exact package/test first during development:
 go test ./internal/assistant/... -run '^TestName$' -count=1
 ```
 
-The final pre-merge signal is `make ci` plus GitHub Actions on a clean Linux
-checkout.
+## PR and release checks
+
+Install Go from go.mod, Node 22, ripgrep and the locked web dependencies
+(`npm --prefix frontend/xiaolanhe-web ci`). Fetch master and ensure Git has
+the merge base. Run `make pr-check BASE_REF=origin/master` on your branch.
+It runs formatting, vet, hooks, architecture, spec drift, Go tests and Vitest.
+The spec drift check looks for spec or durable documentation changes. Review
+approval remains a human decision.
+
+The [ECS workflow](../../.github/workflows/deploy-ecs.yml) compares PRs to
+the base SHA, pushes to the previous master SHA and manual runs to HEAD^.
+Only successful master push or manual master runs publish and deploy.
+PR jobs never use deployment credentials. Branch protection is separate.
+
+For opt-in middleware tests, follow the [local setup](../../README.md),
+configure the test endpoints required by the Makefile, then run
+`make integration-live`. For an empty, isolated LightRAG stack only,
+`bash deploy/check-lightrag-local.sh` combines bootstrap, contract checks,
+guarded startup and live verification. Set a dedicated COMPOSE_PROJECT_NAME
+and the bootstrap variables from the README first. It starts real services,
+leaves them running and prints service logs to stderr on failure. Keep logs
+private. Use the same project and environment for `make lightrag-down`.
+For a provisioned stack use `make lightrag-live` directly.
+
+
 `make lightrag-lifecycle` is intentionally outside routine CI because it performs
 real provider calls and destroys its own disposable test volume. It refuses to run
 without `XLH_LIGHTRAG_LIFECYCLE_ACK=isolated-destructive-test`.

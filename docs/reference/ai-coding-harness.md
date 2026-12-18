@@ -11,7 +11,7 @@ AGENTS.md / ARCHITECTURE.md
   -> reviewed spec + tasks + test plan
   -> implementation
   -> local hooks through Makefile
-  -> the same gates in GitHub Actions
+  -> lightweight checks in GitHub Actions
   -> report + readiness review
 ```
 
@@ -26,7 +26,7 @@ AGENTS.md / ARCHITECTURE.md
 | `sync_repo_skills.py` | Install the checked-in Skill into a local agent directory |
 | `.hooks/` and `.pre-commit-config.yaml` | Text, link, placeholder, architecture and spec-drift checks |
 | `Makefile` | One command surface for people, agents and CI |
-| `.github/workflows/go.yml` | Repeat repository gates in a clean public CI environment |
+| `.github/workflows/deploy-ecs.yml` | Check PRs and publish verified master builds |
 | PR/readiness/report files | Delivery evidence and explicit residual risk |
 
 ## Public Repository Boundary
@@ -46,7 +46,7 @@ AGENTS.md / ARCHITECTURE.md
 
 Use a document for contextual guidance, a test for behavior, a hook for a
 mechanical invariant, and a Skill only for a repeated multi-step workflow.
-Every local check must be runnable with public tools and must also run in CI.
+Keep automated checks reproducible with public tools. Run live integration checks separately on provisioned services.
 
 ## Spec reminder in Codex and Antigravity
 

@@ -11,36 +11,27 @@ import (
 )
 
 func TestLightRAGWorkflowPersistsVerifiedContractBeforeLaterStages(t *testing.T) {
-	sourceBytes, err := os.ReadFile("../.github/workflows/go.yml")
+	sourceBytes, err := os.ReadFile("check-lightrag-local.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := string(sourceBytes)
-	stepStart := strings.Index(source, "- name: Bootstrap empty LightRAG knowledge store")
-	if stepStart < 0 {
-		t.Fatal("LightRAG bootstrap step is missing")
+	if !strings.HasPrefix(source, "#!/usr/bin/env bash\n") || !strings.Contains(source, "\nset -euo pipefail\n") {
+		t.Fatal("bootstrap and subsequent local checks must fail on command or pipeline errors")
 	}
-	stepEnd := strings.Index(source[stepStart:], "\n      - name: Validate bootstrapped Milvus runtime contract")
-	if stepEnd < 0 {
-		t.Fatal("LightRAG bootstrap step boundary is missing")
-	}
-	step := source[stepStart : stepStart+stepEnd]
-	if !strings.Contains(step, "run: |\n          set -o pipefail") {
-		t.Fatal("bootstrap logging pipeline must preserve the controller exit status")
-	}
-	if !strings.Contains(step, `deploy/docker-compose.lightrag.yml "$XLH_CI_COMPOSE_PROJECT" | tee /dev/stderr`) {
+	if !strings.Contains(source, `deploy/docker-compose.lightrag.yml "$project" | tee /dev/stderr`) {
 		t.Fatal("bootstrap output must remain visible when the command fails")
 	}
-	bootstrapStarted := strings.Index(step, `bootstrap_output=$(bash deploy/lightrag-bootstrap-empty.sh`)
+	bootstrapStarted := strings.Index(source, `bootstrap_output=$(bash deploy/lightrag-bootstrap-empty.sh`)
 
-	validated := strings.Index(step, `[[ "$reported_contract" == "$contract_sha256" ]]`)
-	persisted := strings.Index(step, `echo "XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256=$reported_contract"`)
-	writerValidated := strings.Index(step, `[[ "$writer_sha256" =~ ^sha256:[0-9a-f]{64}$ ]]`)
-	writerPersisted := strings.Index(step, `echo "XLH_LIGHTRAG_WRITER_EVIDENCE_SHA256=$writer_sha256"`)
-	groupValidated := strings.Index(step, `[[ "$shared_gid" =~ ^[1-9][0-9]{0,9}$ ]]`)
-	groupBounded := strings.Index(step, `(( shared_gid <= 2147483647 ))`)
-	groupPersisted := strings.Index(step, `echo "XLH_LIGHTRAG_SHARED_GID=$shared_gid"`)
-	groupConfirmed := strings.Index(step, `[[ "$reported_shared_gid" == "$shared_gid" ]]`)
+	validated := strings.Index(source, `[[ "$reported_contract" == "$contract_sha256" ]]`)
+	persisted := strings.Index(source, `export XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256="$reported_contract"`)
+	writerValidated := strings.Index(source, `[[ "$writer_sha256" =~ ^sha256:[0-9a-f]{64}$ ]]`)
+	writerPersisted := strings.Index(source, `export XLH_LIGHTRAG_WRITER_EVIDENCE_SHA256="$writer_sha256"`)
+	groupValidated := strings.Index(source, `[[ "$shared_gid" =~ ^[1-9][0-9]{0,9}$ ]]`)
+	groupBounded := strings.Index(source, `(( shared_gid <= 2147483647 ))`)
+	groupPersisted := strings.Index(source, `export XLH_LIGHTRAG_SHARED_GID="$shared_gid"`)
+	groupConfirmed := strings.Index(source, `[[ "$reported_shared_gid" == "$shared_gid" ]]`)
 	if bootstrapStarted < 0 || validated < 0 || persisted < 0 || writerValidated < 0 || writerPersisted < 0 || groupValidated < 0 || groupBounded < 0 || groupPersisted < 0 || groupConfirmed < 0 {
 		t.Fatalf("bootstrap step must validate and persist digests and shared GID: contract=(%d,%d) writer=(%d,%d) group=(%d,%d,%d)", validated, persisted, writerValidated, writerPersisted, groupValidated, groupBounded, groupPersisted)
 	}
@@ -48,72 +39,45 @@ func TestLightRAGWorkflowPersistsVerifiedContractBeforeLaterStages(t *testing.T)
 		t.Fatalf("bootstrap propagation order is unsafe: contract=(%d,%d) writer=(%d,%d) group=(%d,%d,%d)", validated, persisted, writerValidated, writerPersisted, groupValidated, groupBounded, groupPersisted)
 	}
 
-	stageNames := []string{
-		"- name: Bootstrap empty LightRAG knowledge store",
-		"- name: Validate bootstrapped Milvus runtime contract",
-		"- name: Start guarded LightRAG steady service",
-		"- name: Validate live LightRAG API contract",
-		"- name: Repository gates",
-	}
-	previous := -1
-	for _, name := range stageNames {
+	previous := persisted
+	for _, name := range []string{"bash deploy/check-lightrag-milvus.sh", "bash deploy/lightrag-up.sh", "bash deploy/check-lightrag-live.sh"} {
 		position := strings.Index(source, name)
-		if position < 0 {
-			t.Fatalf("workflow stage is missing: %s", name)
+		if position <= previous || position <= writerPersisted || position <= groupConfirmed {
+			t.Fatalf("missing or out of order: %s", name)
 		}
-		if position <= previous {
-			t.Fatalf("workflow stage is out of order: %s", name)
+		line := strings.SplitN(source[position:], "\n", 2)[0]
+		if strings.Contains(line, "||") || source[position-1] != '\n' {
+			t.Fatalf("stage must remain success-gated: %s", name)
 		}
 		previous = position
 	}
-
-	var liveStage string
-	for index, name := range stageNames[1:4] {
-		stageStart := strings.Index(source, name)
-		nextStep := strings.Index(source[stageStart+len(name):], "\n      - name:")
-		if nextStep < 0 {
-			t.Fatalf("workflow stage boundary is missing: %s", name)
-		}
-		stage := source[stageStart : stageStart+len(name)+nextStep]
-		if strings.Contains(stage, "continue-on-error:") || strings.Contains(stage, "\n        if:") {
-			t.Fatalf("LightRAG runtime stage must remain success-gated: %s", name)
-		}
-		if index == 2 {
-			liveStage = stage
-		}
-	}
+	liveStage := source[previous:]
 	liveCommand := `bash deploy/check-lightrag-live.sh http://127.0.0.1:9621 "$XLH_LIGHTRAG_API_KEY" \
-            "$XLH_LIGHTRAG_REBUILD_FENCE_HOST_DIR" "$XLH_LIGHTRAG_DEPLOYMENT_GENERATION" \
-            "$XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256" "$XLH_LIGHTRAG_SHARED_GID"`
+  "$XLH_LIGHTRAG_REBUILD_FENCE_HOST_DIR" "$XLH_LIGHTRAG_DEPLOYMENT_GENERATION" \
+  "$XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256" "$XLH_LIGHTRAG_SHARED_GID"`
 	if !strings.Contains(liveStage, liveCommand) {
 		t.Fatal("live LightRAG stage must consume the propagated runtime contract")
 	}
 }
 
 func TestLightRAGFailureLogsIncludeOneShotServices(t *testing.T) {
-	sourceBytes, err := os.ReadFile("../.github/workflows/go.yml")
+	sourceBytes, err := os.ReadFile("check-lightrag-local.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := string(sourceBytes)
-	stepStart := strings.Index(source, "- name: LightRAG and Milvus logs")
-	if stepStart < 0 {
-		t.Fatal("LightRAG diagnostic step is missing")
+	if !strings.Contains(source, "trap diagnose EXIT") || !strings.Contains(source, "if (( rc != 0 )); then") {
+		t.Fatal("failure diagnostics must be registered")
 	}
-	stepEnd := strings.Index(source[stepStart:], "\n      - name: Middleware logs")
-	if stepEnd < 0 {
-		t.Fatal("LightRAG diagnostic step boundary is missing")
-	}
-	step := source[stepStart : stepStart+stepEnd]
-	logsStart := strings.Index(step, "logs --no-color")
+	logsStart := strings.Index(source, "logs --no-color")
 	if logsStart < 0 {
 		t.Fatal("LightRAG diagnostic logs command is missing")
 	}
-	logsLine := step[logsStart:]
+	logsLine := source[logsStart:]
 	if lineEnd := strings.IndexByte(logsLine, '\n'); lineEnd >= 0 {
 		logsLine = logsLine[:lineEnd]
 	}
-	got := strings.Fields(strings.TrimPrefix(logsLine, "logs --no-color"))
+	got := strings.Fields(strings.TrimPrefix(strings.SplitN(logsLine, " >&2", 2)[0], "logs --no-color"))
 	want := []string{"lightrag", "lightrag-bootstrap", "milvus-init", "milvus", "milvus-etcd", "milvus-minio"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("LightRAG diagnostic services mismatch: got %q, want %q", got, want)
@@ -121,7 +85,7 @@ func TestLightRAGFailureLogsIncludeOneShotServices(t *testing.T) {
 }
 
 func TestRepositoryGatesDoNotCollectGeneratedPythonBytecode(t *testing.T) {
-	workflowBytes, err := os.ReadFile("../.github/workflows/go.yml")
+	workflowBytes, err := os.ReadFile("../.github/workflows/deploy-ecs.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
