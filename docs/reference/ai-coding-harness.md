@@ -87,8 +87,21 @@ command -v pre-commit
 make hooks architecture spec-drift
 ```
 
-An empty reminder string means no advisory. An empty JSON object in manual
-check mode means the check could not run. Check the actual client separately
+Run `make agent-check` or `python3 -I .agents/scripts/spec_reminder.py check`
+without any installed Skill or event adapter. Inspect the JSON fields
+`branch`, `specPath`, `mode`, `specStatus`, `specComplete`, `missingFiles`,
+`approvalRequired` and `nextAction`. An empty `reminder` means no advisory.
+A successful exit only means the inspection ran. Check the task scope and
+actual approval record before acting. A blocked task stays blocked.
+`CHECK_BASE` and `CHECK_ERROR` exit nonzero. Verify the checkout and
+availability of origin/master before retrying.
+
+With only a URL or missing tools, read AGENTS.md and the linked Skill on
+the requested revision. Compare the spec Branch, Mode, Status, tasks and
+test plan to the requested work. Report any unknown local state or unrun
+checks. Client events are optional.
+
+Check the actual client separately
 on a branch without a spec, then with a complete approved spec. Verify
 that a turn produces at most one reminder and read-only prompts need no
 spec. Keep logs limited to branch, test outcome and client version.

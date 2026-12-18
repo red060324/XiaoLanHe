@@ -3,7 +3,12 @@
 The repository owns one implementation workflow Skill:
 `plugins/xiaolanhe/skills/xiaolanhe-feature-workflow/SKILL.md`.
 
-Sync it into the shared agent skill directory after checkout or pull:
+Read the file directly on GitHub or in a checkout. The directory under
+`.agents/skills/` links to the same source for tools that support discovery.
+If symlinks are unavailable, use the path above. Run `make agent-check`
+at the repository root. Installation is optional.
+
+To sync a local copy after checkout or pull:
 
 ```bash
 python3 skills/plugins/xiaolanhe/lib/agents/sync_repo_skills.py --prune

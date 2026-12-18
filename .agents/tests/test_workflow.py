@@ -45,6 +45,50 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("secret-test", result.stdout)
         return json.loads(result.stdout)
 
+    def test_portable_entry(self):
+        shutil.copy(ROOT / "Makefile", self.root)
+        home = self.root / "empty-home"
+        home.mkdir()
+
+        def check(action):
+            result = subprocess.run(
+                ["make", "agent-check"], cwd=self.root, capture_output=True,
+                text=True, check=True, env={"HOME": str(home), "PATH": os.environ["PATH"]})
+            state = json.loads(result.stdout)
+            self.assertEqual(state["nextAction"], action)
+            self.assertFalse(any(home.iterdir()))
+            return state
+
+        self.assertEqual(check("CREATE_BRANCH")["branch"], "master")
+        self.git("switch", "-qc", "codex/demo")
+        check("CREATE_SPEC")
+        self.spec.mkdir(parents=True)
+        f = self.spec / "spec.md"
+        header = "- Branch: codex/demo\n- Mode: FULL\n- Status: "
+        f.write_text(header + "DRAFT")
+        self.assertEqual(check("COMPLETE_SPEC")["missingFiles"],
+                         ["tasks.md", "test-plan.md", "plan.md"])
+        for name in ("tasks.md", "test-plan.md", "plan.md"):
+            (self.spec / name).write_text("content")
+        result = check("REVIEW_SPEC")
+        self.assertTrue(result["specComplete"] and result["approvalRequired"])
+        self.assertEqual(result["specStatus"], "DRAFT")
+        for status, action in [("APPROVED", "IMPLEMENT"), ("BLOCKED", "RESOLVE_BLOCKER"),
+                               ("READY", "REQUEST_MERGE_APPROVAL"), ("COMPLETE", "COMPLETE")]:
+            f.write_text(header + status)
+            self.assertEqual(check(action)["specStatus"], status)
+
+    def test_discovery(self):
+        skill = "skills/plugins/xiaolanhe/skills/xiaolanhe-feature-workflow/SKILL.md"
+        self.assertIn("AGENTS.md", (ROOT / "README.md").read_text())
+        self.assertIn(skill, (ROOT / "AGENTS.md").read_text())
+        self.assertIn("make agent-check", (ROOT / skill).read_text())
+        alias = ROOT / ".agents/skills/xiaolanhe-feature-workflow"
+        if alias.is_symlink():
+            self.assertTrue((alias / "SKILL.md").samefile(ROOT / skill))
+        else:
+            self.assertEqual((alias.parent / alias.read_text()).resolve(), (ROOT / skill).parent)
+
     def test_debounce(self):
         self.assertEqual(self.invoke('{"invocationNum":1}'), {})
 

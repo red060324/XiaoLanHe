@@ -24,16 +24,20 @@ promotions, orders, and a read-only game assistant.
 | Review/merge/rollout decision | `docs/reference/readiness-checklist.md` |
 | Public AI Coding harness | `docs/reference/ai-coding-harness.md` |
 
-Follow the repository Skill even when the client did not load project hooks.
-Never commit or push directly to master. Before edits, use a short-lived
-branch based on current master. Read-only work needs no branch or spec.
-Preview the sync before feature work. If local edits conflict, keep them
-intact and use the checked-in Skill until reconciled. See the harness guide.
+## Portable start
 
-```bash
-python3 skills/plugins/xiaolanhe/lib/agents/sync_repo_skills.py --prune --dry-run
-python3 skills/plugins/xiaolanhe/lib/agents/sync_repo_skills.py --prune
-```
+Open the [repository Skill](skills/plugins/xiaolanhe/skills/xiaolanhe-feature-workflow/SKILL.md)
+directly. It is usable without plugins, hooks or a user installation.
+When reading only a GitHub URL, follow the links on the same revision and
+do not claim to have checked a local branch or run tests.
+
+Before changes, run `make agent-check` at the root, then read the
+matching spec, tasks and test plan. Check the working tree before switching
+branches. Protect unrelated work. A spec for another task is not approval.
+Use a short-lived branch based on current master even for docs and CI.
+Never commit or push directly to master. Read-only work needs no branch
+or spec. See the [workflow guide](docs/reference/ai-coding-harness.md)
+for manual checks, optional adapters and troubleshooting.
 
 ## Hard Rules
 
@@ -50,8 +54,7 @@ python3 skills/plugins/xiaolanhe/lib/agents/sync_repo_skills.py --prune
 - The assistant is read-only. It must not claim coupons, create orders, pay, or
   mutate community content unless a later reviewed spec explicitly adds that
   capability.
-- Router and Answer are bounded model nodes. Research is the only autonomous
-  Agent in the current target.
+- Keep UnifiedAssistant orchestration and ReAct tool calls bounded and read-only.
 - The Agent and ordinary HTTP services deploy in one Go process until a
   measured scaling, isolation, or long-running-work requirement justifies a
   separate service.

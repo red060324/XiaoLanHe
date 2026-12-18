@@ -9,9 +9,14 @@
 | AC1 | 仓库 Skill、AGENTS、生命周期、模板和同步器 | 隔离安装与重复同步一致，冲突及旧锁下的本地修改保留。本机旧版仅预演，未覆盖 |
 | AC2–AC3 | 共享检测器、两个项目事件入口 | 原版首轮之后仍提醒的回归用例先失败后通过。主干、缺件、草案、批准、阻塞、不明、多份、错误分支、缺基线、非项目、未跟踪至提交、子目录均有断言 |
 | AC4 | 只读 Git、输入大小、超时、事件限定 | timeout、符号链接、畸形事件与合成敏感字符串检查通过。未改部署、Git 全局设置或 CI |
-| AC5 | harness 诊断与回退说明 | 当前分支 check 静默。真实客户端激活留待 V7，项目外会话不能证明已激活 |
+| AC5 | harness 诊断与回退说明 | BLOCKED 时提示核对阻塞原因。真实客户端激活留待 V7，项目外会话不能证明已激活 |
+| AC6–AC8 | README、AGENTS、同源技能入口、通用命令与架构说明 | 空 HOME 的独立副本通过 V8 |
 
-## 执行结果
+## 通用入口复验
+
+首次发现性测试因 README 缺少入口失败。补齐后 Python 11/11 通过。用本地 clone 和暂存快照、空 HOME、禁用全局及系统 Git 配置验证 README 和 AGENTS 指向同一技能，目录链接解析到同一文件。未调用客户端 Hook。当前分支返回 RESOLVE_BLOCKER，临时分支从 CREATE_SPEC 到 REVIEW_SPEC，再到 IMPLEMENT。后两项使用隔离的模拟规格。make hooks architecture spec-drift 通过。此次仅复测流程相关变更，未重跑下方完整应用检查。
+
+## 前一轮执行结果
 
 - Python 3.9，运行 `python3 .agents/tests/test_workflow.py -v`，9/9 通过（18.1 秒）。模拟使用配置中实际命令，不发送真实提示词。
 - `git diff --cached --check`、`make hooks architecture spec-drift` 通过。临时环境 pre-commit 4.3.0 运行四项通过，暂存文件没有占位符检查适用的文件类型，故该项跳过。常规终端未安装全局 pre-commit，不宣称自动覆盖其他终端。

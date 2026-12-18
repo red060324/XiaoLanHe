@@ -75,19 +75,16 @@ owned by `internal/app` or the executable entry point.
 
 Consumer packages own the narrow contracts they need. Do not add forwarding
 wrappers or one-implementation interfaces solely to make the directory tree
-look architectural. MySQL driver types stay in repository/adapter packages, and
+look architectural. PostgreSQL driver types stay in repository/adapter packages, and
 LightRAG/Milvus provider details do not enter public UseCase or Entity contracts.
 
 ## Knowledge Ownership
 
-LightRAG is the sole knowledge-system boundary in both basic and advanced
-Assistant modes and for the public/admin knowledge APIs. Disabling advanced AI
-changes orchestration only; it never enables a SQL, pgvector, in-process vector
-or direct-Milvus fallback. A LightRAG or Milvus failure is reported explicitly
-and boundedly.
+UnifiedAssistant and the public/admin knowledge APIs access knowledge through
+LightRAG. The application has no direct vector-store fallback. ECS uses the
+PostgreSQL stores described under Deployment And Storage Decoupling.
 
-LightRAG owns all knowledge documents, chunks, extraction results, graph,
-ingestion status and retrieval. Its stores have deliberately distinct roles:
+In the local Milvus integration profile, LightRAG uses four stores:
 
 - `JsonKVStorage` persists full documents, chunks and caches as LightRAG files.
 - `NetworkXStorage` persists the entity/relation graph as LightRAG files.
@@ -117,16 +114,17 @@ Chat Entry
        -> T1_CATALOG_FACT: authoritative catalog lookup & fuzzy disambiguation (short-circuits LightRAG)
        -> T2_RESEARCH: parallel multi-source retrieval (catalog/lightrag/forum/web) + up to 1-step CorrectiveReplanNode on missing facets
        -> T3_PLANNING: parallel retrieval + deterministic Go ConstraintEngine (hard budget/ownership/platform filter)
-       -> T4_DEEP_SEARCH (explicit deepSearch=true): bounded multi-round research loop (decompose -> search -> naive/ark full-page read & >7,000-rune targeted extraction -> facet evaluation) streaming live SSE progress events
+       -> T4_DEEP_SEARCH (explicit deepSearch=true): bounded multi-round research loop (decompose -> search -> full-page read & >7,000-rune targeted extraction -> facet evaluation) streaming live SSE progress events
   -> Answer Node (temperature 0.35) with streaming [ev_id] -> [1]..[K] citation renumbering & SSE citations emission
-  -> persist clean answer + structured metadata (deepSearch/citations/progress) -> coalescing async memory queue (25s job / 45s lease + gapless MySQL compaction + opt-in L3 preference extraction)
+  -> persist clean answer + structured metadata (deepSearch/citations/progress) -> coalescing async memory queue (25s job / 45s lease + gapless PostgreSQL compaction + opt-in L3 preference extraction)
 ```
 
 Definitions:
 
 - `TriageNode`, `CorrectiveReplanNode`, `DeepSearchNodes` (decompose/follow-up/page extraction), `SummaryNode`, and `PreferenceExtractorNode` run against the structured model instance (`XLH_AI_STRUCTURED_TEMPERATURE=0.0`, optional `XLH_AI_FAST_MODEL`), whereas `AnswerNode` runs at `XLH_AI_TEMPERATURE=0.35`.
-- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, `lightrag` with `6s` online query timeout, `forum`, optional `web` via `FallbackSearch`: Volcengine Ark `web_search` primary -> self-hosted `SearXNG` fallback) with explicit `partial` degradation instead of 504 failures.
-- `DeepSearchExecutor` (`T4_DEEP_SEARCH`) enforces its own bounded budget (`75s`, `<= 3` rounds, `<= 3` per-round fetches, `<= 6` total pages, `<= 12` model calls reserving 1 slot for synthesis, `<= 20` tool calls), fetches only search-result allowlisted public URLs through the two-layer `ChainFetcher` (`naive` pure-Go Readability `4s` -> Volcengine Ark `web_fetch` `8s`, with pre-flight + `DialContext` + redirect SSRF blocking and search-summary degradation fallback), passes pages `<= 7,000` runes verbatim, and compresses `7,001..50,000`-rune pages via sub-query targeted extraction.
+- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, `lightrag` with `6s` online query timeout, `forum`, optional `web` via `FallbackSearch`: Tavily primary -> self-hosted `SearXNG` fallback) with explicit `partial` degradation instead of 504 failures.
+- `DeepSearchExecutor` (`T4_DEEP_SEARCH`) enforces its own bounded budget (`75s`, `<= 3` rounds, `<= 3` per-round fetches, `<= 6` total pages, `<= 12` model calls reserving 1 slot for synthesis, `<= 20` tool calls), fetches only search-result allowlisted public URLs with SSRF protection and bounded page extraction.
+- The ReAct tool set includes `web_search`, `web_fetch`, `catalog_lookup` and `kb_search`.
 - `CorrectiveReplanNode` is bounded to at most 1 corrective pass when required facets remain uncovered, strictly excluding failed sources.
 - `EvaluateCatalogCandidates` (`ConstraintEngine`) deterministically enforces hard budget, ownership, and platform constraints in Go before synthesis.
 - `AnswerNode` is one bounded generation/streaming call. `CitationRenumberer` transforms verified `[ev_id]` markers on the fly into sequential `[1]..[K]` markers, strips unissued `[ev_99]` hallucinations, emits structured `Citation` metadata over SSE `event: citations` / REST JSON, and persists it in `conversation_message.metadata`.
@@ -149,7 +147,7 @@ when a separate operator token is configured. Labels use fixed allowlists and ne
 contain run/session/user/source identifiers or content. The Eino boundary records
 provider token counts only when the provider returns usage metadata; missing usage is
 reported as unavailable rather than estimated. Application metrics cover Agent,
-model, MySQL, LightRAG storage/fence/pipeline/managed-document behavior, summaries and
+model, PostgreSQL, LightRAG storage/fence/pipeline/managed-document behavior, summaries and
 flash-sale admission/transaction/consume/final-guard/recovery/expiry/release. Volume bytes, host/process memory and filesystem capacity are deployment metrics collected by the host or orchestrator. Optional runtime OpenTelemetry tracing (`XLH_OTEL_ENABLED=true`, `internal/platform/telemetry`) exports bounded HTTP and Agent boundary spans over OTLP/HTTP (e.g. to `deploy/docker-compose.observability.yml` running `grafana/otel-lgtm`) and automatically injects `trace_id`/`span_id` into `slog` records while defaulting to a zero-overhead noop provider when disabled.
 
 The Assistant remains read-only and cannot call Promotion or Order mutation

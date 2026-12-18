@@ -123,3 +123,8 @@ lightrag-live: milvus-live fence-live
 
 lightrag-lifecycle:
 	@bash deploy/check-lightrag-lifecycle.sh
+
+# Advisory only. Keep the default target and existing CI gates unchanged.
+.PHONY: agent-check
+agent-check:
+	@python3 -I .agents/scripts/spec_reminder.py check

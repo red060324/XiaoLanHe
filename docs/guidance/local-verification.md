@@ -6,6 +6,7 @@ Run from the repository root. `Makefile` is the canonical command interface.
 
 | Command | Purpose |
 |---|---|
+| `make agent-check` | Report branch, spec and next step as JSON without changing files |
 | `make fmt-check` | Verify Go formatting without rewriting files |
 | `make vet` | Go static analysis |
 | `make test` | Go unit/integration tests that need no external service |
@@ -21,7 +22,7 @@ Run from the repository root. `Makefile` is the canonical command interface.
 | `make lightrag-static` | Verify the immutable native-store manifest and lifecycle script syntax |
 | `make lightrag-live` | Verify auth, public-health redaction, version, topology, stores and pipeline contract on a running service |
 | `make lightrag-lifecycle` | Explicitly acknowledged isolated real-provider ingest/query/restart/backup/restore/delete gate |
-| `make integration-live` | Fail-fast MySQL 8.4, Redis, RocketMQ, Milvus, fence and LightRAG integration gate after provisioning the real local/CI stack |
+| `make integration-live` | Fail-fast PostgreSQL, Redis, RocketMQ and LightRAG integration gate after provisioning the real local/CI stack |
 
 Use an exact package/test first during development:
 

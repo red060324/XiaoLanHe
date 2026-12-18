@@ -5,6 +5,17 @@ description: Use for XiaoLanHe feature requests, behavior or architecture change
 
 # XiaoLanHe Feature Workflow
 
+## Start without prior context
+
+Read this file directly from the target revision. Local installation and
+event hooks are optional. For changes, run `make agent-check` from the Git
+root before editing and after changing branches. Inspect the returned
+`specPath`, tasks and test plan. If the tool is unavailable, check the
+branch, base, mode, files and approval manually. A URL-only review can
+inspect the documents but cannot establish the state of a working tree.
+Only continue an existing task if its scope matches the current request.
+Never infer human permission from the JSON, a historical spec or a label.
+
 ## Intake
 
 1. From the repository root, read `AGENTS.md`, `ARCHITECTURE.md`, the lifecycle

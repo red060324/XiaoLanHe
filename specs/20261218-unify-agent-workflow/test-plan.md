@@ -11,5 +11,6 @@
 | V5 | PRE_MERGE | 检查 Git 转调和 pre-commit 可见性，缺失时准确报告，用户级配置不变 | 自检输出及配置前后对照 | DONE |
 | V6 | PRE_MERGE | git diff --check、make hooks、make spec-drift、make verify、make ci 和已有 PR 检查 | 记录执行量和跳过项 | BLOCKED |
 | V7 | ROLLOUT | 两端项目会话各验证一次真实提醒及静默；仓库外会话无误触发 | 版本、信任状态、脱敏结果 | TODO |
+| V8 | PRE_MERGE | 空 HOME、无全局 Skill 和客户端 Hook 的干净副本，验证 README 入口、同源技能及分支状态输出 | 离线测试和副本复验 | DONE |
 
 无游戏业务逻辑、模型、数据库和前端变更，无新增相关专项用例。全部 PRE_MERGE 通过后才可标记 READY，客户端未实测时不得宣称启用成功。

@@ -7,3 +7,4 @@
 | T3 | PRE_MERGE | DONE | 增加只读自检、激活和回退文档，核验 Git 转调 | AC4、AC5 | V5 |
 | T4 | PRE_MERGE | BLOCKED | 校验差异和仓库门禁，提交 PR 及 report.md | AC1–AC5 | V6 |
 | T5 | ROLLOUT | TODO | 用户授权后激活、验收、记录版本及回退点 | AC5 | V7 |
+| T6 | PRE_MERGE | DONE | 通用命令、技能发现、仓库文档与隔离验证 | AC6–AC8 | V8 |
