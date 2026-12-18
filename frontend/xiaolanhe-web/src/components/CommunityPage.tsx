@@ -40,6 +40,7 @@ type Props = {
   onRequireLogin: () => void;
   onCreatePost?: (channel?: Channel) => void;
   onChannelChange?: (channel?: Channel) => void;
+  onEditingChange?: (editing: boolean) => void;
   onActivePostChange?: (post: CommunityPost | null) => void;
   onAskAssistant?: (prompt: string) => void;
 };
@@ -58,6 +59,7 @@ export default function CommunityPage({
   onRequireLogin,
   onCreatePost,
   onActivePostChange,
+  onEditingChange,
   onAskAssistant,
   onChannelChange
 }: Props) {
@@ -85,7 +87,7 @@ export default function CommunityPage({
   const isTopicSearch=/^[#＃]/.test(searchInput.trim());
   const hints=useTopics(searchInput.trim().slice(1),channelKey,isTopicSearch);
   const [comment, setComment] = useState('');
-  const [editingPost, setEditingPost] = useState(false);
+  const [editingPost, setLocalEditingPost] = useState(false);
   const [editingComment, setEditingComment] = useState<string | null>(null);
   const [editingCommentContent, setEditingCommentContent] = useState('');
   const [reactingPostIds, setReactingPostIds] = useState<Set<string>>(() => new Set());
@@ -233,6 +235,11 @@ export default function CommunityPage({
     } finally {
       if (isCurrentDetail(postId, generation, requestViewer)) setLoading(false);
     }
+  }
+
+  function setEditingPost(editing: boolean) {
+    setLocalEditingPost(editing);
+    onEditingChange?.(editing);
   }
 
   function beginPostEdit() {

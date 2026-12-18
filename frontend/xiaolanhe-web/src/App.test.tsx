@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   deleteCommunityPost: vi.fn(),
   getCommunityPost: vi.fn(),
   listCommunityComments: vi.fn(),
+  recordCommunityPostView: vi.fn().mockResolvedValue(undefined),
   listCommunityPosts: vi.fn(),
   setCommunityReaction: vi.fn(),
   updateCommunityComment: vi.fn(),
@@ -89,6 +90,50 @@ describe('App', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: '游戏库' }));
     expect(await screen.findByText('没有找到游戏。')).toBeInTheDocument();
+  });
+
+  it('removes the assistant while creating and previewing a post, then restores the launcher', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByLabelText('打开游戏助手'));
+    fireEvent.click(screen.getByLabelText('发布帖子'));
+    expect(screen.queryByLabelText('游戏助手侧边抽屉')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('打开游戏助手')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: '预览效果' }));
+    expect(screen.queryByLabelText('打开游戏助手')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('返回社区'));
+    expect(screen.getByLabelText('打开游戏助手')).toBeInTheDocument();
+  });
+
+  it('closes the drawer on post edit and restores only its launcher on cancel, save or navigation', async () => {
+    const user = { id: '7', username: 'player', displayName: 'Player', role: 'user' };
+    const post = {
+      id: '9', title: '开荒手记', content: '第一章', author: user, status: 'published',
+      createdAt: '2026-12-18T00:00:00Z', commentCount: 0, reactionCounts: {}, viewerReactions: []
+    };
+    api.getMe.mockResolvedValue(user);
+    api.listCommunityPosts.mockResolvedValue({ items: [post] });
+    api.getCommunityPost.mockResolvedValue(post);
+    api.listCommunityComments.mockResolvedValue({ items: [] });
+    api.updateCommunityPost.mockResolvedValue(post);
+    render(<App />);
+    fireEvent.click(await screen.findByText(post.title));
+    const edit = await screen.findByRole('button', { name: '编辑' });
+    fireEvent.click(screen.getByLabelText('打开游戏助手'));
+    fireEvent.click(edit);
+    expect(screen.queryByLabelText('游戏助手侧边抽屉')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('打开游戏助手')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: '预览效果' }));
+    expect(screen.queryByLabelText('打开游戏助手')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByLabelText('打开游戏助手')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(await screen.findByLabelText('打开游戏助手')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    fireEvent.click(screen.getByLabelText('游戏库'));
+    expect(screen.getByLabelText('打开游戏助手')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('社区'));
+    expect(screen.getByLabelText('打开游戏助手')).toBeInTheDocument();
   });
 
   it('opens floating Copilot drawer on community and expands to full-screen assistant', async () => {

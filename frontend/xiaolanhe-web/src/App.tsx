@@ -113,6 +113,7 @@ export default function App() {
 	const [composerGameId, setComposerGameId] = useState('');
 	const [pendingGraphLabel, setPendingGraphLabel] = useState('');
 	const [drawerOpen, setDrawerOpen] = useState(false);
+	const [editingCommunityPost, setEditingCommunityPost] = useState(false);
 	const [renamingId, setRenamingId] = useState<string | null>(null);
 	const [renamingValue, setRenamingValue] = useState('');
 	const [catalogQuery, setCatalogQuery] = useState('');
@@ -145,12 +146,15 @@ export default function App() {
 
   function navigate(nextView: View) {
     if (nextView !== 'account') resumeComposer.current = false;
-    if (nextView !== 'community') activeChannel.current = undefined;
+    if (nextView !== 'community') {
+      activeChannel.current = undefined;
+      setEditingCommunityPost(false);
+    }
     if (view === 'discover' && nextView !== 'discover') {
       detailRequestRef.current += 1;
       setDetailLoading(false);
     }
-    if (nextView === 'assistant') {
+    if (nextView === 'assistant' || nextView === 'create-post') {
       setDrawerOpen(false);
     }
     setError(null);
@@ -160,7 +164,6 @@ export default function App() {
   function openCreatePost(prefillGameId = '', channel?: Channel) {
     setComposerChannel(channel ?? (!prefillGameId && view === 'community' ? activeChannel.current : undefined));
     setComposerGameId(prefillGameId);
-    setDrawerOpen(false);
     navigate('create-post');
   }
 
@@ -1055,6 +1058,10 @@ export default function App() {
             onCreatePost={channel => openCreatePost('', channel)}
             onChannelChange={channel => { activeChannel.current = channel; }}
             onActivePostChange={setActiveCommunityPost}
+            onEditingChange={(editing) => {
+              setEditingCommunityPost(editing);
+              if (editing) setDrawerOpen(false);
+            }}
             onAskAssistant={askInDrawer}
           />
         ) : null}
@@ -1104,7 +1111,7 @@ export default function App() {
         ) : null}
       </main>
 
-      {view !== 'assistant' ? (
+      {view !== 'assistant' && view !== 'create-post' && !editingCommunityPost ? (
         <AssistantDrawer
           open={drawerOpen}
           conversation={activeConversation}
