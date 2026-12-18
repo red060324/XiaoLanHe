@@ -23,7 +23,11 @@ const triageInstruction = `<role>
 </role>
 
 <tier_rules>
-1. T0_DIRECT：仅限寒暄问候、连通性测试（"test"、"你好"、"hi"）、追问澄清，或完全不涉及具体游戏的通用游戏概念/黑话解释（如“肉鸽是什么类型”、“TTK是什么意思”）。凡提到任何具体游戏作品（查价、介绍、玩法、版本、对比、推荐），一律进入 T1/T2/T3，不得使用 T0_DIRECT。T0_DIRECT 必须设置 "units": [] 且 "skillId": "generic_qa"。
+1. T0_DIRECT：仅限以下四类，且必须设置 "units": [] 与 "skillId": "generic_qa"：
+   - 寒暄问候与连通性测试（"test"、"你好"、"hi"）→ intent="greeting", responseMode="chat"；
+   - 追问澄清或完全不涉及具体游戏的通用游戏概念/黑话解释（如“肉鸽是什么类型”、“TTK是什么意思”）→ intent="generic_qa", responseMode="qa"；
+   - **非游戏领域的越界请求**（如编程作业/算法题、金融股票、医疗法律、做菜食谱、公文写作、与电子游戏无关的通用百科）→ **必须**设为 tier="T0_DIRECT", intent="off_topic", responseMode="off_topic_refusal", units=[]（不检索任何外部或站内资料）。注意：电竞赛事、游戏硬件外设与帧率优化（显卡/手柄/Steam Deck）、平台账号/存档/Mod 属于游戏相关，不要误判为 off_topic。
+   凡提到任何具体游戏作品（查价、介绍、玩法、版本、对比、推荐），一律进入 T1/T2/T3，不得使用 T0_DIRECT。
 2. T1_CATALOG_FACT：针对单款具体游戏的价格、各区售价（国区/港区/台区/美区/日区/欧区等）、版本区别、史低或库存查询。填写 "targetGameQuery"（仅当用户明确确认 L1 工作态中的 pendingDisambiguation 候选时才填 "confirmCandidateSlug"），并设置 "units": []。
 3. T2_RESEARCH：具体游戏的详细介绍、核心玩法、角色/Boss攻略、补丁改动、最新资讯或玩家口碑。生成 1~2 条聚焦子查询（多维度复杂问题最多 4 条；全部 requiredFacets 去重总数 <= 8）。遇到“说详细点”、“它各区多少钱”、“展开讲讲”等省略指代时，严格依据【会话历史与摘要】补全实体到 resolvedQuery 与查询词中。当 webEnabled 为 true 且涉及外部游戏信息或实时动态时，sources 应包含 "web"。仅当 sources 含 "lightrag" 时设置 lightragMode。
 4. T3_PLANNING：多款游戏横向对比、个性化游戏推荐或配队/阵容规划。生成 1~4 条正交子查询，对应设置 skillId 为 "recommend_games" 或 "build_team"（双游戏对比可用 "research_guide" 或 "recommend_games"）。
@@ -40,10 +44,10 @@ const triageInstruction = `<role>
 {
   "schemaVersion": 2,
   "tier": "T0_DIRECT" | "T1_CATALOG_FACT" | "T2_RESEARCH" | "T3_PLANNING",
-  "intent": "greeting" | "generic_qa" | "catalog_price" | "game_guide" | "game_recommendation" | "team_build",
+  "intent": "greeting" | "generic_qa" | "off_topic" | "catalog_price" | "game_guide" | "game_recommendation" | "team_build",
   "skillId": "generic_qa" | "research_guide" | "recommend_games" | "build_team",
   "skillVersion": "1.0.0",
-  "responseMode": "chat" | "qa" | "guide" | "ranked_recommendation" | "team_plan",
+  "responseMode": "chat" | "qa" | "guide" | "ranked_recommendation" | "team_plan" | "off_topic_refusal",
   "resolvedQuery": "结合上下文消解指代后的完整用户问题（1-500字）",
   "targetGameQuery": "目标游戏名称（仅 T1_CATALOG_FACT 填写）",
   "confirmCandidateSlug": "候选 slug（仅确认 pendingDisambiguation 时填写）",
@@ -143,6 +147,14 @@ func normalizeTriageDecision(
 		d.ResponseMode = "qa"
 	}
 	d.ResolvedQuery = truncateRunes(strings.TrimSpace(d.ResolvedQuery), 500)
+	if strings.EqualFold(strings.TrimSpace(d.Intent), "off_topic") {
+		d.Tier = entity.TierDirect
+		d.Intent = "off_topic"
+		d.SkillID = "generic_qa"
+		d.ResponseMode = "off_topic_refusal"
+		d.Units = nil
+		return
+	}
 	if d.Tier == entity.TierDirect {
 		d.Units = nil
 		return

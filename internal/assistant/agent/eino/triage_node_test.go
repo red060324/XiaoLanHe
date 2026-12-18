@@ -81,4 +81,29 @@ func TestTriageNodeDecodesFencedJSONAndRoutesDirectFallback(t *testing.T) {
 			t.Fatalf("expected Chinese facets filtered and ASCII token kept, got %#v", decision.Units[0].RequiredFacets)
 		}
 	})
+
+	t.Run("normalizes off_topic intent to T0_DIRECT with zero units", func(t *testing.T) {
+		model := &scriptedModel{responses: []*schema.Message{
+			schema.AssistantMessage(`{
+				"schemaVersion": 2,
+				"tier": "T2_RESEARCH",
+				"intent": "off_topic",
+				"skillId": "research_guide",
+				"skillVersion": "1.0.0",
+				"responseMode": "qa",
+				"resolvedQuery": "帮我写一个 Python 冒泡排序",
+				"units": [
+					{"id": "q1", "text": "Python 冒泡排序", "sources": ["web"]}
+				]
+			}`, nil),
+		}}
+		budget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+		decision, reason, err := NewTriageNode(model).Triage(context.Background(), "帮我写一个 Python 冒泡排序", "", entity.WorkingState{}, allSources, allModes, true, budget)
+		if err != nil || reason != "" {
+			t.Fatalf("decision=%#v reason=%q err=%v", decision, reason, err)
+		}
+		if decision.Tier != entity.TierDirect || decision.Intent != "off_topic" || decision.ResponseMode != "off_topic_refusal" || len(decision.Units) != 0 {
+			t.Fatalf("expected off_topic to normalize to T0_DIRECT refusal with 0 units, got %#v", decision)
+		}
+	})
 }
