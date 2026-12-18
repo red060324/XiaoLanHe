@@ -1,6 +1,6 @@
 # 小蓝盒双客户端开发流程
 
-状态 VERIFYING · FULL · 维护人 Red / XiaoLanHe · 分支 codex/unify-agent-workflow · 基线 39d3942
+状态 BLOCKED · FULL · 维护人 Red / XiaoLanHe · 分支 codex/unify-agent-workflow · 基线 39d3942
 
 来源为用户要求统一 Codex 与 Antigravity 开发规范，沿用 PR #9 的非阻塞意图。本规格替代 20261217-spec-reminder-hooks 的单客户端接入与判定部分。社区 v3 单独评审和交付。
 

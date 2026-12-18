@@ -1,6 +1,6 @@
 # 双客户端工作流验收记录
 
-分支 codex/unify-agent-workflow，基线 39d3942。维护人 Red。2026-12-18 已批准规格和实施。范围见 [需求](spec.md)、[方案](plan.md)、[执行任务](tasks.md)及[测试计划](test-plan.md)。PR 用分支及本次提交关联。
+分支 codex/unify-agent-workflow，基线 39d3942。维护人 Red。2026-12-18 已批准规格和实施。范围见 [需求](spec.md)、[方案](plan.md)、[执行任务](tasks.md)及[测试计划](test-plan.md)。[草稿 PR #14](https://github.com/red060324/XiaoLanHe/pull/14)，实现提交 161f745。
 
 ## 变更与验证
 
@@ -17,8 +17,11 @@
 - `git diff --cached --check`、`make hooks architecture spec-drift` 通过。临时环境 pre-commit 4.3.0 运行四项通过，暂存文件没有占位符检查适用的文件类型，故该项跳过。常规终端未安装全局 pre-commit，不宣称自动覆盖其他终端。
 - `make verify` 初次受本机编译缓存权限限制，获准重试后 Go vet、普通单测、评测与前端 107 项通过。已有 macOS LightRAG 目录权限断言失败，实际 02750，期望 0750。未修改 deploy。单独 `make web-build` 通过，入口 293838 / 512000 字节。
 - 现有 Linux 镜像在默认组 0 下不满足两项测试前提。以普通用户组 1000 重跑同一组四个 unittest 模块，190/190 通过。未跳过原有权限断言。
-- 合并前需核对完整 make ci 和 PR 结果。临时夹具只在隔离测试目录内生成。无业务 API、数据库、外部模型或产品运行时变更。
+- 本机 make ci BASE_REF=origin/master 已执行，Go 普通及竞态测试通过，前端 107 项通过，最终同样在上述 macOS 断言失败。GitHub CI 工作流为 disabled_manually，PR 未产生检查记录。未改变工作流开关。临时夹具只在隔离测试目录内生成。无业务 API、数据库、外部模型或产品运行时变更。
+
+- 实现提交时用临时环境 PATH 实测 Git 的 pre-commit 转调，四项通过，一项无匹配文件。没有安装全局工具或替换 Git Hook。
+- Codex CLI 0.147.0 的 hooks/list 在独立副本返回零配置错误，未列出项目 Hook。需在受信项目中按客户端策略审核。Antigravity 仅验证事件协议。两端均未声称生产激活。
 
 ## 就绪与风险
 
-T4 尚未完成，提交草稿 PR，禁止视作已获发布许可。维护者需复核本地平台差异及远端检查。项目 Hook 仅在受信客户端工作区生效。手工测试和激活说明见 [harness](../../docs/reference/ai-coding-harness.md)。回退通过 PR 撤销本变更，保留原本地配置。合并会触发部署，须事先取得授权。
+T4 和 V6 因上述验证差异未完成，PR 保持草稿。维护者需复核本地平台差异及远端检查。项目 Hook 仅在受信客户端工作区生效。手工测试和激活说明见 [harness](../../docs/reference/ai-coding-harness.md)。回退通过 PR 撤销本变更，保留原本地配置。合并会触发部署，须事先取得授权。
