@@ -24,10 +24,14 @@ promotions, orders, and a read-only game assistant.
 | Review/merge/rollout decision | `docs/reference/readiness-checklist.md` |
 | Public AI Coding harness | `docs/reference/ai-coding-harness.md` |
 
-Before feature, architecture, Agent, or non-trivial refactor work, sync the
-repo-owned Skill from the repository root:
+Follow the repository Skill even when the client did not load project hooks.
+Never commit or push directly to master. Before edits, use a short-lived
+branch based on current master. Read-only work needs no branch or spec.
+Preview the sync before feature work. If local edits conflict, keep them
+intact and use the checked-in Skill until reconciled. See the harness guide.
 
 ```bash
+python3 skills/plugins/xiaolanhe/lib/agents/sync_repo_skills.py --prune --dry-run
 python3 skills/plugins/xiaolanhe/lib/agents/sync_repo_skills.py --prune
 ```
 

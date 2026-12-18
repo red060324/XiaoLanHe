@@ -8,9 +8,10 @@ storage change, Agent change, or non-trivial refactor.
 ```text
 request
   -> inspect and clarify
+  -> short-lived branch from current master
   -> draft spec and test plan
   -> human approval
-  -> branch and implementation
+  -> implementation
   -> local verification
   -> CI and interface verification
   -> review handoff
@@ -64,8 +65,8 @@ tasks and test plan. Do not implement until the user approves them.
 
 After approval:
 
-1. Create or switch to a `codex/<feature>` branch and push it when remote work
-   or CI is needed.
+1. Verify the branch selected before drafting matches the approved spec.
+   Push the short-lived branch for PR review and CI. Never push to master.
 2. Re-read the approved architecture sections.
 3. Implement contract -> business behavior -> external adapter -> wiring.
 4. Keep changes inside the owning business module.

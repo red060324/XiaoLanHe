@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": ".agents/scripts/spec_reminder_hook.sh",
+        "command": "root=$(git rev-parse --show-toplevel 2>/dev/null) && cd \"$root\" && test ! -L .agents && test ! -L .agents/scripts && test ! -L .agents/scripts/spec_reminder_hook.sh && test ! -L .agents/scripts/spec_reminder.py && grep -qx \"module github.com/red060324/XiaoLanHe\" go.mod 2>/dev/null && .agents/scripts/spec_reminder_hook.sh antigravity || echo '{}'",
         "timeout": 5
       }
     ]
