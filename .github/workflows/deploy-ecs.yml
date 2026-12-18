@@ -1,13 +1,18 @@
 name: Build & Deploy XiaoLanHe to Hangzhou ECS
 
 on:
+  pull_request:
+    branches: [master]
   push:
     branches:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: deploy-ecs-master
+  group: ${{ github.event_name == 'pull_request' && format('checks-pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/master' && 'deploy-ecs-master' || format('checks-manual-{0}', github.run_id)) }}
   cancel-in-progress: false
 
 env:
@@ -16,7 +21,48 @@ env:
   ACR_REPO: red-1/xiaolanhe
 
 jobs:
+  verify:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/xiaolanhe-web/package-lock.json
+      - name: Install check dependencies
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          fi
+          npm --prefix frontend/xiaolanhe-web ci --no-audit --no-fund
+      - name: Check changes against the event baseline
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$PUSH_BASE" ;;
+            workflow_dispatch) base="$(git rev-parse HEAD^)" ;;
+            *) exit 1 ;;
+          esac
+          make pr-check BASE_REF="$base"
+
   build-and-push:
+    needs: verify
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     name: Build Docker Image & Push to Aliyun ACR
     runs-on: ubuntu-latest
     steps:

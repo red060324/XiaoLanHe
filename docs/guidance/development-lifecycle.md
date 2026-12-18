@@ -84,7 +84,7 @@ Follow `local-verification.md`.
 - Broaden according to risk.
 - Agent logic uses deterministic fake models/tools before real-model smoke.
 - API/storage changes require boundary/integration evidence.
-- CI is the clean Linux/full-build signal.
+- PR checks run on clean Linux. The production image builds after checks pass on master.
 
 Record the command, whether tests actually executed, result and skipped checks.
 

@@ -39,11 +39,18 @@ architecture:
 spec-drift:
 	.hooks/check-spec-drift.sh $(BASE_REF)
 
+.PHONY: pr-check
+pr-check:
+	@command -v rg >/dev/null || { echo "ripgrep is required" >&2; exit 1; }
+	@git merge-base HEAD "$(BASE_REF)" >/dev/null || { echo "Missing or unrelated BASE_REF" >&2; exit 1; }
+	@bash -n deploy/check-lightrag-local.sh
+	$(MAKE) fmt-check vet hooks architecture spec-drift test web-test
+
 verify: fmt-check vet test eval web-test hooks architecture postgres-static lightrag-static web-build
 
 ci: fmt-check vet test test-race eval web-test hooks architecture postgres-static lightrag-static spec-drift web-build
 
-# CI invokes this only after provisioning the pinned real services. Every target
+# Provision real services locally before running this opt-in target. Every target
 # below requires its connection variables and fails instead of silently skipping.
 integration-live: postgres-live redis-live rocketmq-live lightrag-live
 

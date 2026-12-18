@@ -65,6 +65,6 @@ Every feature or behavior change must have one authoritative active spec under
 `specs/YYYYMMDD-feature-name/`. Present the spec, plan, tasks, and test plan for
 review before changing production code.
 
-Use `make verify` for the normal local gate and `make ci` for the repository CI
-gate. Report checks that were not run; compilation or an empty test selection
+Use `make pr-check BASE_REF=origin/master` to reproduce Actions checks.
+Use `make verify` and `make ci` locally for broader coverage as needed. Report checks that were not run; compilation or an empty test selection
 is not test evidence.

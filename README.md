@@ -187,6 +187,10 @@ go run ./cmd/xiaolanhe
 
 ## 验证
 
+[统一工作流](.github/workflows/deploy-ecs.yml) 在 PR 上运行轻量检查。推送至 master 或手动选择 master 时，检查通过后才构建镜像并部署到杭州 ECS。发布凭据仅供发布作业使用。
+
+在开发分支上执行 `npm --prefix frontend/xiaolanhe-web ci` 和 `make pr-check BASE_REF=origin/master` 可复现 PR 检查。完整本地验证和按需集成测试见[验证指南](docs/guidance/local-verification.md)。以下命令用于扩展验证。
+
 ```bash
 make postgres-static
 make milvus-static
