@@ -78,4 +78,39 @@ describe('PostComposerPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '登录后发布' }));
     expect(onRequireLogin).toHaveBeenCalledOnce();
   });
+
+  it('previews Markdown and persists draft to localStorage', () => {
+    window.localStorage.clear();
+    const { unmount } = render(
+      <PostComposerPage
+        user={{ id: '7', username: 'player', displayName: 'Player', role: 'user' }}
+        games={[]}
+        onRequireLogin={vi.fn()}
+        onCancel={vi.fn()}
+        onPublished={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText(/帖子标题/), { target: { value: '草稿标题' } });
+    fireEvent.change(screen.getByLabelText(/正文内容/), { target: { value: '## 阶段一\n**关键技巧**' } });
+
+    fireEvent.click(screen.getByRole('tab', { name: '预览效果' }));
+    const preview = screen.getByTestId('composer-markdown-preview');
+    expect(preview).toHaveTextContent('阶段一');
+    expect(preview).toHaveTextContent('关键技巧');
+
+    unmount();
+
+    render(
+      <PostComposerPage
+        user={{ id: '7', username: 'player', displayName: 'Player', role: 'user' }}
+        games={[]}
+        onRequireLogin={vi.fn()}
+        onCancel={vi.fn()}
+        onPublished={vi.fn()}
+      />
+    );
+    expect((screen.getByLabelText(/帖子标题/) as HTMLInputElement).value).toBe('草稿标题');
+    window.localStorage.clear();
+  });
 });

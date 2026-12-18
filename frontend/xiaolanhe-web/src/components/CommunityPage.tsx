@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   CommunityComment,
   CommunityPost,
+  CommunitySort,
   Game,
   User,
   createCommunityComment,
@@ -10,10 +11,14 @@ import {
   getCommunityPost,
   listCommunityComments,
   listCommunityPosts,
+  recordCommunityPostView,
+  setCommunityBookmark,
+  setCommunityPostFlags,
   setCommunityReaction,
   updateCommunityComment,
   updateCommunityPost
 } from '../lib/api';
+import { SafeMarkdown } from '../lib/markdown';
 import { PRESET_TOPICS } from './PostComposerPage';
 import {
   GameCoverTile,
@@ -64,10 +69,20 @@ export default function CommunityPage({
   const [nextCursor, setNextCursor] = useState('');
   const [gameId, setGameId] = useState('');
   const [selectedTopic, setSelectedTopic] = useState('');
+  const [sortMode, setSortMode] = useState<CommunitySort>('latest');
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedPost, setSelectedPost] = useState<CommunityPost | null>(null);
   const [selectedPostViewerId, setSelectedPostViewerId] = useState<string | null | undefined>(viewerId);
   const [comments, setComments] = useState<CommunityComment[]>([]);
   const [commentCursor, setCommentCursor] = useState('');
+  const [replyTarget, setReplyTarget] = useState<{ rootId: string; replyToCommentId: string; replyToName: string } | null>(null);
+  const [replyContent, setReplyContent] = useState('');
+  const [replySubmitting, setReplySubmitting] = useState(false);
+  const [expandedRoots, setExpandedRoots] = useState<Record<string, boolean>>({});
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  const [flagsBusy, setFlagsBusy] = useState(false);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [postGameId, setPostGameId] = useState('');
@@ -133,7 +148,16 @@ export default function CommunityPage({
       && viewerGeneration.current === requestViewer;
   }
 
-  async function loadPosts(cursor: string, append: boolean, manageStatus = true, nextGameId = gameId, nextTopic = selectedTopic) {
+  async function loadPosts(
+    cursor: string,
+    append: boolean,
+    manageStatus = true,
+    nextGameId = gameId,
+    nextTopic = selectedTopic,
+    nextSort: CommunitySort = sortMode,
+    nextQuery = searchQuery,
+    nextBookmarked = bookmarkedOnly
+  ) {
     const request = ++postRequest.current;
     const revision = feedRevision.current;
     const requestViewer = viewerGeneration.current;
@@ -142,7 +166,10 @@ export default function CommunityPage({
       setError(null);
     }
     try {
-      const page = await listCommunityPosts(nextGameId, cursor, nextTopic);
+      const page =
+        nextSort === 'latest' && !nextQuery.trim() && !nextBookmarked
+          ? await listCommunityPosts(nextGameId, cursor, nextTopic)
+          : await listCommunityPosts(nextGameId, cursor, nextTopic, nextSort, nextQuery, nextBookmarked);
       if (request !== postRequest.current || revision !== feedRevision.current || viewerGeneration.current !== requestViewer) return;
       setPosts((current) => append ? [...current, ...page.items] : page.items);
       setNextCursor(page.nextCursor ?? '');
@@ -163,8 +190,12 @@ export default function CommunityPage({
     setEditingPost(false);
     setEditingComment(null);
     setEditingCommentContent('');
+    setReplyTarget(null);
+    setReplyContent('');
+    setExpandedRoots({});
     setLoading(true);
     setError(null);
+    void recordCommunityPostView(id).catch(() => {});
     try {
       const [post, page] = await Promise.all([getCommunityPost(id), listCommunityComments(id)]);
       if (request !== detailRequest.current || !isCurrentDetail(id, generation, requestViewer)) return;
@@ -227,7 +258,126 @@ export default function CommunityPage({
   function handleSelectTopic(topic: string) {
     const nextTopic = selectedTopic === topic ? '' : topic;
     setSelectedTopic(nextTopic);
-    void loadPosts('', false, true, gameId, nextTopic);
+    void loadPosts('', false, true, gameId, nextTopic, sortMode, searchQuery, bookmarkedOnly);
+  }
+
+  function handleSelectSort(nextSort: CommunitySort, nextBookmarked = false) {
+    if (nextBookmarked && !user) {
+      onRequireLogin();
+      return;
+    }
+    setSortMode(nextSort);
+    setBookmarkedOnly(nextBookmarked);
+    void loadPosts('', false, true, gameId, selectedTopic, nextSort, searchQuery, nextBookmarked);
+  }
+
+  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = searchInput.trim();
+    setSearchQuery(trimmed);
+    void loadPosts('', false, true, gameId, selectedTopic, sortMode, trimmed, bookmarkedOnly);
+  }
+
+  function handleClearSearch() {
+    setSearchInput('');
+    setSearchQuery('');
+    void loadPosts('', false, true, gameId, selectedTopic, sortMode, '', bookmarkedOnly);
+  }
+
+  async function toggleBookmark() {
+    if (!selectedPost) return;
+    if (!user) {
+      onRequireLogin();
+      return;
+    }
+    if (bookmarkBusy) return;
+    const postId = selectedPost.id;
+    const nextActive = !selectedPost.viewerBookmarked;
+    setBookmarkBusy(true);
+    try {
+      const res = await setCommunityBookmark(postId, nextActive);
+      setPosts((current) =>
+        current.map((item) =>
+          item.id === postId ? { ...item, viewerBookmarked: res.bookmarked, bookmarkCount: res.bookmarkCount } : item
+        )
+      );
+      setSelectedPost((current) =>
+        current?.id === postId ? { ...current, viewerBookmarked: res.bookmarked, bookmarkCount: res.bookmarkCount } : current
+      );
+    } catch (requestError) {
+      setError(messageOf(requestError, '收藏操作失败'));
+    } finally {
+      setBookmarkBusy(false);
+    }
+  }
+
+  async function togglePostFlag(flag: 'isPinned' | 'isFeatured') {
+    if (!selectedPost || user?.role !== 'admin' || flagsBusy) return;
+    const postId = selectedPost.id;
+    const nextValue = !selectedPost[flag];
+    setFlagsBusy(true);
+    try {
+      const updated = await setCommunityPostFlags(postId, { [flag]: nextValue });
+      setPosts((current) => current.map((item) => (item.id === postId ? updated : item)));
+      setSelectedPost(updated);
+    } catch (requestError) {
+      setError(messageOf(requestError, '管理操作失败'));
+    } finally {
+      setFlagsBusy(false);
+    }
+  }
+
+  async function submitReply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedPost || !replyTarget) return;
+    if (!user) {
+      onRequireLogin();
+      return;
+    }
+    const text = replyContent.trim();
+    if (!text || replySubmitting) return;
+    setReplySubmitting(true);
+    setError(null);
+    try {
+      const created = await createCommunityComment(selectedPost.id, text, {
+        rootId: replyTarget.rootId,
+        replyToCommentId: replyTarget.replyToCommentId
+      });
+      setComments((current) =>
+        current.map((item) =>
+          item.id === replyTarget.rootId
+            ? {
+                ...item,
+                replyCount: (item.replyCount ?? item.replies?.length ?? 0) + 1,
+                replies: [...(item.replies ?? []), created]
+              }
+            : item
+        )
+      );
+      setSelectedPost((current) => (current ? { ...current, commentCount: current.commentCount + 1 } : current));
+      setPosts((current) =>
+        current.map((item) => (item.id === selectedPost.id ? { ...item, commentCount: item.commentCount + 1 } : item))
+      );
+      setReplyTarget(null);
+      setReplyContent('');
+    } catch (requestError) {
+      setError(messageOf(requestError, '回复发布失败'));
+    } finally {
+      setReplySubmitting(false);
+    }
+  }
+
+  async function expandReplies(rootId: string) {
+    if (!selectedPost) return;
+    try {
+      const page = await listCommunityComments(selectedPost.id, '', rootId);
+      setComments((current) =>
+        current.map((item) => (item.id === rootId ? { ...item, replies: page.items, replyCount: page.items.length } : item))
+      );
+      setExpandedRoots((prev) => ({ ...prev, [rootId]: true }));
+    } catch (requestError) {
+      setError(messageOf(requestError, '回复加载失败'));
+    }
   }
 
   function handleSelectGameFilter(nextGameId: string) {
@@ -418,7 +568,11 @@ export default function CommunityPage({
                     {selectedPost.game?.name ?? '综合讨论'}
                   </span>
                 </div>
-                <h1>{selectedPost.title}</h1>
+                <h1>
+                  {selectedPost.isPinned ? <span className="xlh-post-badge pinned">置顶</span> : null}
+                  {selectedPost.isFeatured ? <span className="xlh-post-badge featured">精华</span> : null}
+                  {selectedPost.title}
+                </h1>
                 {selectedPost.topics && selectedPost.topics.length > 0 ? (
                   <div className="post-topic-tags">
                     {selectedPost.topics.map((topic) => (
@@ -428,7 +582,9 @@ export default function CommunityPage({
                     ))}
                   </div>
                 ) : null}
-                <p className="community-content">{selectedPost.content}</p>
+                <div className="community-content">
+                  <SafeMarkdown content={selectedPost.content} />
+                </div>
                 <div className="row-actions">
                   {onAskAssistant ? (
                     <button
@@ -441,11 +597,33 @@ export default function CommunityPage({
                     </button>
                   ) : null}
                   {ownsPost ? <><button type="button" onClick={beginPostEdit}>编辑</button><button type="button" onClick={() => void removePost()}>删除</button></> : null}
+                  {user?.role === 'admin' ? (
+                    <>
+                      <button type="button" disabled={flagsBusy} onClick={() => void togglePostFlag('isPinned')}>
+                        {selectedPost.isPinned ? '取消置顶' : '置顶'}
+                      </button>
+                      <button type="button" disabled={flagsBusy} onClick={() => void togglePostFlag('isFeatured')}>
+                        {selectedPost.isFeatured ? '取消精华' : '设为精华'}
+                      </button>
+                    </>
+                  ) : null}
                 </div>
               </>
             )}
             <div className="reaction-row" aria-label="帖子反应">
               {reactions.map(({ type, label }) => <button className={viewerReactions.includes(type) ? 'active' : ''} type="button" key={type} disabled={!reactionsReady || reactionBusy} aria-busy={reactionBusy} aria-pressed={viewerReactions.includes(type)} onClick={() => void toggleReaction(type)}>{label} {selectedPost.reactionCounts[type] ?? 0}</button>)}
+              <button
+                type="button"
+                className={selectedPost.viewerBookmarked ? 'active' : ''}
+                disabled={bookmarkBusy}
+                aria-pressed={Boolean(selectedPost.viewerBookmarked)}
+                onClick={() => void toggleBookmark()}
+              >
+                {selectedPost.viewerBookmarked ? '已收藏' : '收藏'} {selectedPost.bookmarkCount ?? 0}
+              </button>
+              {typeof selectedPost.viewCount === 'number' && selectedPost.viewCount > 0 ? (
+                <span className="xlh-detail-views">浏览 {selectedPost.viewCount}</span>
+              ) : null}
             </div>
           </article>
 
@@ -455,17 +633,101 @@ export default function CommunityPage({
               <label htmlFor="community-comment">写评论</label>
               <div><input id="community-comment" value={comment} onChange={(event) => setComment(event.target.value)} placeholder={user ? '分享你的看法…' : '登录后参与讨论…'} required />{user ? <button type="submit" disabled={loading}>{loading ? '发布中…' : '发布'}</button> : <button type="button" onClick={onRequireLogin}>登录后发布</button>}</div>
             </form>
-            {comments.length === 0 ? <p className="empty-state compact">还没有评论，来发表第一条看法吧。</p> : comments.map((item) => (
-              <article className="comment-card" key={item.id}>
-                <div className="xlh-comment-header">
-                  <UserAvatar name={item.author.displayName} size="sm" />
-                  <span className="xlh-comment-author">{item.author.displayName}</span>
-                  <span className="xlh-comment-date">{formatDate(item.createdAt)}</span>
-                </div>
-                {editingComment === item.id ? <div className="comment-edit"><input value={editingCommentContent} onChange={(event) => setEditingCommentContent(event.target.value)} /><button type="button" onClick={() => void saveComment(item.id)}>保存</button><button type="button" onClick={() => setEditingComment(null)}>取消</button></div> : <p>{item.content}</p>}
-                {user?.id === item.author.id && editingComment !== item.id ? <div className="row-actions"><button type="button" onClick={() => { setEditingComment(item.id); setEditingCommentContent(item.content); }}>编辑</button><button type="button" onClick={() => void removeComment(item.id)}>删除</button></div> : null}
-              </article>
-            ))}
+            {comments.length === 0 ? <p className="empty-state compact">还没有评论，来发表第一条看法吧。</p> : comments.map((item) => {
+              const replies = item.replies ?? [];
+              const totalReplies = item.replyCount ?? replies.length;
+              const hasMoreReplies = totalReplies > replies.length && !expandedRoots[item.id];
+              return (
+                <article className="comment-card" key={item.id}>
+                  <div className="xlh-comment-header">
+                    <UserAvatar name={item.author.displayName} size="sm" />
+                    <span className="xlh-comment-author">{item.author.displayName}</span>
+                    <span className="xlh-comment-date">{formatDate(item.createdAt)}</span>
+                  </div>
+                  {editingComment === item.id ? (
+                    <div className="comment-edit">
+                      <input value={editingCommentContent} onChange={(event) => setEditingCommentContent(event.target.value)} />
+                      <button type="button" onClick={() => void saveComment(item.id)}>保存</button>
+                      <button type="button" onClick={() => setEditingComment(null)}>取消</button>
+                    </div>
+                  ) : (
+                    <p>{item.content}</p>
+                  )}
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!user) {
+                          onRequireLogin();
+                          return;
+                        }
+                        setReplyTarget({ rootId: item.id, replyToCommentId: item.id, replyToName: item.author.displayName });
+                        setReplyContent('');
+                      }}
+                    >
+                      回复
+                    </button>
+                    {user?.id === item.author.id && editingComment !== item.id ? (
+                      <>
+                        <button type="button" onClick={() => { setEditingComment(item.id); setEditingCommentContent(item.content); }}>编辑</button>
+                        <button type="button" onClick={() => void removeComment(item.id)}>删除</button>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {replies.length > 0 ? (
+                    <div className="xlh-reply-thread" aria-label="楼中楼回复">
+                      {replies.map((rep) => (
+                        <div className="xlh-reply-item" key={rep.id}>
+                          <div className="xlh-reply-meta">
+                            <strong>{rep.author.displayName}</strong>
+                            {rep.replyToUser ? <span className="xlh-reply-at">回复 @{rep.replyToUser.displayName}</span> : null}
+                            <span className="xlh-comment-date">{formatDate(rep.createdAt)}</span>
+                          </div>
+                          <p>{rep.content}</p>
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!user) {
+                                  onRequireLogin();
+                                  return;
+                                }
+                                setReplyTarget({ rootId: item.id, replyToCommentId: rep.id, replyToName: rep.author.displayName });
+                                setReplyContent('');
+                              }}
+                            >
+                              回复
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {hasMoreReplies ? (
+                        <button type="button" className="xlh-expand-replies-btn" onClick={() => void expandReplies(item.id)}>
+                          展开全部 {totalReplies} 条回复
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {replyTarget?.rootId === item.id ? (
+                    <form className="xlh-inline-reply-form" onSubmit={submitReply}>
+                      <input
+                        aria-label={`回复 @${replyTarget.replyToName}`}
+                        value={replyContent}
+                        onChange={(event) => setReplyContent(event.target.value)}
+                        placeholder={`回复 @${replyTarget.replyToName}…`}
+                        required
+                      />
+                      <button type="submit" disabled={replySubmitting || !replyContent.trim()}>
+                        {replySubmitting ? '发送中…' : '发送回复'}
+                      </button>
+                      <button type="button" onClick={() => setReplyTarget(null)}>取消</button>
+                    </form>
+                  ) : null}
+                </article>
+              );
+            })}
             {commentCursor ? <button className="load-more" type="button" onClick={() => void loadMoreComments()}>加载更多评论</button> : null}
           </section>
         </div>
@@ -507,6 +769,56 @@ export default function CommunityPage({
               </span>
             </button>
           ) : null}
+
+          <div className="xlh-sort-search-bar">
+            <div className="xlh-sort-tabs" role="tablist" aria-label="排序方式">
+              {(
+                [
+                  ['recommend', '推荐'],
+                  ['hot', '最热'],
+                  ['latest', '最新'],
+                  ['featured', '精华']
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={!bookmarkedOnly && sortMode === mode}
+                  className={`xlh-sort-tab ${!bookmarkedOnly && sortMode === mode ? 'active' : ''}`}
+                  onClick={() => handleSelectSort(mode, false)}
+                >
+                  {label}
+                </button>
+              ))}
+              {user ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={bookmarkedOnly}
+                  className={`xlh-sort-tab ${bookmarkedOnly ? 'active' : ''}`}
+                  onClick={() => handleSelectSort(sortMode, true)}
+                >
+                  我的收藏
+                </button>
+              ) : null}
+            </div>
+            <form className="xlh-community-search" onSubmit={handleSearchSubmit}>
+              <input
+                type="search"
+                aria-label="搜索社区帖子"
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+                placeholder="搜索攻略、游戏名或关键词…"
+              />
+              {searchQuery ? (
+                <button type="button" className="xlh-search-clear" onClick={handleClearSearch}>
+                  清除
+                </button>
+              ) : null}
+              <button type="submit" className="xlh-search-btn">搜索</button>
+            </form>
+          </div>
 
           <div className="xlh-filter-strip" role="tablist" aria-label="话题筛选">
             <button
@@ -563,7 +875,11 @@ export default function CommunityPage({
                 </div>
 
                 <button type="button" className="xlh-post-card-main" onClick={() => void openPost(post.id)}>
-                  <h2>{post.title}</h2>
+                  <h2>
+                    {post.isPinned ? <span className="xlh-post-badge pinned">置顶</span> : null}
+                    {post.isFeatured ? <span className="xlh-post-badge featured">精华</span> : null}
+                    {post.title}
+                  </h2>
                   <p>{post.content}</p>
                 </button>
 

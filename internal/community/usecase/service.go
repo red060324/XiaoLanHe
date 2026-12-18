@@ -28,18 +28,31 @@ type Cursor struct {
 }
 
 type PostFilter struct {
-	GameID   int64
-	Cursor   Cursor
-	Limit    int
-	ViewerID int64
-	Query    string
-	Topic    string
+	GameID     int64
+	Cursor     Cursor
+	Offset     int
+	Limit      int
+	ViewerID   int64
+	Query      string
+	Topic      string
+	Sort       entity.SortMode
+	Bookmarked bool
 }
 
 type CommentFilter struct {
 	PostID int64
+	RootID int64
 	Cursor Cursor
 	Limit  int
+}
+
+// V2Store is an optional Store extension providing v2 community capabilities.
+type V2Store interface {
+	SetBookmark(ctx context.Context, postID, userID int64, active bool) (entity.BookmarkResult, error)
+	SetPostFlags(ctx context.Context, postID int64, flags entity.PostFlags) (entity.Post, error)
+	IncrementView(ctx context.Context, postID, viewerID int64) error
+	CreateReply(ctx context.Context, postID, authorID, rootID, replyToCommentID, replyToUserID int64, content string) (entity.Comment, error)
+	ListReplies(ctx context.Context, postID, rootID int64, cursor Cursor, limit int) ([]entity.Comment, error)
 }
 
 type Store interface {
@@ -63,12 +76,34 @@ type Catalog interface {
 }
 
 type Service struct {
-	store   Store
-	catalog Catalog
+	store        Store
+	catalog      Catalog
+	cache        RecommendCache
+	enqueuer     EmbeddingEnqueuer
+	recommendCfg entity.RecommendConfig
 }
 
 func NewService(store Store, catalog Catalog) *Service {
-	return &Service{store: store, catalog: catalog}
+	return &Service{
+		store:        store,
+		catalog:      catalog,
+		recommendCfg: entity.DefaultRecommendConfig(),
+	}
+}
+
+func (s *Service) WithRecommendCache(cache RecommendCache) *Service {
+	s.cache = cache
+	return s
+}
+
+func (s *Service) WithEmbeddingEnqueuer(enqueuer EmbeddingEnqueuer) *Service {
+	s.enqueuer = enqueuer
+	return s
+}
+
+func (s *Service) WithRecommendConfig(cfg entity.RecommendConfig) *Service {
+	s.recommendCfg = cfg
+	return s
 }
 
 type ListPostsInput struct {
@@ -76,6 +111,8 @@ type ListPostsInput struct {
 	Cursor           string
 	Query            string
 	Topic            string
+	Sort             string
+	Bookmarked       bool
 	Limit            int
 }
 
@@ -94,19 +131,66 @@ func (s *Service) ListPosts(ctx context.Context, in ListPostsInput) (PostPage, e
 		}
 		topic = normalizedTopic
 	}
-	cursor, limit, err := pageInput(in.Cursor, in.Limit)
-	if err != nil || in.GameID < 0 || in.ViewerID < 0 || utf8.RuneCountInString(query) > 100 {
+	sortMode, sortErr := entity.ParseSortMode(in.Sort)
+	if sortErr != nil {
 		return PostPage{}, ErrInvalidInput
 	}
-	items, err := s.store.ListPosts(ctx, PostFilter{GameID: in.GameID, Cursor: cursor, Limit: limit + 1, ViewerID: in.ViewerID, Query: query, Topic: topic})
+	if in.Bookmarked && in.ViewerID <= 0 {
+		return PostPage{}, ErrUnauthenticated
+	}
+	if in.GameID < 0 || in.ViewerID < 0 || utf8.RuneCountInString(query) > 100 {
+		return PostPage{}, ErrInvalidInput
+	}
+	limit := in.Limit
+	if limit == 0 {
+		limit = 20
+	}
+	if limit < 1 || limit > 50 {
+		return PostPage{}, ErrInvalidInput
+	}
+	if sortMode == entity.SortRecommend && !in.Bookmarked {
+		return s.recommendPosts(ctx, in, limit, topic, query)
+	}
+	return s.listStandardPosts(ctx, in, sortMode, limit, topic, query)
+}
+
+func (s *Service) listStandardPosts(ctx context.Context, in ListPostsInput, sortMode entity.SortMode, limit int, topic, query string) (PostPage, error) {
+	filter := PostFilter{
+		GameID:     in.GameID,
+		Limit:      limit + 1,
+		ViewerID:   in.ViewerID,
+		Query:      query,
+		Topic:      topic,
+		Sort:       sortMode,
+		Bookmarked: in.Bookmarked,
+	}
+	useOffset := sortMode == entity.SortHot || sortMode == entity.SortFeatured || in.Bookmarked
+	if useOffset {
+		offset, err := decodeOffsetCursor(in.Cursor)
+		if err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		filter.Offset = offset
+	} else {
+		cursor, _, err := pageInput(in.Cursor, limit)
+		if err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		filter.Cursor = cursor
+	}
+	items, err := s.store.ListPosts(ctx, filter)
 	if err != nil {
 		return PostPage{}, err
 	}
 	result := PostPage{Items: items}
 	if len(items) > limit {
 		result.Items = items[:limit]
-		last := result.Items[len(result.Items)-1]
-		result.NextCursor = encodeCursor(last.CreatedAt, last.ID)
+		if useOffset {
+			result.NextCursor = encodeOffsetCursor(filter.Offset + limit)
+		} else {
+			last := result.Items[len(result.Items)-1]
+			result.NextCursor = encodeCursor(last.CreatedAt, last.ID)
+		}
 	}
 	return result, nil
 }
@@ -129,7 +213,17 @@ func (s *Service) CreatePost(ctx context.Context, principal auth.Principal, draf
 	if err := s.validateGame(ctx, draft.GameID); err != nil {
 		return entity.Post{}, err
 	}
-	return s.store.CreatePost(ctx, principal.UserID, draft)
+	post, err := s.store.CreatePost(ctx, principal.UserID, draft)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	if s.enqueuer != nil {
+		s.enqueuer.Enqueue(post.ID)
+	}
+	if s.cache != nil {
+		s.cache.InvalidateUserProfile(ctx, principal.UserID)
+	}
+	return post, nil
 }
 
 func (s *Service) UpdatePost(ctx context.Context, principal auth.Principal, id int64, draft entity.PostDraft) (entity.Post, error) {
@@ -153,7 +247,14 @@ func (s *Service) UpdatePost(ctx context.Context, principal auth.Principal, id i
 	if err := s.validateGame(ctx, draft.GameID); err != nil {
 		return entity.Post{}, err
 	}
-	return s.store.UpdatePost(ctx, id, principal.UserID, draft)
+	post, err := s.store.UpdatePost(ctx, id, principal.UserID, draft)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	if s.enqueuer != nil {
+		s.enqueuer.Enqueue(post.ID)
+	}
+	return post, nil
 }
 
 func (s *Service) DeletePost(ctx context.Context, principal auth.Principal, id int64) error {
@@ -186,6 +287,7 @@ func (s *Service) ModeratePost(ctx context.Context, principal auth.Principal, id
 
 type ListCommentsInput struct {
 	PostID int64
+	RootID int64
 	Cursor string
 	Limit  int
 }
@@ -196,14 +298,23 @@ type CommentPage struct {
 }
 
 func (s *Service) ListComments(ctx context.Context, in ListCommentsInput) (CommentPage, error) {
-	if in.PostID <= 0 {
+	if in.PostID <= 0 || in.RootID < 0 {
 		return CommentPage{}, ErrNotFound
 	}
 	cursor, limit, err := pageInput(in.Cursor, in.Limit)
 	if err != nil {
 		return CommentPage{}, ErrInvalidInput
 	}
-	items, err := s.store.ListComments(ctx, CommentFilter{PostID: in.PostID, Cursor: cursor, Limit: limit + 1})
+	var items []entity.Comment
+	if in.RootID > 0 {
+		v2, ok := s.store.(V2Store)
+		if !ok {
+			return CommentPage{Items: []entity.Comment{}}, nil
+		}
+		items, err = v2.ListReplies(ctx, in.PostID, in.RootID, cursor, limit+1)
+	} else {
+		items, err = s.store.ListComments(ctx, CommentFilter{PostID: in.PostID, Cursor: cursor, Limit: limit + 1})
+	}
 	if err != nil {
 		return CommentPage{}, err
 	}
@@ -217,11 +328,18 @@ func (s *Service) ListComments(ctx context.Context, in ListCommentsInput) (Comme
 }
 
 func (s *Service) CreateComment(ctx context.Context, principal auth.Principal, postID int64, content string) (entity.Comment, error) {
+	return s.CreateCommentWithReply(ctx, principal, postID, content, 0, 0)
+}
+
+func (s *Service) CreateCommentWithReply(ctx context.Context, principal auth.Principal, postID int64, content string, rootID, replyToCommentID int64) (entity.Comment, error) {
 	if principal.UserID <= 0 {
 		return entity.Comment{}, ErrUnauthenticated
 	}
 	if postID <= 0 {
 		return entity.Comment{}, ErrNotFound
+	}
+	if rootID < 0 || replyToCommentID < 0 {
+		return entity.Comment{}, ErrInvalidInput
 	}
 	content, err := entity.NormalizeComment(content)
 	if err != nil {
@@ -230,7 +348,55 @@ func (s *Service) CreateComment(ctx context.Context, principal auth.Principal, p
 	if _, err := s.store.GetPost(ctx, postID, principal.UserID, false); err != nil {
 		return entity.Comment{}, err
 	}
-	return s.store.CreateComment(ctx, postID, principal.UserID, content)
+	var resolvedRootID, resolvedReplyToID, resolvedReplyToUserID int64
+	if replyToCommentID > 0 {
+		target, err := s.store.GetComment(ctx, replyToCommentID, false)
+		if err != nil {
+			return entity.Comment{}, err
+		}
+		if target.PostID != postID {
+			return entity.Comment{}, ErrInvalidInput
+		}
+		if target.RootID > 0 {
+			resolvedRootID = target.RootID
+		} else {
+			resolvedRootID = target.ID
+		}
+		if rootID > 0 && rootID != resolvedRootID {
+			return entity.Comment{}, ErrInvalidInput
+		}
+		resolvedReplyToID = target.ID
+		resolvedReplyToUserID = target.Author.ID
+	} else if rootID > 0 {
+		root, err := s.store.GetComment(ctx, rootID, false)
+		if err != nil {
+			return entity.Comment{}, err
+		}
+		if root.PostID != postID || root.RootID != 0 {
+			return entity.Comment{}, ErrInvalidInput
+		}
+		resolvedRootID = root.ID
+		resolvedReplyToID = root.ID
+		resolvedReplyToUserID = root.Author.ID
+	}
+
+	var comment entity.Comment
+	if resolvedRootID > 0 {
+		v2, ok := s.store.(V2Store)
+		if !ok {
+			return entity.Comment{}, ErrInvalidInput
+		}
+		comment, err = v2.CreateReply(ctx, postID, principal.UserID, resolvedRootID, resolvedReplyToID, resolvedReplyToUserID, content)
+	} else {
+		comment, err = s.store.CreateComment(ctx, postID, principal.UserID, content)
+	}
+	if err != nil {
+		return entity.Comment{}, err
+	}
+	if s.cache != nil {
+		s.cache.InvalidateUserProfile(ctx, principal.UserID)
+	}
+	return comment, nil
 }
 
 func (s *Service) UpdateComment(ctx context.Context, principal auth.Principal, id int64, content string) (entity.Comment, error) {
@@ -293,7 +459,69 @@ func (s *Service) SetReaction(ctx context.Context, principal auth.Principal, pos
 	if _, err := s.store.GetPost(ctx, postID, principal.UserID, false); err != nil {
 		return entity.ReactionSummary{}, err
 	}
-	return s.store.SetReaction(ctx, postID, principal.UserID, reaction, active)
+	summary, err := s.store.SetReaction(ctx, postID, principal.UserID, reaction, active)
+	if err != nil {
+		return entity.ReactionSummary{}, err
+	}
+	if s.cache != nil {
+		s.cache.InvalidateUserProfile(ctx, principal.UserID)
+	}
+	return summary, nil
+}
+
+func (s *Service) SetBookmark(ctx context.Context, principal auth.Principal, postID int64, active bool) (entity.BookmarkResult, error) {
+	if principal.UserID <= 0 {
+		return entity.BookmarkResult{}, ErrUnauthenticated
+	}
+	if postID <= 0 {
+		return entity.BookmarkResult{}, ErrNotFound
+	}
+	v2, ok := s.store.(V2Store)
+	if !ok {
+		return entity.BookmarkResult{}, ErrInvalidInput
+	}
+	res, err := v2.SetBookmark(ctx, postID, principal.UserID, active)
+	if err != nil {
+		return entity.BookmarkResult{}, err
+	}
+	if s.cache != nil {
+		s.cache.InvalidateUserProfile(ctx, principal.UserID)
+	}
+	return res, nil
+}
+
+func (s *Service) SetPostFlags(ctx context.Context, principal auth.Principal, postID int64, flags entity.PostFlags) (entity.Post, error) {
+	if !principal.IsAdmin() {
+		return entity.Post{}, ErrForbidden
+	}
+	if postID <= 0 {
+		return entity.Post{}, ErrNotFound
+	}
+	if flags.IsPinned == nil && flags.IsFeatured == nil {
+		return entity.Post{}, ErrInvalidInput
+	}
+	v2, ok := s.store.(V2Store)
+	if !ok {
+		return entity.Post{}, ErrInvalidInput
+	}
+	return v2.SetPostFlags(ctx, postID, flags)
+}
+
+func (s *Service) RecordView(ctx context.Context, postID, viewerID int64, viewerKey string) error {
+	if postID <= 0 {
+		return ErrNotFound
+	}
+	v2, ok := s.store.(V2Store)
+	if !ok {
+		return nil
+	}
+	if viewerID > 0 && s.cache != nil {
+		s.cache.MarkSeenPostIDs(ctx, viewerID, []int64{postID}, seenPostsCacheTTL)
+	}
+	if s.cache != nil && !s.cache.AcquireViewDedup(ctx, postID, viewerKey, viewDedupCacheTTL) {
+		return nil
+	}
+	return v2.IncrementView(ctx, postID, viewerID)
 }
 
 func (s *Service) validateGame(ctx context.Context, gameID int64) error {

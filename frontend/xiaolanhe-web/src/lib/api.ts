@@ -223,6 +223,8 @@ export type CommunityAuthor = {
   displayName: string;
 };
 
+export type CommunitySort = 'latest' | 'hot' | 'featured' | 'recommend';
+
 export type CommunityPost = {
   id: string;
   title: string;
@@ -231,7 +233,13 @@ export type CommunityPost = {
   status: 'published' | 'hidden';
   author: CommunityAuthor;
   game?: { id: string; slug: string; name: string };
+  viewCount?: number;
   commentCount: number;
+  bookmarkCount?: number;
+  viewerBookmarked?: boolean;
+  isPinned?: boolean;
+  isFeatured?: boolean;
+  hotScore?: number;
   reactionCounts: Record<'like' | 'helpful' | 'funny', number>;
   viewerReactions: Array<'like' | 'helpful' | 'funny'>;
   createdAt: string;
@@ -241,9 +249,14 @@ export type CommunityPost = {
 export type CommunityComment = {
   id: string;
   postId: string;
+  rootId?: string;
+  replyToCommentId?: string;
+  replyToUser?: CommunityAuthor;
   content: string;
   status: 'published' | 'hidden';
   author: CommunityAuthor;
+  replyCount?: number;
+  replies?: CommunityComment[];
   createdAt: string;
   updatedAt: string;
 };
@@ -480,12 +493,51 @@ export async function payOrder(orderNo: string, idempotencyKey: string): Promise
   });
 }
 
-export async function listCommunityPosts(gameId = '', cursor = '', topic = ''): Promise<Page<CommunityPost>> {
+export async function listCommunityPosts(
+  gameId = '',
+  cursor = '',
+  topic = '',
+  sort: CommunitySort | '' = '',
+  query = '',
+  bookmarked = false
+): Promise<Page<CommunityPost>> {
   const params = new URLSearchParams();
   if (gameId) params.set('gameId', gameId);
   if (cursor) params.set('cursor', cursor);
   if (topic) params.set('topic', topic);
+  if (sort) params.set('sort', sort);
+  if (query.trim()) params.set('q', query.trim());
+  if (bookmarked) params.set('bookmarked', 'true');
   return requestJSON<Page<CommunityPost>>(`/api/community/posts?${params}`);
+}
+
+export async function recordCommunityPostView(id: string): Promise<void> {
+  await request(`/api/community/posts/${encodeURIComponent(id)}/view`, { method: 'POST' });
+}
+
+export async function setCommunityBookmark(
+  postId: string,
+  active: boolean
+): Promise<{ bookmarked: boolean; bookmarkCount: number }> {
+  return requestJSON<{ bookmarked: boolean; bookmarkCount: number }>(
+    `/api/community/posts/${encodeURIComponent(postId)}/bookmark`,
+    { method: active ? 'PUT' : 'DELETE' }
+  );
+}
+
+export async function setCommunityPostFlags(
+  postId: string,
+  flags: { isPinned?: boolean; isFeatured?: boolean }
+): Promise<CommunityPost> {
+  const result = await requestJSON<{ post: CommunityPost }>(
+    `/api/admin/community/posts/${encodeURIComponent(postId)}/flags`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(flags)
+    }
+  );
+  return result.post;
 }
 
 export async function getCommunityPost(id: string): Promise<CommunityPost> {
@@ -563,17 +615,25 @@ export async function fetchKnowledgeGraph(
   return requestJSON<KnowledgeGraphResponse>(`/api/knowledge/graph?${params}`, { signal });
 }
 
-export async function listCommunityComments(postId: string, cursor = ''): Promise<Page<CommunityComment>> {
+export async function listCommunityComments(postId: string, cursor = '', rootId = ''): Promise<Page<CommunityComment>> {
   const params = new URLSearchParams();
   if (cursor) params.set('cursor', cursor);
+  if (rootId) params.set('rootId', rootId);
   return requestJSON<Page<CommunityComment>>(`/api/community/posts/${encodeURIComponent(postId)}/comments?${params}`);
 }
 
-export async function createCommunityComment(postId: string, content: string): Promise<CommunityComment> {
+export async function createCommunityComment(
+  postId: string,
+  content: string,
+  reply?: { rootId?: string; replyToCommentId?: string }
+): Promise<CommunityComment> {
+  const payload: Record<string, string> = { content };
+  if (reply?.rootId) payload.rootId = reply.rootId;
+  if (reply?.replyToCommentId) payload.replyToCommentId = reply.replyToCommentId;
   const result = await requestJSON<{ comment: CommunityComment }>(`/api/community/posts/${encodeURIComponent(postId)}/comments`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content })
+    body: JSON.stringify(payload)
   });
   return result.comment;
 }

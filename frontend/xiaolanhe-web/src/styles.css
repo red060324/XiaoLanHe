@@ -4320,3 +4320,302 @@ a.citation-source-card:hover {
     height: 48%;
   }
 }
+
+/* Community v2: Sort Tabs, Search Bar, Badges, Markdown, Two-Level Replies & Composer Preview */
+.xlh-sort-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.xlh-sort-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #f1f5f9;
+}
+
+.xlh-sort-tab {
+  padding: 6px 13px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: #475569;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.xlh-sort-tab:hover {
+  color: #0f172a;
+}
+
+.xlh-sort-tab.active {
+  background: #fff;
+  color: #2563eb;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.xlh-community-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  max-width: 340px;
+}
+
+.xlh-community-search input {
+  flex: 1;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #0f172a;
+  font-size: 0.86rem;
+}
+
+.xlh-search-btn,
+.xlh-search-clear {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.xlh-search-btn {
+  border: none;
+  background: #2563eb;
+  color: #fff;
+}
+
+.xlh-search-clear {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #475569;
+}
+
+.xlh-post-badge {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.xlh-post-badge.pinned {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.xlh-post-badge.featured {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.xlh-detail-views {
+  margin-left: auto;
+  font-size: 0.82rem;
+  color: #64748b;
+  align-self: center;
+}
+
+/* Safe Markdown Rendering */
+.xlh-md-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  line-height: 1.7;
+  color: #1e293b;
+}
+
+.xlh-md-h1,
+.xlh-md-h2,
+.xlh-md-h3 {
+  margin: 8px 0 2px;
+  color: #0f172a;
+}
+
+.xlh-md-p {
+  margin: 0;
+}
+
+.xlh-md-body code {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  font-size: 0.88em;
+}
+
+.xlh-md-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #e2e8f0;
+  overflow-x: auto;
+  font-size: 0.85rem;
+}
+
+.xlh-md-pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.xlh-md-quote {
+  margin: 0;
+  padding: 8px 14px;
+  border-left: 3px solid #2563eb;
+  background: #f8fafc;
+  color: #475569;
+  border-radius: 0 8px 8px 0;
+}
+
+.xlh-md-quote p {
+  margin: 0;
+}
+
+.xlh-md-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Two-Level Comment Threads (楼中楼) */
+.xlh-reply-thread {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-left: 2px solid #e2e8f0;
+  background: #f8fafc;
+  border-radius: 0 10px 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xlh-reply-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.xlh-reply-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.82rem;
+}
+
+.xlh-reply-at {
+  color: #2563eb;
+  font-weight: 500;
+}
+
+.xlh-reply-item p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #334155;
+}
+
+.xlh-expand-replies-btn {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.xlh-inline-reply-form {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+}
+
+.xlh-inline-reply-form input {
+  flex: 1;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 0.85rem;
+}
+
+.xlh-inline-reply-form button {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.xlh-inline-reply-form button[type='submit'] {
+  border: none;
+  background: #2563eb;
+  color: #fff;
+  font-weight: 600;
+}
+
+/* Composer Edit / Preview Tabs */
+.composer-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 9px;
+}
+
+.composer-mode-tab {
+  border: none;
+  background: transparent;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+}
+
+.composer-mode-tab.active {
+  background: #fff;
+  color: #2563eb;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.composer-preview-box {
+  min-height: 210px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+}
+
+.composer-preview-empty {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 0.88rem;
+}
+
+.composer-footer-left {
+  display: flex;
+  gap: 8px;
+}

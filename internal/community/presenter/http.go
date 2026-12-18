@@ -24,7 +24,19 @@ func (r PostRequest) Draft() (entity.PostDraft, error) {
 }
 
 type CommentRequest struct {
-	Content string `json:"content"`
+	Content          string `json:"content"`
+	RootID           string `json:"rootId,omitempty"`
+	ReplyToCommentID string `json:"replyToCommentId,omitempty"`
+}
+
+type PostFlagsRequest struct {
+	IsPinned   *bool `json:"isPinned,omitempty"`
+	IsFeatured *bool `json:"isFeatured,omitempty"`
+}
+
+type BookmarkResponse struct {
+	Bookmarked    bool  `json:"bookmarked"`
+	BookmarkCount int64 `json:"bookmarkCount"`
 }
 
 type StatusRequest struct {
@@ -44,28 +56,39 @@ type GameResponse struct {
 }
 
 type PostResponse struct {
-	ID              string           `json:"id"`
-	Title           string           `json:"title"`
-	Content         string           `json:"content"`
-	Topics          []string         `json:"topics"`
-	Status          string           `json:"status"`
-	Author          AuthorResponse   `json:"author"`
-	Game            *GameResponse    `json:"game,omitempty"`
-	CommentCount    int64            `json:"commentCount"`
-	ReactionCounts  map[string]int64 `json:"reactionCounts"`
-	ViewerReactions []string         `json:"viewerReactions"`
-	CreatedAt       string           `json:"createdAt"`
-	UpdatedAt       string           `json:"updatedAt"`
+	ID               string           `json:"id"`
+	Title            string           `json:"title"`
+	Content          string           `json:"content"`
+	Topics           []string         `json:"topics"`
+	Status           string           `json:"status"`
+	Author           AuthorResponse   `json:"author"`
+	Game             *GameResponse    `json:"game,omitempty"`
+	ViewCount        int64            `json:"viewCount"`
+	CommentCount     int64            `json:"commentCount"`
+	BookmarkCount    int64            `json:"bookmarkCount"`
+	ViewerBookmarked bool             `json:"viewerBookmarked"`
+	IsPinned         bool             `json:"isPinned"`
+	IsFeatured       bool             `json:"isFeatured"`
+	HotScore         float64          `json:"hotScore"`
+	ReactionCounts   map[string]int64 `json:"reactionCounts"`
+	ViewerReactions  []string         `json:"viewerReactions"`
+	CreatedAt        string           `json:"createdAt"`
+	UpdatedAt        string           `json:"updatedAt"`
 }
 
 type CommentResponse struct {
-	ID        string         `json:"id"`
-	PostID    string         `json:"postId"`
-	Content   string         `json:"content"`
-	Status    string         `json:"status"`
-	Author    AuthorResponse `json:"author"`
-	CreatedAt string         `json:"createdAt"`
-	UpdatedAt string         `json:"updatedAt"`
+	ID               string            `json:"id"`
+	PostID           string            `json:"postId"`
+	RootID           string            `json:"rootId,omitempty"`
+	ReplyToCommentID string            `json:"replyToCommentId,omitempty"`
+	ReplyToUser      *AuthorResponse   `json:"replyToUser,omitempty"`
+	Content          string            `json:"content"`
+	Status           string            `json:"status"`
+	Author           AuthorResponse    `json:"author"`
+	ReplyCount       int64             `json:"replyCount,omitempty"`
+	Replies          []CommentResponse `json:"replies,omitempty"`
+	CreatedAt        string            `json:"createdAt"`
+	UpdatedAt        string            `json:"updatedAt"`
 }
 
 type ReactionResponse struct {
@@ -79,7 +102,9 @@ func PresentPost(post entity.Post) PostResponse {
 	result := PostResponse{
 		ID: strconv.FormatInt(post.ID, 10), Title: post.Title, Content: post.Content, Topics: topics,
 		Status: string(post.Status), Author: presentAuthor(post.Author),
-		CommentCount: post.CommentCount, CreatedAt: formatTime(post.CreatedAt), UpdatedAt: formatTime(post.UpdatedAt),
+		ViewCount: post.ViewCount, CommentCount: post.CommentCount, BookmarkCount: post.BookmarkCount,
+		ViewerBookmarked: post.ViewerBookmarked, IsPinned: post.IsPinned, IsFeatured: post.IsFeatured,
+		HotScore: post.HotScore, CreatedAt: formatTime(post.CreatedAt), UpdatedAt: formatTime(post.UpdatedAt),
 	}
 	if post.Game != nil {
 		result.Game = &GameResponse{ID: strconv.FormatInt(post.Game.ID, 10), Slug: post.Game.Slug, Name: post.Game.Name}
@@ -97,11 +122,32 @@ func PresentPosts(page community.PostPage) map[string]any {
 }
 
 func PresentComment(comment entity.Comment) CommentResponse {
-	return CommentResponse{
+	res := CommentResponse{
 		ID: strconv.FormatInt(comment.ID, 10), PostID: strconv.FormatInt(comment.PostID, 10),
 		Content: comment.Content, Status: string(comment.Status), Author: presentAuthor(comment.Author),
-		CreatedAt: formatTime(comment.CreatedAt), UpdatedAt: formatTime(comment.UpdatedAt),
+		ReplyCount: comment.ReplyCount, CreatedAt: formatTime(comment.CreatedAt), UpdatedAt: formatTime(comment.UpdatedAt),
 	}
+	if comment.RootID > 0 {
+		res.RootID = strconv.FormatInt(comment.RootID, 10)
+	}
+	if comment.ReplyToCommentID > 0 {
+		res.ReplyToCommentID = strconv.FormatInt(comment.ReplyToCommentID, 10)
+	}
+	if comment.ReplyToUser != nil {
+		replyUser := presentAuthor(*comment.ReplyToUser)
+		res.ReplyToUser = &replyUser
+	}
+	if len(comment.Replies) > 0 {
+		res.Replies = make([]CommentResponse, len(comment.Replies))
+		for i := range comment.Replies {
+			res.Replies[i] = PresentComment(comment.Replies[i])
+		}
+	}
+	return res
+}
+
+func PresentBookmark(res entity.BookmarkResult) BookmarkResponse {
+	return BookmarkResponse{Bookmarked: res.Bookmarked, BookmarkCount: res.BookmarkCount}
 }
 
 func PresentComments(page community.CommentPage) map[string]any {

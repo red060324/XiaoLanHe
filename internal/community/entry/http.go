@@ -3,7 +3,9 @@ package entry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -36,6 +38,7 @@ func (h *HTTP) Register(router *server.Hertz) {
 	public := router.Group("/api/community", httpauth.Optional(h.auth))
 	public.GET("/posts", h.listPosts)
 	public.GET("/posts/:id", h.getPost)
+	public.POST("/posts/:id/view", h.recordView)
 	public.GET("/posts/:id/comments", h.listComments)
 
 	write := router.Group("/api/community", httpauth.RequireOrigin(h.origin), httpauth.Require(h.auth))
@@ -47,9 +50,12 @@ func (h *HTTP) Register(router *server.Hertz) {
 	write.DELETE("/comments/:id", h.deleteComment)
 	write.PUT("/posts/:id/reactions/:type", h.addReaction)
 	write.DELETE("/posts/:id/reactions/:type", h.removeReaction)
+	write.PUT("/posts/:id/bookmark", h.addBookmark)
+	write.DELETE("/posts/:id/bookmark", h.removeBookmark)
 
 	admin := router.Group("/api/admin/community", httpauth.RequireOrigin(h.origin), httpauth.RequireRole(h.auth, auth.RoleAdmin))
 	admin.PUT("/posts/:id/status", h.moderatePost)
+	admin.PUT("/posts/:id/flags", h.setPostFlags)
 	admin.PUT("/comments/:id/status", h.moderateComment)
 }
 
@@ -65,7 +71,17 @@ func (h *HTTP) listPosts(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	principal, _ := httpauth.Principal(c)
-	page, err := h.service.ListPosts(ctx, community.ListPostsInput{GameID: gameID, ViewerID: principal.UserID, Cursor: string(c.Query("cursor")), Query: string(c.Query("q")), Topic: string(c.Query("topic")), Limit: limit})
+	bookmarked := strings.EqualFold(strings.TrimSpace(string(c.Query("bookmarked"))), "true")
+	page, err := h.service.ListPosts(ctx, community.ListPostsInput{
+		GameID:     gameID,
+		ViewerID:   principal.UserID,
+		Cursor:     string(c.Query("cursor")),
+		Query:      string(c.Query("q")),
+		Topic:      string(c.Query("topic")),
+		Sort:       string(c.Query("sort")),
+		Bookmarked: bookmarked,
+		Limit:      limit,
+	})
 	if err != nil {
 		h.writeError(ctx, c, "list_posts", 0, err)
 		return
@@ -143,12 +159,17 @@ func (h *HTTP) listComments(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "list_comments", 0, err)
 		return
 	}
+	rootID, err := communitypresenter.OptionalID(string(c.Query("rootId")))
+	if err != nil {
+		h.writeError(ctx, c, "list_comments", postID, err)
+		return
+	}
 	limit, err := communitypresenter.Limit(string(c.Query("limit")))
 	if err != nil {
 		h.writeError(ctx, c, "list_comments", postID, err)
 		return
 	}
-	page, err := h.service.ListComments(ctx, community.ListCommentsInput{PostID: postID, Cursor: string(c.Query("cursor")), Limit: limit})
+	page, err := h.service.ListComments(ctx, community.ListCommentsInput{PostID: postID, RootID: rootID, Cursor: string(c.Query("cursor")), Limit: limit})
 	if err != nil {
 		h.writeError(ctx, c, "list_comments", postID, err)
 		return
@@ -167,8 +188,18 @@ func (h *HTTP) createComment(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "create_comment", postID, community.ErrInvalidInput)
 		return
 	}
+	rootID, err := communitypresenter.OptionalID(request.RootID)
+	if err != nil {
+		h.writeError(ctx, c, "create_comment", postID, err)
+		return
+	}
+	replyToID, err := communitypresenter.OptionalID(request.ReplyToCommentID)
+	if err != nil {
+		h.writeError(ctx, c, "create_comment", postID, err)
+		return
+	}
 	principal, _ := httpauth.Principal(c)
-	comment, err := h.service.CreateComment(ctx, principal, postID, request.Content)
+	comment, err := h.service.CreateCommentWithReply(ctx, principal, postID, request.Content, rootID, replyToID)
 	if err != nil {
 		h.writeError(ctx, c, "create_comment", postID, err)
 		return
@@ -216,6 +247,70 @@ func (h *HTTP) addReaction(ctx context.Context, c *app.RequestContext) {
 
 func (h *HTTP) removeReaction(ctx context.Context, c *app.RequestContext) {
 	h.setReaction(ctx, c, false)
+}
+
+func (h *HTTP) recordView(ctx context.Context, c *app.RequestContext) {
+	postID, err := communitypresenter.RequiredID(c.Param("id"))
+	if err != nil {
+		h.writeError(ctx, c, "record_view", 0, err)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	viewerKey := "ip:" + strings.TrimSpace(c.ClientIP())
+	if principal.UserID > 0 {
+		viewerKey = fmt.Sprintf("u:%d", principal.UserID)
+	}
+	if err := h.service.RecordView(ctx, postID, principal.UserID, viewerKey); err != nil {
+		h.writeError(ctx, c, "record_view", postID, err)
+		return
+	}
+	c.Status(consts.StatusNoContent)
+}
+
+func (h *HTTP) addBookmark(ctx context.Context, c *app.RequestContext) {
+	h.setBookmark(ctx, c, true)
+}
+
+func (h *HTTP) removeBookmark(ctx context.Context, c *app.RequestContext) {
+	h.setBookmark(ctx, c, false)
+}
+
+func (h *HTTP) setBookmark(ctx context.Context, c *app.RequestContext, active bool) {
+	postID, err := communitypresenter.RequiredID(c.Param("id"))
+	if err != nil {
+		h.writeError(ctx, c, "set_bookmark", 0, err)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	res, err := h.service.SetBookmark(ctx, principal, postID, active)
+	if err != nil {
+		h.writeError(ctx, c, "set_bookmark", postID, err)
+		return
+	}
+	c.JSON(consts.StatusOK, communitypresenter.PresentBookmark(res))
+}
+
+func (h *HTTP) setPostFlags(ctx context.Context, c *app.RequestContext) {
+	postID, err := communitypresenter.RequiredID(c.Param("id"))
+	if err != nil {
+		h.writeError(ctx, c, "set_post_flags", 0, err)
+		return
+	}
+	var request communitypresenter.PostFlagsRequest
+	if err := httpx.DecodeJSON(c.Request.Body(), maxCommunityBody, &request); err != nil {
+		h.writeError(ctx, c, "set_post_flags", postID, community.ErrInvalidInput)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	post, err := h.service.SetPostFlags(ctx, principal, postID, entity.PostFlags{
+		IsPinned:   request.IsPinned,
+		IsFeatured: request.IsFeatured,
+	})
+	if err != nil {
+		h.writeError(ctx, c, "set_post_flags", postID, err)
+		return
+	}
+	c.JSON(consts.StatusOK, map[string]any{"post": communitypresenter.PresentPost(post)})
 }
 
 func (h *HTTP) setReaction(ctx context.Context, c *app.RequestContext, active bool) {

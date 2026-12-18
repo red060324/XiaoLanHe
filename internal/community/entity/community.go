@@ -43,17 +43,33 @@ type ReactionSummary struct {
 }
 
 type Post struct {
-	ID           int64
-	Author       Author
-	Game         *Game
-	Title        string
-	Content      string
-	Topics       []string
-	Status       Status
-	CommentCount int64
-	Reactions    ReactionSummary
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID               int64
+	Author           Author
+	Game             *Game
+	Title            string
+	Content          string
+	Topics           []string
+	Status           Status
+	ViewCount        int64
+	CommentCount     int64
+	BookmarkCount    int64
+	ViewerBookmarked bool
+	IsPinned         bool
+	IsFeatured       bool
+	HotScore         float64
+	Reactions        ReactionSummary
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type PostFlags struct {
+	IsPinned   *bool
+	IsFeatured *bool
+}
+
+type BookmarkResult struct {
+	Bookmarked    bool
+	BookmarkCount int64
 }
 
 type PostDraft struct {
@@ -121,13 +137,18 @@ func (d PostDraft) Normalize() (PostDraft, error) {
 }
 
 type Comment struct {
-	ID        int64
-	PostID    int64
-	Author    Author
-	Content   string
-	Status    Status
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID               int64
+	PostID           int64
+	RootID           int64
+	ReplyToCommentID int64
+	ReplyToUser      *Author
+	Author           Author
+	Content          string
+	Status           Status
+	ReplyCount       int64
+	Replies          []Comment
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 func NormalizeComment(content string) (string, error) {
