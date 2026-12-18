@@ -23,7 +23,7 @@ Hertz Entry 取登录态、Origin、上下文及取消信号。Presenter 解析�
 
 ## 数据、一致性与兼容
 
-新增 004 迁移，不改 001–003。official_channel 保存配置与状态，community_topic_preset 保存规范名、显示名及顺序。community_post_channel 以 post_id 和 position 为主键，position 仅 1、2。community_channel_follow 包含 user_id、created_at。两张关系表用 game_id 与 official_channel_id 两个可空外键，恰有一个非空，分别按所属帖子或用户加部分唯一索引与反向索引。按原 game_id 回填位置 1，空值不补。原 topics 保留，不重写用户正文。软删保留关联，硬删父记录级联清理，停用分区保留历史，禁止新关联。
+新增 004 迁移，不改 001–003。official_channel 保存配置与状态，community_topic_preset 保存规范名、显示名及顺序。community_post_channel 以 post_id 和 position 为主键，position 仅 1、2。community_channel_follow 包含 user_id、created_at。两张关系表用 game_id 与 official_channel_id 两个可空外键，恰有一个非空，分别按所属帖子或用户加部分唯一索引与反向索引。基于分区键表达式及 post_id 创建 post_channel_scope，避免冷门分区按时间逐帖扫描。按原 game_id 回填位置 1，空值不补。原 topics 保留，不重写用户正文。软删保留关联，硬删父记录级联清理，停用分区保留历史，禁止新关联。
 
 写帖在同一事务锁定帖子并校验目标，替换关系与 topics，兼容列双写第一个游戏或 NULL。提交后触发现有异步向量化。关注使用唯一约束和冲突忽略。旧客户端与新客户端同时经升级后的服务写入。列表用 EXISTS 限定范围后分页，批量加载分区，按 post_id 聚合，避免笛卡尔积。推荐三路统一过滤，合并后去重，关注作为同好召回信号，保留未分区帖子参与语义和热门召回。话题查询、统计和推荐共用规范化逻辑。保留原有打分权重，关注变化清理相关画像缓存。热门及搜索统计排除隐藏内容，公开统计不受私人收藏影响。
 

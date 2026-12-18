@@ -47,7 +47,7 @@ CREATE VIEW community_channel AS
  SELECT 'official:'||id,'official',name,icon_url,enabled,'[]'::jsonb FROM official_channel;
 
 CREATE VIEW community_membership AS
- SELECT post_id, position, coalesce('game:'||game_id,'official:'||official_channel_id) AS key
+ SELECT post_id, position, coalesce('game:'||game_id::text,'official:'||official_channel_id::text) AS key
  FROM community_post_channel;
 
 CREATE VIEW community_following AS
@@ -66,3 +66,9 @@ BEGIN
    RAISE EXCEPTION 'community channel backfill mismatch';
  END IF;
 END $$;
+
+-- Match the public key expression used by community_membership. Build once
+-- after backfill so sparse channel filters can start from matching posts.
+CREATE INDEX post_channel_scope ON community_post_channel
+  ((coalesce('game:'||game_id::text,'official:'||official_channel_id::text)),post_id);
+ANALYZE community_post_channel;
