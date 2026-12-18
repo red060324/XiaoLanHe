@@ -1,6 +1,6 @@
 # 统一 PR 检查与杭州 ECS 部署
 
-- Status: VERIFYING
+- Status: READY
 - Branch: codex/unify-ecs-checks
 - Mode: FULL
 - Owner: XiaoLanHe 维护者
