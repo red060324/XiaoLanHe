@@ -5,6 +5,7 @@ import AccountSettings from './AccountSettings';
 const api = vi.hoisted(() => ({
   activateAdminFlashSale: vi.fn(),
   cancelAdminFlashSale: vi.fn(),
+  changeAccountPassword: vi.fn(),
   clearAssistantProfile: vi.fn(),
   clearInferredPreferences: vi.fn(),
   createAdminFlashSale: vi.fn(),
@@ -13,15 +14,20 @@ const api = vi.hoisted(() => ({
   getAdminFlashSale: vi.fn(),
   getAssistantProfile: vi.fn(),
   getKnowledgeTrack: vi.fn(),
+  listAccountSessions: vi.fn(),
   listAdminFlashSales: vi.fn(),
   listKnowledgeDocuments: vi.fn(),
   replaceAssistantProfile: vi.fn(),
+  revokeAccountSession: vi.fn(),
+  revokeOtherAccountSessions: vi.fn(),
+  updateAccountProfile: vi.fn(),
   updateAdminFlashSale: vi.fn()
 }));
 vi.mock('../lib/api', () => api);
 
 beforeEach(() => {
   api.getAssistantProfile.mockResolvedValue({ favoriteGenres: ['rpg'], preferredPlatforms: ['pc'], defaultRegion: 'CN', preferredLanguages: ['zh-CN'], maxPriceMinor: 30000, currency: 'CNY' });
+  api.listAccountSessions.mockResolvedValue([]);
   api.listAdminFlashSales.mockResolvedValue({ items: [] });
   api.listKnowledgeDocuments.mockResolvedValue({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 });
 });
@@ -113,5 +119,78 @@ describe('AccountSettings', () => {
     expect(await screen.findByText('当前部署未启用高级 AI / LightRAG，知识管理功能不可用。')).toBeInTheDocument();
     expect(screen.queryByLabelText('知识标题')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('updates account display name and bio and notifies parent', async () => {
+    const onUserUpdated = vi.fn();
+    api.updateAccountProfile.mockResolvedValue({
+      id: '7',
+      username: 'player',
+      displayName: 'New Name',
+      bio: 'PC roguelike player',
+      role: 'user'
+    });
+    render(
+      <AccountSettings
+        user={{ id: '7', username: 'player', displayName: 'Player', bio: '', role: 'user' }}
+        authBusy={false}
+        onUserUpdated={onUserUpdated}
+        onSignOut={vi.fn()}
+      />
+    );
+    await screen.findByDisplayValue('rpg');
+    fireEvent.change(screen.getByLabelText('个人显示名称'), { target: { value: 'New Name' } });
+    fireEvent.change(screen.getByLabelText('个人简介'), { target: { value: 'PC roguelike player' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存资料' }));
+    await waitFor(() => expect(api.updateAccountProfile).toHaveBeenCalledWith({ displayName: 'New Name', bio: 'PC roguelike player' }));
+    expect(onUserUpdated).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'New Name', bio: 'PC roguelike player' }));
+    expect(await screen.findByText('个人资料已保存。')).toBeInTheDocument();
+  });
+
+  it('validates password length and mismatch and changes password', async () => {
+    api.changeAccountPassword.mockResolvedValue(undefined);
+    api.listAccountSessions.mockResolvedValue([
+      { id: 'sess-1', userAgent: 'Chrome', clientIp: '127.0.0.1', createdAt: '2026-12-18T00:00:00Z', lastSeenAt: '2026-12-18T01:00:00Z', expiresAt: '2026-12-25T00:00:00Z', isCurrent: true }
+    ]);
+    render(<AccountSettings user={{ id: '7', username: 'player', displayName: 'Player', role: 'user' }} authBusy={false} onSignOut={vi.fn()} />);
+    await screen.findByDisplayValue('rpg');
+
+    fireEvent.change(screen.getByLabelText('当前密码'), { target: { value: 'oldpass123' } });
+    fireEvent.change(screen.getByLabelText('新密码'), { target: { value: '12345678' } });
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: '87654321' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新密码' }));
+    expect(await screen.findByText('两次输入的新密码不一致。')).toBeInTheDocument();
+    expect(api.changeAccountPassword).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: '12345678' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新密码' }));
+    await waitFor(() => expect(api.changeAccountPassword).toHaveBeenCalledWith({ currentPassword: 'oldpass123', newPassword: '12345678' }));
+    expect(await screen.findByText('密码已修改，其他登录设备已自动下线。')).toBeInTheDocument();
+  });
+
+  it('lists active sessions and revokes single or all other devices', async () => {
+    api.listAccountSessions.mockResolvedValue([
+      { id: 'sess-cur', userAgent: 'Mac Chrome', clientIp: '10.0.0.1', createdAt: '2026-12-18T00:00:00Z', lastSeenAt: '2026-12-18T01:00:00Z', expiresAt: '2026-12-25T00:00:00Z', isCurrent: true },
+      { id: 'sess-2', userAgent: 'iPhone Safari', clientIp: '10.0.0.2', createdAt: '2026-12-18T00:00:00Z', lastSeenAt: '2026-12-18T01:00:00Z', expiresAt: '2026-12-25T00:00:00Z', isCurrent: false },
+      { id: 'sess-3', userAgent: 'Windows Edge', clientIp: '10.0.0.3', createdAt: '2026-12-18T00:00:00Z', lastSeenAt: '2026-12-18T01:00:00Z', expiresAt: '2026-12-25T00:00:00Z', isCurrent: false }
+    ]);
+    api.revokeAccountSession.mockResolvedValue(undefined);
+    api.revokeOtherAccountSessions.mockResolvedValue(undefined);
+
+    render(<AccountSettings user={{ id: '7', username: 'player', displayName: 'Player', role: 'user' }} authBusy={false} onSignOut={vi.fn()} />);
+    expect(await screen.findByText('共 3 台活跃设备。')).toBeInTheDocument();
+    expect(screen.getByText('iPhone Safari')).toBeInTheDocument();
+
+    const revokeButtons = screen.getAllByRole('button', { name: '下线' });
+    fireEvent.click(revokeButtons[0]);
+    await waitFor(() => expect(api.revokeAccountSession).toHaveBeenCalledWith('sess-2'));
+    expect(await screen.findByText('已下线该设备。')).toBeInTheDocument();
+    expect(screen.queryByText('iPhone Safari')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '退出所有其他设备' }));
+    await waitFor(() => expect(api.revokeOtherAccountSessions).toHaveBeenCalledOnce());
+    expect(await screen.findByText('已退出所有其他设备。')).toBeInTheDocument();
+    expect(screen.queryByText('Windows Edge')).not.toBeInTheDocument();
+    expect(screen.getByText('Mac Chrome')).toBeInTheDocument();
   });
 });

@@ -4619,3 +4619,149 @@ a.citation-source-card:hover {
   display: flex;
   gap: 8px;
 }
+
+/* Auth v2 Card & Account Session Management */
+.xlh-auth-card-v2 {
+  max-width: 440px;
+  width: 100%;
+  margin: 24px auto;
+  padding: 28px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.xlh-auth-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.xlh-auth-head h1 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.xlh-auth-sub {
+  margin: 3px 0 0;
+  font-size: 0.84rem;
+  color: #64748b;
+}
+
+.xlh-auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xlh-auth-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.xlh-pw-toggle {
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.xlh-auth-hint {
+  font-size: 0.78rem;
+}
+
+.xlh-auth-hint.ok {
+  color: #16a34a;
+}
+
+.xlh-auth-hint.taken {
+  color: #dc2626;
+}
+
+.xlh-auth-hint.checking {
+  color: #64748b;
+}
+
+.xlh-pw-strength {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.xlh-pw-bar {
+  width: 46px;
+  height: 5px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+
+.xlh-pw-strength.weak .xlh-pw-bar {
+  background: #ef4444;
+}
+
+.xlh-pw-strength.medium .xlh-pw-bar {
+  background: #f59e0b;
+}
+
+.xlh-pw-strength.strong .xlh-pw-bar {
+  background: #16a34a;
+}
+
+.xlh-account-bio {
+  margin: 6px 0 0;
+  color: #475569;
+  font-size: 0.88rem;
+}
+
+.xlh-sessions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.xlh-session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.xlh-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.xlh-session-row p {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: #64748b;
+  word-break: break-all;
+}
+
+.xlh-session-current-tag {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 0.76rem;
+  font-weight: 600;
+}

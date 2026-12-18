@@ -44,7 +44,18 @@ export type User = {
   id: string;
   username: string;
   displayName: string;
+  bio?: string;
   role: 'user' | 'admin';
+};
+
+export type AccountSession = {
+  id: string;
+  userAgent: string;
+  clientIp: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
 };
 
 export type InferredPreferences = {
@@ -328,6 +339,44 @@ export async function register(username: string, displayName: string, password: 
 
 export async function logout(): Promise<void> {
   await request('/api/auth/logout', { method: 'POST' });
+}
+
+export async function checkUsernameAvailable(
+  username: string,
+  signal?: AbortSignal
+): Promise<{ available: boolean; reason?: string }> {
+  const params = new URLSearchParams({ username });
+  return requestJSON<{ available: boolean; reason?: string }>(`/api/auth/username-available?${params}`, { signal });
+}
+
+export async function updateAccountProfile(input: { displayName: string; bio: string }): Promise<User> {
+  const result = await requestJSON<{ user: User }>('/api/account/profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+  return result.user;
+}
+
+export async function changeAccountPassword(input: { currentPassword: string; newPassword: string }): Promise<void> {
+  await request('/api/account/password', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+}
+
+export async function listAccountSessions(): Promise<AccountSession[]> {
+  const result = await requestJSON<{ items: AccountSession[] }>('/api/account/sessions');
+  return result.items ?? [];
+}
+
+export async function revokeAccountSession(id: string): Promise<void> {
+  await request(`/api/account/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function revokeOtherAccountSessions(): Promise<void> {
+  await request('/api/account/sessions/revoke-others', { method: 'POST' });
 }
 
 export async function getAssistantProfile(): Promise<AssistantProfile> {

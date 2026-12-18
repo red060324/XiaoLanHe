@@ -1,5 +1,6 @@
 import { FormEvent, KeyboardEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import AccountSettings from './components/AccountSettings';
+import AuthCard from './components/AuthCard';
 import AssistantDrawer, { CopilotContextHint } from './components/AssistantDrawer';
 import CommercePage, { createCommerceIdempotencyKeys } from './components/CommercePage';
 import CommunityPage from './components/CommunityPage';
@@ -1070,16 +1071,27 @@ export default function App() {
 
         {view === 'account' ? (
           <section className="page-stage auth-stage">
-            {user ? <AccountSettings user={user} authBusy={authBusy} onSignOut={() => void signOut()} /> : (
-              <form className="auth-card" aria-busy={authBusy} onSubmit={submitAuth}>
-                <h1>{authMode === 'login' ? '登录小蓝盒' : '注册小蓝盒'}</h1>
-                <label>用户名<input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required /></label>
-                {authMode === 'register' ? <label>显示名称<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required /></label> : null}
-                <label>密码<input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={8} maxLength={72} value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
-                <button type="submit" disabled={authBusy}>{authMode === 'login' ? '登录' : '创建账号'}</button>
-                <button className="text-button" type="button" disabled={authBusy} onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}>{authMode === 'login' ? '没有账号？立即注册' : '已有账号？返回登录'}</button>
-                {error ? <div className="error-banner" role="alert">{error}</div> : null}
-              </form>
+            {user ? (
+              <AccountSettings
+                user={user}
+                authBusy={authBusy}
+                onSignOut={() => void signOut()}
+                onUserUpdated={(updated) => setUser(updated)}
+              />
+            ) : (
+              <AuthCard
+                authMode={authMode}
+                authBusy={authBusy}
+                username={username}
+                displayName={displayName}
+                password={password}
+                error={error}
+                onUsernameChange={setUsername}
+                onDisplayNameChange={setDisplayName}
+                onPasswordChange={setPassword}
+                onToggleMode={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+                onSubmit={submitAuth}
+              />
             )}
           </section>
         ) : null}
