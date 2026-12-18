@@ -1,0 +1,11 @@
+{
+  "spec-reminder": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ".agents/scripts/spec_reminder_hook.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}
