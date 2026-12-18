@@ -1,6 +1,6 @@
 # WebFetch Raw-Page Cache, Singleflight & Chinese Game Terminology Localization
 
-- Status: `DRAFT`
+- Status: `DONE`
 - Owner: Red
 - Source: User request (2026-12-17) following live Deep Search E2E verification
 - Branch: `feat/webfetch-cache-and-zh-terms`

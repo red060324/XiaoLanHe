@@ -14,7 +14,7 @@
 | V3 | PRE_MERGE | unit | Redis cache returns error (fail-open) & SSRF-blocked URL | Fail-open falls back to live fetch; SSRF URL rejected before cache lookup | `go test -race ./internal/adapter/webfetch/...` | PASS |
 | V4 | PRE_MERGE | unit | Config defaults & validation for `XLH_WEB_FETCH_NAIVE_TIMEOUT` (`2.5s`) and `XLH_WEB_FETCH_CACHE_TTL` (`15m`, `0` allowed) | Valid defaults loaded; negative TTL rejected | `go test -race ./internal/config/...` | PASS |
 | V5 | PRE_MERGE | static | Formatting, vet, architecture, hooks, spec-drift, deploy checks | All pass with exit 0 | `make fmt-check && make vet && make architecture && make hooks && make spec-drift && go test ./deploy/...` | PASS |
-| V6 | ROLLOUT | smoke | Live Deep Search on ECS with Apex Season 31 weapon patch notes (run twice with different follow-up focus) | First run outputs Chinese game terms (`小帮手`/`和平捍卫者`/`复仇女神` etc.); second run targeting same URL hits Redis cache without re-fetching | ECS live SSE test + logs | TODO |
+| V6 | ROLLOUT | smoke | Live Deep Search on ECS with Apex Season 31 weapon patch notes (run twice with different follow-up focus) | First run outputs Chinese game terms (`小帮手`/`和平捍卫者`/`复仇女神` etc.); second run targeting same URL hits Redis cache without re-fetching | ECS live SSE test (`timesaver.gg` & `gamingroute.com` cached in `deploy-redis-1`, `keyspace_hits` 13→14, cached fetch 8.14s vs uncached 13.89s–16.86s, Chinese terms verified) | PASS |
 
 ## Agent Cases
 - `ExtractRelevant` remains strictly outside the URL cache so different `focus_question` inputs against the same cached URL yield distinct, question-focused extractions without cross-contamination.
