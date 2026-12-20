@@ -39,6 +39,17 @@ Never commit or push directly to master. Read-only work needs no branch
 or spec. See the [workflow guide](docs/reference/ai-coding-harness.md)
 for manual checks, optional adapters and troubleshooting.
 
+## Scope and review
+
+For new specs follow [Format 2](docs/reference/spec-quality.md). Preserve the
+user's original constraints and corrections. After investigation, establish
+scope before proposing acceptance criteria. For elevated Lite and Full use an
+independent reader who sees the user input before the proposal. Record a
+missing review honestly. File checks cannot establish human consent.
+See [research](skills/plugins/xiaolanhe/skills/xiaolanhe-research/SKILL.md),
+[independent review](skills/plugins/xiaolanhe/skills/xiaolanhe-spec-review/SKILL.md)
+and [testing](skills/plugins/xiaolanhe/skills/xiaolanhe-testing/SKILL.md).
+
 ## Hard Rules
 
 - Production code follows Clean Architecture's dependency rule.

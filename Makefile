@@ -37,14 +37,14 @@ architecture:
 	.hooks/check-architecture.sh
 
 spec-drift:
-	.hooks/check-spec-drift.sh $(BASE_REF)
+	python3 -IB .agents/scripts/spec_quality.py drift
 
 .PHONY: pr-check
 pr-check:
 	@command -v rg >/dev/null || { echo "ripgrep is required" >&2; exit 1; }
 	@git merge-base HEAD "$(BASE_REF)" >/dev/null || { echo "Missing or unrelated BASE_REF" >&2; exit 1; }
 	@bash -n deploy/check-lightrag-local.sh
-	$(MAKE) fmt-check vet hooks architecture spec-drift test web-test
+	$(MAKE) fmt-check vet hooks architecture spec-drift workflow-test test web-test
 
 verify: fmt-check vet test eval web-test hooks architecture postgres-static lightrag-static web-build
 
@@ -135,3 +135,20 @@ lightrag-lifecycle:
 .PHONY: agent-check
 agent-check:
 	@python3 -I .agents/scripts/spec_reminder.py check
+
+export BASE_REF
+.PHONY: spec-scope-check research-check spec-check spec-diff spec-review-check spec-archive workflow-test
+spec-scope-check:
+	@python3 -IB .agents/scripts/spec_quality.py scope
+research-check:
+	@python3 -IB .agents/scripts/spec_quality.py research
+spec-check:
+	@python3 -IB .agents/scripts/spec_quality.py check
+spec-diff:
+	@python3 -IB .agents/scripts/spec_quality.py diff
+spec-review-check:
+	@python3 -IB .agents/scripts/spec_quality.py review
+spec-archive:
+	@python3 -IB .agents/scripts/spec_quality.py archive
+workflow-test:
+	python3 -B -m unittest discover -s .agents/tests

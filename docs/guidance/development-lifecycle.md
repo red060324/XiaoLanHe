@@ -9,7 +9,10 @@ storage change, Agent change, or non-trivial refactor.
 request
   -> inspect and clarify
   -> short-lived branch from current master
+  -> record sources and investigate
+  -> independent scope reading for elevated Lite and Full
   -> draft spec and test plan
+  -> review by risk and resolve findings
   -> human approval
   -> implementation
   -> local verification
@@ -115,6 +118,10 @@ For rollout:
 - inspect logs, metrics and Agent traces
 - confirm rollback revision/procedure
 - record follow-up results in the spec report
+
+After rollout record the observed version and evidence. Preview the in-place
+receipt following [Format 2](../reference/spec-quality.md). Do not infer
+COMPLETE from a merge or trigger another deployment automatically.
 
 ## Fast Path
 

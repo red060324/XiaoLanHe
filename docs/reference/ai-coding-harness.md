@@ -22,7 +22,7 @@ AGENTS.md / ARCHITECTURE.md
 | `AGENTS.md`, `ARCHITECTURE.md` | Progressive repository context and stable boundaries |
 | `docs/guidance/development-lifecycle.md` | Requirement-to-rollout states and human gates |
 | `docs/guidance/spec-driven-development.md` and templates | Reviewable intent, design, tasks, tests and evidence |
-| `skills/plugins/xiaolanhe/` | One repository-owned repeatable feature workflow |
+| `skills/plugins/xiaolanhe/` | Feature workflow with research, independent review and testing skills |
 | `sync_repo_skills.py` | Install the checked-in Skill into a local agent directory |
 | `.hooks/` and `.pre-commit-config.yaml` | Text, link, placeholder, architecture and spec-drift checks |
 | `Makefile` | One command surface for people, agents and CI |

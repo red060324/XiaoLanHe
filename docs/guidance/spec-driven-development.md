@@ -3,6 +3,10 @@
 The spec set is the reviewed contract between product intent and implementation.
 It is maintained with the code, not written once and ignored.
 
+For new work follow [Format 2](../reference/spec-quality.md) for table
+schemas, evidence, approvals and review freshness. Existing historical
+specs may keep their original format.
+
 ## Spec Modes
 
 | Mode | Use when | Required artifacts |
@@ -10,9 +14,14 @@ It is maintained with the code, not written once and ignored.
 | Lite | Local behavior, known pattern, no public/storage/config/Agent/rollout risk | `spec.md`, `tasks.md`, `test-plan.md` |
 | Full | Cross-module work, architecture or Agent change, public API, storage, config, security or rollout risk | `spec.md`, `plan.md`, `tasks.md`, `test-plan.md` |
 
-Add only when needed:
+Add research.md and review.md for Full. Elevated Lite adds review.md.
+Ordinary Lite keeps research inline. At approval record the version and
+actual human response in review.md for all modes. Before READY record
+each executed check in report.md.
 
-- `research.md`: verified facts and alternatives
+Additional resources:
+
+- `evidence/`: sanitized supporting materials
 - `data-model.md`: entities, tables, indexes, retention and migration
 - `contracts/`: HTTP/SSE/provider examples or schemas
 - `report.md`: final evidence; required for full specs
@@ -77,7 +86,7 @@ For AI/Agent work, also include:
 
 ## `tasks.md`
 
-Every row has a class and evidence:
+Each task has a class and test IDs. Track execution separately in report.md by task and test ID.
 
 | Class | Meaning |
 |---|---|
