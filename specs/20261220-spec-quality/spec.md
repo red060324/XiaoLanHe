@@ -1,6 +1,6 @@
 # 小蓝盒开发流程升级 · 从用户原话到可验证交付
 
-- Status: VERIFYING
+- Status: READY
 - Mode: FULL
 - Owner: XiaoLanHe 维护者
 - Branch: codex/spec-quality-v2
