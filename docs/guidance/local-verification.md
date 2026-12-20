@@ -15,7 +15,7 @@ Run from the repository root. `Makefile` is the canonical command interface.
 | `make web-test` | Frontend Vitest behavior tests |
 | `make web-build` | TypeScript and Vite production build |
 | `make architecture` | Clean Architecture import boundary check |
-| `make spec-drift BASE_REF=origin/master` | Require spec/docs evidence for risky diffs |
+| `make spec-drift BASE_REF=origin/master` | Check the full change against a matching approved spec |
 | `make verify` | Normal local Go/frontend/architecture gate |
 | `make pr-check BASE_REF=origin/master` | Reproduce the GitHub Actions check job |
 | `make ci BASE_REF=origin/master` | Extended local suite including race tests, eval and production web build |
@@ -37,8 +37,9 @@ Install Go from go.mod, Node 22, ripgrep and the locked web dependencies
 (`npm --prefix frontend/xiaolanhe-web ci`). Fetch master and ensure Git has
 the merge base. Run `make pr-check BASE_REF=origin/master` on your branch.
 It runs formatting, vet, hooks, architecture, spec drift, Go tests and Vitest.
-The spec drift check looks for spec or durable documentation changes. Review
-approval remains a human decision.
+Run `make workflow-test` for offline workflow regression cases. These also run
+in pr-check. The [Format 2 checks](../reference/spec-quality.md) validate
+recorded evidence and versions. Review approval remains a human decision.
 
 The [ECS workflow](../../.github/workflows/deploy-ecs.yml) compares PRs to
 the base SHA, pushes to the previous master SHA and manual runs to HEAD^.

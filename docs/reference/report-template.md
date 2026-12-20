@@ -1,24 +1,14 @@
-# Delivery Report
+# 交付记录
 
-## Outcome
+|E|对象|状态|数量|证据|
+|---|---|---|---|---|
+|E1|T1|TODO|0|待执行|
+|E2|V1|TODO|0|待执行|
 
-## Acceptance Criteria
+## 变更与验证
 
-| Criterion | Final change | Evidence | Result |
-|---|---|---|---|
-| AC1 |  |  |  |
+记录基线、PR、提交版本、实际文件和 AC 映射。逐项列命令、执行数、结果及限制。补充交付时保留异常和重试历史。
 
-## Verification
+## 发布与风险
 
-| Gate | Command/environment | Executed evidence | Result |
-|---|---|---|---|
-| Local |  |  |  |
-| CI |  |  |  |
-| Integration |  |  |  |
-| Rollout |  |  |  |
-
-## Architecture And Debt
-
-## Rollout And Rollback
-
-## Skipped Checks And Residual Risk
+核对架构边界、保留债务、上线授权、部署版本、控制措施、回退及后续责任人。

@@ -11,6 +11,7 @@ Keep current rules here and feature history under `specs/`.
 | `guidance/public-deployment.md` | Public Docker/Render deployment, domain, backup and rollback |
 | `reference/readiness-checklist.md` | Review, merge and rollout checklist |
 | `reference/ai-coding-harness.md` | Public AI Coding execution chain |
+| [Format 2](reference/spec-quality.md) | Risk, source, independent review and archive |
 | `reference/spec-template.md` | Feature spec starter |
 | `reference/task-template.md` | Classified task starter |
 | `reference/test-plan-template.md` | Verification plan starter |

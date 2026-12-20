@@ -1,26 +1,7 @@
-# Test Plan
+# 验证计划
 
-## Scope And Environments
+|V|阶段|场景|环境|操作|断言|
+|---|---|---|---|---|---|
+|V1|PRE_MERGE|S1|浏览器实联|登录后发帖并查看详情|正文和独立话题分别显示|
 
-## Cases
-
-| ID | Class | Layer | Scenario | Expected result | Command/evidence | Status |
-|---|---|---|---|---|---|---|
-| V1 | PRE_MERGE | unit |  |  |  | TODO |
-| V2 | PRE_MERGE | static | architecture and spec gates | pass | `make verify` | TODO |
-| V3 | ROLLOUT | smoke |  |  |  | TODO |
-
-## Agent Cases
-
-Record deterministic fake-model/tool cases, stop conditions, cancellation,
-partial/all-source failure, budgets, citations, and any real-model rollout
-smoke. Delete this section when not applicable.
-
-## Not Applicable
-
-List relevant layers deliberately omitted and why.
-
-## Exit Criteria
-
-All PRE_MERGE cases pass and every skipped or blocked check has an owner and
-accepted risk.
+记录运行命令、夹具、失败恢复、明确排除的测试和原因。每条必测断言独立编号。

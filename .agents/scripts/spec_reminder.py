@@ -29,7 +29,7 @@ def metadata(text):
     fields = {}
     for line in header.splitlines():
         for field in line.split("·"):
-            match = re.fullmatch(r"\s*-?\s*(Status|Mode|Branch):\s*(\S+)\s*", field)
+            match = re.fullmatch(r"\s*-?\s*(Status|Mode|Branch|Format|Risk):\s*(\S+)\s*", field)
             if match:
                 fields.setdefault(match[1], []).append(match[2])
             elif line.startswith("状态 "):
@@ -110,6 +110,8 @@ def inspect_workflow():
         if folder.is_symlink() or not folder.is_dir():
             continue
         fields = metadata(read_doc(folder / "spec.md"))
+        if fields.get("Status") == "COMPLETE" and read_doc(folder / ".spec-receipt.json"):
+            continue
         if fields.get("Branch") == branch:
             candidates.append((folder, fields))
     if not candidates:
@@ -124,6 +126,13 @@ def inspect_workflow():
     required = ["tasks.md", "test-plan.md"]
     if mode == "FULL":
         required.append("plan.md")
+    modern = fields.get("Format") == "2"
+    if modern and mode == "FULL":
+        required.append("research.md")
+    if modern and (mode == "FULL" or fields.get("Risk") == "elevated" or status != "DRAFT"):
+        required.append("review.md")
+    if modern and status in ("READY", "ROLLOUT", "COMPLETE"):
+        required.append("report.md")
     missing = [name for name in required if not read_doc(folder / name)]
     if missing:
         return state(branch, "COMPLETE_SPEC", "规格缺少有效文件：" + "、".join(missing),
@@ -134,6 +143,8 @@ def inspect_workflow():
         "BLOCKED": "请先核对规格中的阻塞原因。",
         "DRAFT": "草案待评审，用户明确批准后再改生产代码。",
     }.get(status, "")
+    if modern:
+        message += " 请执行 make spec-check，并按风险核对调研、独立范围判断与评审版本。"
     return state(branch, ACTIONS[status], message, **info)
 
 
