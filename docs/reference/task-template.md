@@ -1,10 +1,7 @@
-# Tasks
+# 任务
 
-| ID | Class | Status | Task | Acceptance criteria | Evidence |
-|---|---|---|---|---|---|
-| T1 | PRE_MERGE | TODO |  | AC1 |  |
-| T2 | ROLLOUT | TODO |  | AC2 |  |
-| T3 | FOLLOW_UP | TODO |  |  | trigger and owner |
+|T|阶段|验收|断言|工作|
+|---|---|---|---|---|
+|T1|PRE_MERGE|AC1|V1|复用底部话题输入框|
 
-Statuses: `TODO`, `IN_PROGRESS`, `DONE`, or `BLOCKED`. Every incomplete
-PRE_MERGE row blocks READY.
+写明顺序、依赖及后续工作触发条件。实际进度单独写入报告。

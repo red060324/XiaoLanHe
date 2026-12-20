@@ -33,6 +33,20 @@ Never infer human permission from the JSON, a historical spec or a label.
 - Use the exact branch name and explicit Status and Mode in the spec header.
   Hooks are advisory. File presence or silence does not grant approval.
 
+## Research, scope and evidence
+
+Use the repository's docs/reference/spec-quality.md and Format 2 templates
+even if an older local copy of this Skill is installed. Follow
+[research](../xiaolanhe-research/SKILL.md), [review](../xiaolanhe-spec-review/SKILL.md)
+and [testing](../xiaolanhe-testing/SKILL.md) on the same revision.
+Record the corrected user input before choosing a solution. Ordinary Lite
+uses author counterexamples. Elevated Lite and Full require an independent
+scope reading before the reader sees the proposal. High risk Full needs
+independent research review before design. Keep unsupported proposals and
+unknowns out of delivery. Resolve blocking findings and recheck the same
+revision before handoff. Use SELF when independent review is unavailable
+and clearly mark the draft discussion-only.
+
 ## Spec Gate
 
 Create one authoritative `specs/YYYYMMDD-feature-name/` directory. Use the
