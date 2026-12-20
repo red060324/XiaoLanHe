@@ -399,6 +399,8 @@ func (h *HTTP) writeError(ctx context.Context, c *app.RequestContext, operation 
 		httpx.WriteError(c, consts.StatusUnauthorized, "unauthenticated", "authentication required", nil)
 	case errors.Is(err, community.ErrForbidden):
 		httpx.WriteError(c, consts.StatusForbidden, "forbidden", "permission denied", nil)
+	case errors.Is(err, community.ErrChannelUnavailable):
+		httpx.WriteError(c, consts.StatusNotFound, "channel_unavailable", "channel unavailable", nil)
 	case errors.Is(err, community.ErrGameNotFound):
 		httpx.WriteError(c, consts.StatusNotFound, "game_not_found", "game not found", nil)
 	case errors.Is(err, community.ErrNotFound):

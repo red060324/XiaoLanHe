@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
@@ -195,5 +196,19 @@ func TestCommunityV3AuthorizationAndInput(t *testing.T) {
 	}
 	if store.createdDraft.Content != "test #test" || len(store.createdDraft.Topics) != 1 || store.createdDraft.Topics[0] != "Test" {
 		t.Fatal(store.createdDraft)
+	}
+}
+
+func TestPostNotFoundCodes(t *testing.T) {
+	for err, code := range map[error]string{
+		community.ErrChannelUnavailable: "channel_unavailable",
+		community.ErrNotFound:           "not_found",
+		community.ErrGameNotFound:       "game_not_found",
+	} {
+		c := app.NewContext(0)
+		new(HTTP).writeError(context.Background(), c, "write", 0, err)
+		if c.Response.StatusCode() != 404 || !strings.Contains(string(c.Response.Body()), `"code":"`+code+`"`) {
+			t.Errorf("%v: %s", err, c.Response.Body())
+		}
 	}
 }

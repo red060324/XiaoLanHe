@@ -78,7 +78,6 @@ export default function PostComposerPage({
 }: Props) {
   const key = draftKey(user?.id);
   const initial = initialChannel || (initialGameId ? gameChannel(initialGameId, games) : undefined);
-  const [error, setError] = useState('');
   return (
     <section className="page-stage composer-page-stage" aria-label="创作中心">
       <div className="composer-page-header">
@@ -88,11 +87,6 @@ export default function PostComposerPage({
         </button>
         <h1>发布新帖</h1>
       </div>
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
       <PostEditor
         key={key}
         viewer={user?.id || null}
@@ -102,18 +96,13 @@ export default function PostComposerPage({
         cancel={onCancel}
         login={onRequireLogin}
         submit={async (data) => {
-          setError('');
+          const created = await createCommunityPost(data);
           try {
-            const created = await createCommunityPost(data);
-            try {
-              localStorage.removeItem(key);
-            } catch {
-              /* optional storage */
-            }
-            onPublished(created);
-          } catch (e) {
-            setError(e instanceof Error ? e.message : '发布失败，请重试');
+            localStorage.removeItem(key);
+          } catch {
+            /* optional storage */
           }
+          onPublished(created);
         }}
       />
     </section>
@@ -215,6 +204,7 @@ export function PostEditor({
       setPanel('topics');
       return;
     }
+    setWarning('');
     setBusy(true);
     try {
       await submit({
@@ -223,6 +213,13 @@ export function PostEditor({
         content: content.trim(),
         topics: final
       });
+    } catch (error) {
+      if (error instanceof Error && 'status' in error && error.status === 404 && 'code' in error &&
+          (error.code === 'channel_unavailable' || error.code === 'game_not_found')) {
+        setWarning('所选分区已不可用，请移除或更换后重试');
+      } else {
+        setWarning(error instanceof Error ? error.message : post ? '保存失败，请重试' : '发布失败，请重试');
+      }
     } finally {
       setBusy(false);
     }

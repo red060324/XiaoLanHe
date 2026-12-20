@@ -291,7 +291,7 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export class APIError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -299,20 +299,25 @@ export class APIError extends Error {
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(`${resolveApiBaseUrl()}${path}`, { credentials: 'include', ...init });
   if (!response.ok) {
-    throw new APIError(response.status, await responseErrorMessage(response, `请求失败（${response.status}）`));
+    throw await responseError(response, `请求失败（${response.status}）`);
   }
   return response;
 }
 
-async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
+async function responseError(response: Response, fallback: string): Promise<APIError> {
   const text = await response.text();
-  if (!text) return fallback;
   try {
-    const body = JSON.parse(text) as { error?: { message?: string } } | null;
-    return body?.error?.message ?? fallback;
+    const body = JSON.parse(text);
+    const { message, code } = body?.error ?? {};
+    return new APIError(response.status, typeof message === 'string' ? message : fallback,
+      typeof code === 'string' ? code : undefined);
   } catch {
-    return text;
+    return new APIError(response.status, text || fallback);
   }
+}
+
+async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
+  return (await responseError(response, fallback)).message;
 }
 
 export async function getMe(): Promise<User | null> {

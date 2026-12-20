@@ -358,3 +358,9 @@ describe('chat SSE streaming with deepSearch progress and citations', () => {
     expect(result.citations?.[0].domain).toBe('gamersky.com');
   });
 });
+
+it('preserves the channel error code alongside the server message', async () => {
+  const error = { code: 'channel_unavailable', message: 'channel unavailable' };
+  fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status: 404 }));
+  await expect(createCommunityPost({ title: '标题', content: '正文' })).rejects.toMatchObject({ status: 404, ...error });
+});

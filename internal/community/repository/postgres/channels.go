@@ -147,6 +147,9 @@ func replaceChannels(ctx context.Context, tx pgx.Tx, id int64, keys []string) er
 	}
 	for i, key := range keys {
 		g, o, err := lockChannel(ctx, tx, key)
+		if errors.Is(err, community.ErrNotFound) {
+			return community.ErrChannelUnavailable
+		}
 		if err != nil {
 			return err
 		}

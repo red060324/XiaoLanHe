@@ -317,36 +317,9 @@
   }
 }
 @media (max-width: 960px) {
-  .gpt-shell:has(.community-stage, .composer-page-stage) .topbar {
-    display: block;
-    padding: 10px 14px 5px;
-  }
-  .gpt-shell:has(.community-stage, .composer-page-stage) .topbar-inner {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 6px;
-  }
-  .gpt-shell:has(.community-stage, .composer-page-stage) .primary-navigation {
-    overflow-x: auto;
-    gap: 2px;
-  }
-  .gpt-shell:has(.community-stage, .composer-page-stage) .topbar-actions {
-    gap: 6px;
-    min-width: 0;
-    justify-content: flex-end;
-  }
-  .gpt-shell:has(.community-stage, .composer-page-stage) .account-entry {
-    min-width: 0;
-  }
-  .gpt-shell:has(.community-stage, .composer-page-stage) .account-entry > span:last-child {
+  .v3-editor .composer-mode-tab {
     white-space: nowrap;
-    text-overflow: ellipsis;
-    overflow: hidden;
-    max-width: 84px;
-  }
-  .gpt-shell:has(.community-stage, .composer-page-stage) .topbar-create-btn {
-    padding: 0 9px;
-    flex: none;
+    padding-inline: 5px;
   }
   .v3-editor > textarea {
     height: 26dvh;

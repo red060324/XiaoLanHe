@@ -231,7 +231,7 @@ export default function CommunityPage({
       setSelectedPost(updated);
       setEditingPost(false);
     } catch (requestError) {
-      if (isCurrentDetail(postId, generation, requestViewer)) setError(messageOf(requestError, '保存失败'));
+      if (isCurrentDetail(postId, generation, requestViewer)) throw requestError;
     } finally {
       if (isCurrentDetail(postId, generation, requestViewer)) setLoading(false);
     }

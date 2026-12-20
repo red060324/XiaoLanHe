@@ -15,11 +15,12 @@ import (
 )
 
 var (
-	ErrInvalidInput    = errors.New("invalid community input")
-	ErrUnauthenticated = auth.ErrUnauthenticated
-	ErrForbidden       = errors.New("community forbidden")
-	ErrNotFound        = errors.New("community content not found")
-	ErrGameNotFound    = errors.New("community game not found")
+	ErrInvalidInput       = errors.New("invalid community input")
+	ErrUnauthenticated    = auth.ErrUnauthenticated
+	ErrForbidden          = errors.New("community forbidden")
+	ErrNotFound           = errors.New("community content not found")
+	ErrChannelUnavailable = errors.New("community channel unavailable")
+	ErrGameNotFound       = errors.New("community game not found")
 )
 
 type Cursor struct {

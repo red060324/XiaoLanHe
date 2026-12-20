@@ -62,14 +62,44 @@ func TestCommunityUpgrade(t *testing.T) {
 	check(err)
 	short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	if pg.Migrate(short, pool, mig.Files, pg.MigrationOptions{}) == nil {
-		t.Fatal("migration succeeded under incompatible lock")
+	err = pg.Migrate(short, pool, mig.Files, pg.MigrationOptions{})
+	if err == nil || !errors.Is(short.Err(), context.DeadlineExceeded) {
+		t.Fatalf("expected migration deadline under incompatible lock, got %v", err)
 	}
+	t.Log("lock failure", err)
 	check(lock.Rollback(ctx))
-	check(pool.QueryRow(ctx, "select to_regclass('community_post_channel') is null and (select count(*)=3 from schema_migration)").Scan(&empty))
-	if !empty {
-		t.Fatal("migration did not roll back")
+	assertRollback := func() {
+		t.Helper()
+		observer, err := pgxpool.New(ctx, dsn)
+		check(err)
+		defer observer.Close()
+		var intact bool
+		check(observer.QueryRow(ctx, `select to_regclass('community_post_channel') is null
+			and to_regclass('official_channel') is null and (select count(*)=3 from schema_migration)
+			and (select count(*)=2 from community_post)
+			and exists(select from community_post where title='old' and content='text' and game_id=1)
+			and exists(select from community_post where title='chat' and content='text' and game_id is null)`).Scan(&intact))
+		if !intact {
+			t.Fatal("migration left partial data or changed old rows")
+		}
 	}
+	assertRollback()
+
+	// Inject a failure only in this in-memory copy after the real backfill.
+	const name = "004_community_channels.sql"
+	ddl, err := mig.Files.ReadFile(name)
+	check(err)
+	old[name] = &fstest.MapFile{Data: append(ddl, []byte(`
+		DO $$ DECLARE n int; BEGIN
+			SELECT count(*) INTO n FROM community_post_channel;
+			RAISE EXCEPTION 'test backfilled % rows', n;
+		END $$;`)...)}
+	err = pg.Migrate(ctx, pool, old, pg.MigrationOptions{})
+	if err == nil || !strings.Contains(err.Error(), "test backfilled 1 rows") {
+		t.Fatalf("expected failure after backfill, got %v", err)
+	}
+	t.Log("backfill failure", err)
+	assertRollback()
 	start := time.Now()
 	check(pg.Migrate(ctx, pool, mig.Files, pg.MigrationOptions{}))
 	t.Log("upgrade", time.Since(start))
@@ -219,7 +249,7 @@ func TestCommunityUpgrade(t *testing.T) {
 	check(e)
 	d.GameID = 1
 	d.ChannelKeys = []string{"game:1", c.Key}
-	if _, e = s.UpdatePost(ctx, p.ID, 1, d); !errors.Is(e, community.ErrNotFound) {
+	if _, e = s.UpdatePost(ctx, p.ID, 1, d); !errors.Is(e, community.ErrChannelUnavailable) {
 		t.Fatal(e)
 	}
 	updated, e = s.GetPost(ctx, p.ID, 1, false)

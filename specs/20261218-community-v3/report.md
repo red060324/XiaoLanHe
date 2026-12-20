@@ -1,49 +1,76 @@
-# 社区 V3 交付记录
+# 社区 V3 · 二次评审后的交付记录
 
-## 范围与依据
+[PR #16](https://github.com/red060324/XiaoLanHe/pull/16) 保持草稿。此次在 codex/community-v3 同步 233b4d7，延续[原版报告](https://github.com/red060324/XiaoLanHe/blob/a5caff865de13f08fa57859004b3c50b45d70ffc/specs/20261218-community-v3/report.md)。原版失败见[对照记录](evidence/reproduction.md)。[范围审批与复审](review.md)对应 [Spec](spec.md)、[方案](plan.md)、[任务](tasks.md)与[测试](test-plan.md)。
 
-| 项目 | 记录 |
-|---|---|
-| 规格与审批 | [spec.md](spec.md)，原型确认后已获实施授权，发布单独审批 |
-| 分支与 PR | codex/community-v3，基线 a5f9627，[草稿 PR #16](https://github.com/red060324/XiaoLanHe/pull/16)，最终提交号及检查记录以 PR 为准 |
-| 技术与数据契约 | [plan.md](plan.md) 的 HTTP、存储、权限与回退章节，迁移 004，不引入新服务和配置项 |
-| 开发和验证 | [tasks.md](tasks.md)、[test-plan.md](test-plan.md)，T7 / V9 阻塞 |
+## 逐项核对
 
-## 验收映射
+每项数量按验收组、样本或组合记录，同一脚本可为多项提供证据，不累加为用例总数。V12 的结果只覆盖跨会话，不代表已实测两台物理设备。
 
-| 范围 | 实现 | 证据 |
-|---|---|---|
-| AC1、AC2 | CommunityPage、ChannelPicker、lib/api，左栏和发现面板独立查询，支持搜索、关注、精华、话题与收藏 | V5、V6、V8，30 款游戏中的第 29 款通过别名可查，35 个分区分 5 页核对，慢响应不会覆盖新结果 |
-| AC3 | AccountSettings、ChannelPicker、community 目录接口和 PostgreSQL，游戏复用名称和封面，管理员维护官方配置 | V1–V4、V6，游客、非管理员、跨站请求和恶意图标地址测试。并发关注及取消后从数据库重新查询 |
-| AC4、AC5 | App、PostComposerPage 的共用编辑器、帖子请求和领域校验，话题仅取显式输入 | V1、V2、V7、V8。测试输入法合成、改名、移除、提交失败和旧草稿恢复。正文 test #test 与独立话题分别断言 |
-| AC6、AC7 | 004、community 普通列表及三路召回，旧 gameId 映射首个游戏，推荐翻页携带已返回 ID，兼容旧偏移游标 | V2–V5。双分区共用帖子 ID，隐藏帖不计，旧客户端冲突拒绝，编辑失败回滚，禁用分区保留原关联。向量异常和无缓存降级测试 |
+|E|对象|状态|数量|证据|
+|---|---|---|---|---|
+|E1|V1|PASS|2|flow 和 discovery 实联，32 款游戏，老头环、XKABC、零帖、清空搜索和库内筛选互不影响|
+|E2|T1|DONE|1|AC1 对照 V1，结果见上行|
+|E3|V2|PASS|3|热门空态入口、七日参与人数对照、九天前和隐藏帖排除、关注仍上榜，结合渠道数据库测试|
+|E4|T2|DONE|1|AC2 对照 V2，结果见上行|
+|E5|V3|PASS|4|flow、posts、featured、social 的两种视口与关键词、话题、精华、收藏、排序，ChannelPicker 延迟返回单测|
+|E6|T3|DONE|1|AC3 对照 V3，结果见上行|
+|E7|V4|PASS|4|discovery 验证目录改名、坏封面首字、普通账号403和非法图标400。admin 验证新建、改名、停用和持久化|
+|E8|T4|DONE|1|AC4 对照 V4，结果见上行|
+|E9|V5|PASS|3|admin 修改顺序刷新，flow 共存官方和自建项，posts 无分类发布|
+|E10|T5|DONE|1|AC5 对照 V5，结果见上行|
+|E11|V6|PASS|2|posts 两个零分区样本均在全部讨论可见，SQL 关联数为零，boundaries 拒绝空标题和正文|
+|E12|T6|DONE|1|AC6 对照 V6，结果见上行|
+|E13|V7|PASS|4|flow 分区预选与第三项禁选，extra 游戏详情预选移除，edit 清空，boundaries 拒绝重复|
+|E14|T7|DONE|1|AC7 对照 V7，结果见上行|
+|E15|V8|PASS|5|extra 在列表与详情逐次验证无、test、改名、移除、重加 test，正文 test #test 未变|
+|E16|T8|DONE|1|AC8 对照 V8，结果见上行|
+|E17|V9|PASS|3|PostComposerPage 输入法和回车单测，boundaries 检查24及25字、5及6项、井号与重复|
+|E18|T9|DONE|1|AC9 对照 V9，结果见上行|
+|E19|V10|PASS|3|guest 游客登录恢复及同浏览器换号，social 非作者拒绝，旧草稿恢复 Vitest 通过|
+|E20|T10|DONE|1|AC10 对照 V10，结果见上行|
+|E21|V11|PASS|24|navigation 六个宽度分别核对新建、编辑及两类预览无悬浮按钮，退出恢复。App 测试核对抽屉|
+|E22|T11|DONE|1|AC11 对照 V11，结果见上行|
+|E23|V12|PASS|2|flow 同账号独立浏览器上下文读关注，edit 取消后另一会话同步。未使用两台物理设备|
+|E24|T12|DONE|1|AC12 对照 V12，结果见上行|
+|E25|V13|PASS|7|multi 两分区两游戏详情、旧 gameId、最新、推荐、先收藏后查，逐流目标出现一次。social 评论跨会话，数据库计数一致|
+|E26|T13|DONE|1|AC13 对照 V13，结果见上行|
+|E27|V14|PASS|4|旧 gameId 新建、同值更新双关联保留、改首游戏409、缺省及清空，SQL 投影差异为零|
+|E28|T14|DONE|1|AC14 对照 V14，结果见上行|
+|E29|V15|PASS|2|make postgres-live 空库双启动，TestCommunityUpgrade 从003升级两次，有游戏与空游戏逐帖对照|
+|E30|T15|DONE|1|AC15 对照 V15，结果见上行|
+|E31|V16|PASS|2|TestCommunityUpgrade 持锁超时与已回填1行后注入错误，分别独立连接查旧帖及版本，原始004重试成功|
+|E32|T16|DONE|1|AC16 对照 V16，结果见上行|
+|E33|V17|PASS|1|隔离临时库先停新版，旧版数据库角色仅读社区表，GET 读到首游戏，恢复新版后两条关联及正文完整|
+|E34|T17|DONE|1|AC17 对照 V17，结果见上行|
+|E35|V18|PASS|24|navigation 四个页面各6宽度真实点击，等待社区列表或空态，无品牌绕行，文档不超请求宽度|
+|E36|T18|DONE|1|AC18 对照 V18，结果见上行|
+|E37|V19|PASS|2|disabled 在新建和编辑时分别停用，404 channel_unavailable，输入保留、失败无残留、错误移除、重试成功|
+|E38|T19|DONE|1|AC19 对照 V19，结果见上行|
+|E39|V20|PASS|5|multi 首游戏及旧 gameId 返回 game_not_found，第二项 channel_unavailable，缺帖 not_found。extra 停用游戏实测及旧官方归属保留，Vitest 网络错误不误报|
+|E40|T20|DONE|1|AC20 对照 V20，结果见上行|
+|E41|V21|PASS|24|navigation 六档宽度四种编辑状态测文本行框、容器宽度与页面溢出，详情编辑保存成功|
+|E42|T21|DONE|1|AC21 对照 V21，结果见上行|
+|E43|V22|PASS|5|Go 竞态、并发关注和取消、向量失败降级、HTTP 权限与跨站、离线 eval，实联数据库五项差异为零|
+|E44|T22|DONE|1|AC22 对照 V22，结果见上行|
+|E45|V23|BLOCKED|0|部署声明更新 xiaolanhe 单服务，不能证明实际环境无其他写入方，也未取得生产备份及恢复证据。禁止据此发布|
+|E46|T23|BLOCKED|0|AC23 对照 V23，缺生产证据|
+|E47|V24|TODO|0|合并及发布尚未授权，未运行生产探针或迁移|
+|E48|T24|TODO|0|AC24 对照 V24，待另行授权|
 
-## 验证与限制
+## 验证过程
 
-- 已执行 make pr-check BASE_REF=origin/master。格式、vet、架构、文档、Spec 漂移、Go 测试和前端 11 个文件 113 项通过。独立生产构建入口 298542 / 512000 字节，Vite 提示已有大型懒加载块。测试环境有既有 canvas 未实现提示。
-- Chrome 在本地生产构建上用拦截的接口数据走通搜索、选择游戏与官方分区、正文与话题分离、发布与返回。1240 和 375 宽度无横向溢出。未写线上数据。Hertz 请求和存储另行测试，未以生产账号联调。
-- 使用两个独立空库测试 PostgreSQL 17、vector 和 pg_trgm。make postgres-live 完整迁移两次，另以 XLH_COMMUNITY_EMPTY_TEST_DSN 指向专用空库运行 go test -race -count=1 ./internal/community/... ./migrations/postgres/...。覆盖 003 升级、并发锁超时回滚、旧帖核对和重复迁移。测试会写入样例，请勿使用共享库。库已关闭。
-- make verify、make ci BASE_REF=origin/master 都在已有 LightRAG fence 权限断言失败。macOS 实际 02750，测试期望 0750。Go 普通和竞态测试、离线 eval、前端测试通过。同组 190 项在只读挂载、断网、普通 UID/GID 的 Linux 容器通过。保留原断言，不修改 deploy 或工作流。
-- 变更没有新增助手写权限、外部模型调用或生产夹具。新接口沿用 Origin 与角色中间件。运行时检查 HTTP 错误类别、迁移失败、查询延迟与推荐降级，不输出正文或凭据。
+- 初始 a5caff8 在登录后助手和游戏库的 375、390 宽度共四处无法点击，详情编辑文字断行，失效分区提示英文。修改前新增的前端断言四项失败。修改后 API 和创作页定向 32/32 通过，前端全量 119/119 通过。生产入口 298906/512000 字节。保留 Vite 大型懒加载块与 jsdom canvas 提示。
+- 真实社区 HTTP、Chrome、本机 PostgreSQL 17 及 Redis。12 组检查 117 项，另两次独立环境补测 9 和 8 项，不重复计算这两次环境的注册准备。包含重复登录，未用真机。375、390、768、960、961、1240 各实际点击四页社区入口。原始结果按组为 setup 9，admin 7，flow 11，posts 8，social 10，featured 4，edit 6，guest 5，disabled 8，boundaries 6，navigation 30，multi 13。查询孤立行、首游戏投影、评论、收藏、点赞的差异均为零。模型及知识服务使用本地桩，测试环境未开启秒杀和真实知识服务，管理页对应 404、502 不作为业务验收。
+- 在两个新建空库中运行 make postgres-live 与带 XLH_COMMUNITY_EMPTY_TEST_DSN 的 go test -v -race -count=1 ./internal/community/... ./migrations/postgres/...。六个包通过。锁冲突报 context deadline exceeded，临时 004 副本在回填后报告 test backfilled 1 rows，两个场景分别验证事务回滚。未修改生产 SQL。
+- V17 使用本地编译的同一代码版本执行切换，未实际替换线上镜像。旧版 233b4d7 二进制 SHA-256 为 08df48c14a79f64d3880661a77453c7675a661e673d03f4342a3465725e21076。新版二进制 SHA-256 为 975453de5fc7fdcad01fa616ef699a6aa07d7653754274a081aea9e11db09ccd。先停止新版，旧版角色只有社区表读取权，旧服务读到游戏1，恢复新版后依次读到 game:1 和 game:2，正文相同。
 
-## 补充复验
+## 差异与发布
 
-- [首轮 GitHub 检查](https://github.com/red060324/XiaoLanHe/actions/runs/50283346730)通过，镜像和部署均跳过。提交时 pre-commit 拆分多批路径使部分批次无法看到规格，串行执行全部五项检查通过。
-- 隔离 Hertz 路由连接实际 PostgreSQL，两个模拟登录会话使用同一用户。Redis 地址指定为不可用的本地套接字。关注、跨会话读取、发双分区帖、三种列表、话题查询、管理员写入和旧版冲突共 10 个请求均符合预期。未使用真实用户凭据。
-- PostgreSQL 17 中生成 5 万条测试帖，4 万条有游戏，004 迁移后正好 4 万条关联，涉及 4 万个不同帖子。以单个稀疏游戏分区查最新 20 个帖子 ID 作对照，原计划按 post_id 查找 49886 次。新增 post_channel_scope 后命中 50 条候选，EXPLAIN ANALYZE 执行时间从 40.885 ms 降至 0.215 ms。此为两次本机合成样本测量，不含规划时间，不代表完整接口或生产延迟。最终迁移已重新通过隔离升级、空库和竞态测试。
+- AC1–AC13、AC18、AC21 映射到 App、CommunityPage、ChannelPicker、AccountSettings、PostComposerPage、样式与 Web 测试。AC14–AC17、AC19–AC22 映射到 community 领域、服务、HTTP、Presenter、PostgreSQL、004、客户端错误解析与测试。相对主干共29个业务及测试文件，其余为此规格。无新中间件、付费调用或助手写入能力。
+- AC23、AC24 尚未完成。维护者需在发布前核对可恢复备份、旧写入端及实际迁移预算。旧版保护性回退保留关系表并限制写入。未取得合并和部署许可，不在生产验证写入。
 
-## 风险及决定
+## 原 V9 复测与交接
 
-| 风险 | 负责人 | 处置 |
-|---|---|---|
-| V9 未全绿 | 项目维护者 | 保持草稿，复核平台差异和远端检查 |
-| 旧草稿没有归属信息 | 社区维护者 | 首次打开时迁入当前浏览者的本机草稿。新草稿按账号隔离。共享设备上需留意旧数据 |
-| 上线时旧版本并发写入、真实数据规模和回退 | 发布负责人 | 发布前确认备份与写入方，核对迁移耗时和旧帖关联。异常时保留 004，不删表，按方案保护写入并回退应用。未做线上切换或旧镜像演练 |
-
-可评审，暂不合并或部署。真实生产规模、跨设备登录和旧镜像回退尚未实测。后续按 T8 核对 healthz、readyz、分区、旧帖和关键指标。
-
-## AC8 创作时隐藏助手
-
-新建、编辑和 Markdown 预览不挂载助手入口或抽屉。退出后恢复入口，导航及评论输入保留。新增两条 App 测试，修改前均复现，修改后通过。一次全量执行出现登录测试超时，限制为两个 worker 后 115 项全部通过。生产构建入口 298653 / 512000 字节。
-
-V11 在 Chrome 模拟触摸环境中使用隔离接口数据，检查 375、960、961、1240 像素下的新建、编辑和各自的预览，共 16 种组合，均未渲染悬浮按钮及抽屉。返回社区、取消和保存后入口恢复。未做真机测试。原 V9 阻塞不变。
+- make pr-check BASE_REF=origin/master 通过，含格式、vet、架构、漂移、流程 24 项、Go 56 个有测试包和前端 119 项。git diff --check、make spec-check 与严格评审检查通过，最终远端检查以 PR 提交版本为准。
+- macOS 默认临时目录下 make verify、make ci BASE_REF=origin/master 均在 LightRAG 的目录断言失败，实际 02750，期望 0750。独立运行同一个测试曾通过。用 mktemp -d /private/tmp/xlh-checks-XXXXXX 建立独立 TMPDIR 后在相同代码上从头执行上述两个完整目标均通过，含离线 eval、权限组 190/190、全仓竞态和生产构建。未修改断言或过滤用例。复测通过不证明默认目录差异已永久消失。
+- 状态 VERIFYING。合并前保留 T23 阻塞和 T24 待办。实际终端覆盖为 Chrome 触摸模拟与跨会话验证，未验证物理设备差异。需要真实备份可恢复的记录和旧服务写入范围证据。没有代为停写、备份、迁移或发布。

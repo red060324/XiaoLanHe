@@ -170,3 +170,19 @@ it('migrates the legacy game without applying a new entry game or sharing across
   expect(screen.queryByLabelText('移除分区游戏 29')).toBeNull();
   localStorage.clear();
 });
+
+it.each(['channel_unavailable', 'game_not_found', 'not_found'])('recovers from a %s without losing input', async (code) => {
+  localStorage.clear();
+  api.createCommunityPost.mockRejectedValueOnce(Object.assign(new Error('server message'), { status: 404, code }));
+  render(<PostComposerPage user={user} games={[{ id: '3', slug: 'apex', name: 'Apex', summary: '', owned: false }]}
+    initialGameId="3" onRequireLogin={vi.fn()} onCancel={vi.fn()} onPublished={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('帖子标题'), { target: { value: '游戏' } });
+  fireEvent.change(screen.getByLabelText('正文内容'), { target: { value: '正文 #test' } });
+  fireEvent.click(screen.getByText('发布帖子'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    code === 'not_found' ? 'server message' : '所选分区已不可用，请移除或更换后重试'
+  );
+  expect(screen.getByLabelText('正文内容')).toHaveValue('正文 #test');
+  fireEvent.click(screen.getByLabelText('移除分区Apex'));
+  expect(screen.queryByRole('alert')).toBeNull();
+});
