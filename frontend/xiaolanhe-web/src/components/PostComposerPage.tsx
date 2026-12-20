@@ -1,345 +1,421 @@
-import { FormEvent, KeyboardEvent, useEffect, useState } from 'react';
-import { CommunityPost, Game, User, createCommunityPost } from '../lib/api';
+import { FormEvent, useEffect, useRef, useState } from 'react';
+import { Channel, CommunityPost, Game, User, createCommunityPost } from '../lib/api';
 import { SafeMarkdown } from '../lib/markdown';
 import { IconArrowLeft } from './ui/primitives';
+import { ChannelPicker, ChannelIcon, useTopics } from './ChannelPicker';
 
-export const PRESET_TOPICS = ['攻略心得', '评测避坑', '版本讨论', '求助问答', '组队交友'] as const;
-const MAX_TOPICS = 5;
-const DRAFT_STORAGE_KEY = 'xlh_post_draft_v1';
-
-type SavedDraft = {
-  gameId: string;
-  title: string;
-  content: string;
-  topics: string[];
-};
-
-function loadDraft(): SavedDraft | null {
-  try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedDraft>;
-    return {
-      gameId: typeof parsed.gameId === 'string' ? parsed.gameId : '',
-      title: typeof parsed.title === 'string' ? parsed.title : '',
-      content: typeof parsed.content === 'string' ? parsed.content : '',
-      topics: Array.isArray(parsed.topics) ? parsed.topics.filter((t): t is string => typeof t === 'string') : []
-    };
-  } catch {
-    return null;
-  }
-}
-
-function clearSavedDraft() {
-  try {
-    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
-}
-
+type Draft = { channels: Channel[]; title: string; content: string; topics: string[]; pending: string };
+export type PostInput = { channelKeys: string[]; title: string; content: string; topics: string[] };
 type Props = {
   user: User | null;
   games: Game[];
   initialGameId?: string;
+  initialChannel?: Channel;
   onRequireLogin: () => void;
   onCancel: () => void;
   onPublished: (post: CommunityPost) => void;
 };
+const legacyKey = 'xlh_post_draft_v1';
+const draftKey = (id?: string) => 'xlh_post_draft_v3:' + (id || 'guest');
 
-function normalizeTopicInput(raw: string): string {
-  return raw.trim().replace(/^[#＃]+/, '').trim().slice(0, 24);
+export function resumeGuestDraft(id: string) {
+  try {
+    const guest = localStorage.getItem(draftKey());
+    if (guest && !localStorage.getItem(draftKey(id))) {
+      localStorage.setItem(draftKey(id), guest);
+      localStorage.removeItem(draftKey());
+    }
+  } catch {
+    /* Storage may be disabled. */
+  }
+}
+
+function gameChannel(id: string, games: Game[]): Channel {
+  const game = games.find((g) => g.id === id);
+  return {
+    key: 'game:' + id,
+    kind: 'game',
+    name: game?.name || '游戏 ' + id,
+    iconUrl: game?.coverUrl || '',
+    enabled: true,
+    followed: false,
+    postCount: 0,
+    replyCount: 0
+  };
+}
+function restore(key: string, games: Game[], initial?: Channel): Draft {
+  const empty = { title: '', content: '', channels: initial ? [initial] : [], topics: [], pending: '' };
+  try {
+    const raw = localStorage.getItem(key) || localStorage.getItem(legacyKey);
+    if (!raw) return empty;
+    const data = JSON.parse(raw);
+    return {
+      title: typeof data.title === 'string' ? data.title : '',
+      content: typeof data.content === 'string' ? data.content : '',
+      channels: Array.isArray(data.channels)
+        ? data.channels
+            .filter((c: Channel) => c && /^(game|official):[1-9]\d*$/.test(c.key) && typeof c.name === 'string')
+            .slice(0, 2)
+        : data.gameId
+          ? [gameChannel(data.gameId, games)]
+          : [],
+      topics: Array.isArray(data.topics) ? data.topics.filter((t: unknown) => typeof t === 'string') : [],
+      pending: typeof data.pending === 'string' ? data.pending : ''
+    };
+  } catch {
+    return empty;
+  }
 }
 
 export default function PostComposerPage({
   user,
   games,
-  initialGameId = '',
+  initialGameId,
+  initialChannel,
   onRequireLogin,
   onCancel,
   onPublished
 }: Props) {
-  const savedDraft = loadDraft();
-  const [gameId, setGameId] = useState(initialGameId || savedDraft?.gameId || '');
-  const [title, setTitle] = useState(savedDraft?.title || '');
-  const [content, setContent] = useState(savedDraft?.content || '');
-  const [topics, setTopics] = useState<string[]>(savedDraft?.topics || []);
-  const [customTopic, setCustomTopic] = useState('');
-  const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      if (!title.trim() && !content.trim() && topics.length === 0) {
-        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-        return;
-      }
-      window.localStorage.setItem(
-        DRAFT_STORAGE_KEY,
-        JSON.stringify({ gameId, title, content, topics } satisfies SavedDraft)
-      );
-    } catch {
-      // ignore quota/private mode errors
-    }
-  }, [gameId, title, content, topics]);
-
-  function handleClearDraft() {
-    setTitle('');
-    setContent('');
-    setTopics([]);
-    setCustomTopic('');
-    setEditorMode('edit');
-    clearSavedDraft();
-  }
-
-  function addTopic(raw: string) {
-    const clean = normalizeTopicInput(raw);
-    if (!clean) return;
-    setTopics((current) => {
-      if (current.some((item) => item.toLowerCase() === clean.toLowerCase())) return current;
-      if (current.length >= MAX_TOPICS) return current;
-      return [...current, clean];
-    });
-  }
-
-  function togglePresetTopic(topic: string) {
-    setTopics((current) => {
-      if (current.some((item) => item.toLowerCase() === topic.toLowerCase())) {
-        return current.filter((item) => item.toLowerCase() !== topic.toLowerCase());
-      }
-      if (current.length >= MAX_TOPICS) return current;
-      return [...current, topic];
-    });
-  }
-
-  function removeTopic(topic: string) {
-    setTopics((current) => current.filter((item) => item !== topic));
-  }
-
-  function handleCustomTopicKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Enter' || event.key === ',') {
-      event.preventDefault();
-      if (customTopic.trim()) {
-        addTopic(customTopic);
-        setCustomTopic('');
-      }
-    }
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!user) {
-      onRequireLogin();
-      return;
-    }
-    const finalTopics = [...topics];
-    const pendingCustom = normalizeTopicInput(customTopic);
-    if (pendingCustom && !finalTopics.some((t) => t.toLowerCase() === pendingCustom.toLowerCase()) && finalTopics.length < MAX_TOPICS) {
-      finalTopics.push(pendingCustom);
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const created = await createCommunityPost({
-        gameId: gameId || undefined,
-        title: title.trim(),
-        content: content.trim(),
-        topics: finalTopics
-      });
-      clearSavedDraft();
-      onPublished(created);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : '发布失败，请稍后重试');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
+  const key = draftKey(user?.id);
+  const initial = initialChannel || (initialGameId ? gameChannel(initialGameId, games) : undefined);
   return (
     <section className="page-stage composer-page-stage" aria-label="创作中心">
       <div className="composer-page-header">
         <button className="xlh-back-link" type="button" onClick={onCancel}>
           <IconArrowLeft />
-          <span>返回社区</span>
+          返回社区
         </button>
-        <div>
-          <h1>发布新帖</h1>
-          <p>分享游戏攻略、版本心得或避坑评测，带上话题更容易被同好看到。</p>
-        </div>
+        <h1>发布新帖</h1>
       </div>
+      <PostEditor
+        key={key}
+        viewer={user?.id || null}
+        games={games}
+        storageKey={key}
+        initial={initial}
+        cancel={onCancel}
+        login={onRequireLogin}
+        submit={async (data) => {
+          const created = await createCommunityPost(data);
+          try {
+            localStorage.removeItem(key);
+          } catch {
+            /* optional storage */
+          }
+          onPublished(created);
+        }}
+      />
+    </section>
+  );
+}
 
-      {!user ? (
-        <div className="composer-login-prompt">
-          <p>登录后即可发布帖子并参与社区讨论。</p>
-          <button className="primary-cta" type="button" onClick={onRequireLogin}>
-            前往登录 / 注册
+function clean(raw: string) {
+  return raw.replace(/^[\s#＃]+|[\s#＃]+$/gu, '');
+}
+export function PostEditor({
+  post,
+  viewer,
+  games,
+  storageKey,
+  initial,
+  cancel,
+  login,
+  submit
+}: {
+  post?: CommunityPost;
+  viewer: string | null;
+  games: Game[];
+  storageKey?: string;
+  initial?: Channel;
+  cancel: () => void;
+  login: () => void;
+  submit: (data: PostInput) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<Draft>(() =>
+    post
+      ? {
+          title: post.title,
+          content: post.content,
+          pending: '',
+          topics: post.topics ?? [],
+          channels: post.channels ?? (post.game ? [gameChannel(post.game.id, games)] : [])
+        }
+      : restore(storageKey!, games, initial)
+  );
+  const { title, content, topics, pending, channels } = draft;
+  const [panel, setPanel] = useState<'channels' | 'topics' | ''>(pending ? 'topics' : '');
+  const [editing, setEditing] = useState<number | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [warning, setWarning] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const suggestions = useTopics(clean(pending), '', panel === 'topics');
+  function change(values: Partial<Draft>) {
+    setDraft((prev) => ({ ...prev, ...values }));
+    setWarning('');
+  }
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      if (title || content || topics.length || pending) localStorage.setItem(storageKey, JSON.stringify(draft));
+      else localStorage.removeItem(storageKey);
+      localStorage.removeItem(legacyKey);
+    } catch {
+      /* Keep editing in memory. */
+    }
+  }, [draft, storageKey]);
+  function withTopic(raw: string) {
+    const name = clean(raw);
+    if (!name || Array.from(name).length > 24 || /\p{Cc}/u.test(name)) {
+      setWarning('话题名需为 1 至 24 个字');
+      return;
+    }
+    if (topics.some((t, i) => i !== editing && t.toLowerCase() === name.toLowerCase())) {
+      setWarning('已添加这个话题');
+      return;
+    }
+    if (editing === null && topics.length >= 5) {
+      setWarning('最多添加 5 个话题');
+      return;
+    }
+    return editing === null ? [...topics, name] : topics.map((t, i) => (i === editing ? name : t));
+  }
+  function add(raw: string) {
+    const next = withTopic(raw);
+    if (next) {
+      change({ topics: next, pending: '' });
+      setEditing(null);
+      input.current?.focus();
+    }
+  }
+  async function publish(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (!viewer) {
+      login();
+      return;
+    }
+    if (!title.trim() || !content.trim()) {
+      setWarning('请填写标题和正文');
+      return;
+    }
+    const final = pending.trim() ? withTopic(pending) : topics;
+    if (!final) {
+      setPanel('topics');
+      return;
+    }
+    setWarning('');
+    setBusy(true);
+    try {
+      await submit({
+        channelKeys: channels.map((c) => c.key),
+        title: title.trim(),
+        content: content.trim(),
+        topics: final
+      });
+    } catch (error) {
+      if (error instanceof Error && 'status' in error && error.status === 404 && 'code' in error &&
+          (error.code === 'channel_unavailable' || error.code === 'game_not_found')) {
+        setWarning('所选分区已不可用，请移除或更换后重试');
+      } else {
+        setWarning(error instanceof Error ? error.message : post ? '保存失败，请重试' : '发布失败，请重试');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="composer-studio-card v3-editor" onSubmit={publish}>
+      <input
+        aria-label="帖子标题"
+        placeholder="填写标题"
+        value={title}
+        onChange={(e) => change({ title: e.target.value })}
+        maxLength={160}
+        required
+      />
+      <div className="composer-field-label-row">
+        <div className="composer-mode-tabs" role="tablist" aria-label="正文编辑模式">
+          {['编辑（支持 Markdown）', '预览效果'].map((label, i) => (
+            <button
+              key={label}
+              type="button"
+              role="tab"
+              aria-selected={preview === !!i}
+              className={'composer-mode-tab ' + (preview === !!i ? 'active' : '')}
+              onClick={() => setPreview(!!i)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <small>{content.length} / 10000</small>
+      </div>
+      {preview ? (
+        <div className="composer-preview-box" data-testid="composer-markdown-preview">
+          <SafeMarkdown content={content} />
+        </div>
+      ) : (
+        <textarea
+          aria-label="正文内容"
+          rows={10}
+          value={content}
+          placeholder="分享你的游戏体验…"
+          onChange={(e) => change({ content: e.target.value })}
+          maxLength={10000}
+          required
+        />
+      )}
+      <div className="v3-tools">
+        <button type="button" aria-expanded={panel === 'channels'} onClick={() => setPanel('channels')}>
+          选择分区
+        </button>
+        <button
+          type="button"
+          aria-expanded={panel === 'topics'}
+          onClick={() => setPanel(panel === 'topics' ? '' : 'topics')}
+        >
+          添加话题
+        </button>
+        {channels.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            aria-label={'移除分区' + c.name}
+            onClick={() => change({ channels: channels.filter((x) => x.key !== c.key) })}
+          >
+            <ChannelIcon item={c} />
+            {c.name} ×
           </button>
-        </div>
-      ) : null}
-
-      <form className="composer-studio-card" onSubmit={handleSubmit}>
-        <div className="composer-field-row">
-          <label className="composer-field">
-            <span>关联游戏</span>
-            <select value={gameId} onChange={(event) => setGameId(event.target.value)}>
-              <option value="">综合讨论</option>
-              {games.map((game) => (
-                <option key={game.id} value={game.id}>
-                  {game.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <label className="composer-field">
-          <span>帖子标题</span>
-          <input
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            maxLength={160}
-            placeholder="例如：《黑神话：悟空》第三回隐藏支线完整流程"
-            required
-          />
-        </label>
-
-        <div className="composer-field">
-          <div className="composer-field-label-row">
-            <span>选择话题（最多 {MAX_TOPICS} 个）</span>
-            <small>{topics.length}/{MAX_TOPICS}</small>
-          </div>
-          <div className="topic-picker-presets" aria-label="热门话题">
-            {PRESET_TOPICS.map((topic) => {
-              const selected = topics.some((t) => t.toLowerCase() === topic.toLowerCase());
-              return (
-                <button
-                  key={topic}
-                  type="button"
-                  className={`topic-chip ${selected ? 'active' : ''}`}
-                  aria-pressed={selected}
-                  disabled={!selected && topics.length >= MAX_TOPICS}
-                  onClick={() => togglePresetTopic(topic)}
-                >
-                  #{topic}
-                </button>
-              );
-            })}
-          </div>
-          <div className="topic-custom-input-row">
+        ))}
+        {topics.map((t, i) => (
+          <span key={t}>
+            <button
+              type="button"
+              aria-label={'编辑话题' + t}
+              onClick={() => {
+                setEditing(i);
+                change({ pending: t });
+                setPanel('topics');
+                requestAnimationFrame(() => input.current?.select());
+              }}
+            >
+              #{t}
+            </button>
+            <button
+              type="button"
+              aria-label={'移除话题' + t}
+              onClick={() => {
+                setEditing(null);
+                change({ topics: topics.filter((x) => x !== t), pending: '' });
+              }}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+      {panel === 'channels' && (
+        <ChannelPicker
+          viewer={viewer}
+          selected={channels}
+          close={() => setPanel('')}
+          onPick={(c) => {
+            change({
+              channels: channels.some((x) => x.key === c.key)
+                ? channels.filter((x) => x.key !== c.key)
+                : [...channels, c]
+            });
+          }}
+        />
+      )}
+      {panel === 'topics' && (
+        <div className="v3-topics">
+          <div>
             <input
-              type="text"
+              autoFocus
+              ref={input}
+              value={pending}
               aria-label="自定义话题"
-              value={customTopic}
-              maxLength={25}
-              disabled={topics.length >= MAX_TOPICS}
-              onChange={(event) => setCustomTopic(event.target.value)}
-              onKeyDown={handleCustomTopicKeyDown}
-              placeholder="输入自定义话题后按回车，例如：新手开荒"
+              placeholder="输入话题名"
+              onChange={(e) => change({ pending: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (!e.nativeEvent.isComposing && e.keyCode !== 229) add(pending);
+                }
+              }}
             />
+            <button type="button" onClick={() => add(pending)}>
+              {editing === null ? '添加' : '确认修改'}
+            </button>
+            {editing !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  change({ pending: '' });
+                }}
+              >
+                取消修改
+              </button>
+            )}
+          </div>
+          {suggestions.error && (
+            <button type="button" onClick={suggestions.retry}>
+              推荐加载失败，重试
+            </button>
+          )}
+          {[true, false].map((official) => {
+            const list = suggestions.items.filter(
+              (t) => t.official === official && !topics.some((name) => name.toLowerCase() === t.name.toLowerCase())
+            );
+            return (
+              list.length > 0 && (
+                <section key={String(official)}>
+                  <h3>{official ? '官方推荐' : '大家在聊'}</h3>
+                  {list.map((t) => (
+                    <button type="button" key={t.name} onClick={() => add(t.name)}>
+                      #{t.name}
+                    </button>
+                  ))}
+                </section>
+              )
+            );
+          })}
+          <small>选填，最多 5 个，每个不超过 24 字</small>
+        </div>
+      )}
+      {warning && <p role="alert">{warning}</p>}
+      <footer className="composer-studio-footer">
+        <div>
+          <button className="secondary-btn" type="button" onClick={cancel}>
+            取消
+          </button>
+          {storageKey && (title || content || topics.length > 0) && (
             <button
               type="button"
               className="secondary-btn"
-              disabled={!customTopic.trim() || topics.length >= MAX_TOPICS}
               onClick={() => {
-                addTopic(customTopic);
-                setCustomTopic('');
+                change({ title: '', content: '', channels: [], topics: [], pending: '' });
+                setEditing(null);
+                setPreview(false);
               }}
             >
-              添加话题
-            </button>
-          </div>
-          {topics.length > 0 ? (
-            <div className="selected-topics-row" aria-label="已选话题">
-              {topics.map((topic) => (
-                <span key={topic} className="selected-topic-pill">
-                  #{topic}
-                  <button
-                    type="button"
-                    aria-label={`移除话题 ${topic}`}
-                    onClick={() => removeTopic(topic)}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="composer-field">
-          <div className="composer-field-label-row">
-            <div className="composer-mode-tabs" role="tablist" aria-label="正文编辑模式">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={editorMode === 'edit'}
-                className={`composer-mode-tab ${editorMode === 'edit' ? 'active' : ''}`}
-                onClick={() => setEditorMode('edit')}
-              >
-                编辑（支持 Markdown）
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={editorMode === 'preview'}
-                className={`composer-mode-tab ${editorMode === 'preview' ? 'active' : ''}`}
-                onClick={() => setEditorMode('preview')}
-              >
-                预览效果
-              </button>
-            </div>
-            <small>{content.length} / 10000</small>
-          </div>
-          {editorMode === 'edit' ? (
-            <textarea
-              aria-label="正文内容"
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              maxLength={10000}
-              rows={10}
-              placeholder="支持 Markdown（# 标题、**加粗**、- 列表、> 引用、```代码块```），自动保存草稿…"
-              required
-            />
-          ) : (
-            <div className="composer-preview-box" data-testid="composer-markdown-preview">
-              {content.trim() ? (
-                <SafeMarkdown content={content} />
-              ) : (
-                <p className="composer-preview-empty">暂无正文内容，切回「编辑」输入 Markdown 后即可实时预览。</p>
-              )}
-            </div>
-          )}
-        </div>
-
-        {error ? (
-          <div className="error-banner" role="alert">
-            {error}
-          </div>
-        ) : null}
-
-        <div className="composer-studio-footer">
-          <div className="composer-footer-left">
-            <button type="button" className="secondary-btn" onClick={onCancel} disabled={submitting}>
-              取消
-            </button>
-            {(title.trim() || content.trim() || topics.length > 0) ? (
-              <button type="button" className="secondary-btn" onClick={handleClearDraft} disabled={submitting}>
-                清空草稿
-              </button>
-            ) : null}
-          </div>
-          {user ? (
-            <button type="submit" className="primary-cta" disabled={submitting || !title.trim() || !content.trim()}>
-              {submitting ? '发布中…' : '发布帖子'}
-            </button>
-          ) : (
-            <button type="button" className="primary-cta" onClick={onRequireLogin}>
-              登录后发布
+              清空草稿
             </button>
           )}
         </div>
-      </form>
-    </section>
+        {viewer ? (
+          <button className="primary-cta" disabled={busy || !title.trim() || !content.trim()} type="submit">
+            {busy ? '提交中…' : post ? '保存' : '发布帖子'}
+          </button>
+        ) : (
+          <button type="button" className="primary-cta" onClick={login}>
+            登录后发布
+          </button>
+        )}
+      </footer>
+    </form>
   );
 }

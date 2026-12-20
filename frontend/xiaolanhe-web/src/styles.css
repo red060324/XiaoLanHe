@@ -4765,3 +4765,37 @@ a.citation-source-card:hover {
   font-size: 0.76rem;
   font-weight: 600;
 }
+
+@media (max-width: 960px) {
+  .gpt-shell .topbar {
+    display: block;
+    padding: 10px 14px 5px;
+  }
+  .gpt-shell .topbar-inner {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px;
+  }
+  .gpt-shell .primary-navigation {
+    overflow-x: auto;
+    gap: 2px;
+  }
+  .gpt-shell .topbar-actions {
+    gap: 6px;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+  .gpt-shell .account-entry {
+    min-width: 0;
+  }
+  .gpt-shell .account-entry > span:last-child {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    max-width: 84px;
+  }
+  .gpt-shell .topbar-create-btn {
+    padding: 0 9px;
+    flex: none;
+  }
+}

@@ -23,7 +23,7 @@ func (s *Store) ListUserRecentEvents(ctx context.Context, userID int64, limit in
 			coalesce(p.topics, '[]'::jsonb), p.embedding::text
 		from community_event e
 		join community_post p on p.id = e.post_id
-		where e.user_id = $1 and p.status <> 'deleted'
+		where e.user_id = $1 and p.status = 'published'
 		order by e.created_at desc, e.id desc
 		limit $2`, userID, limit)
 	if err != nil {
@@ -56,8 +56,7 @@ func (s *Store) RecallSemanticPosts(
 	ctx context.Context,
 	viewerID int64,
 	vector []float32,
-	gameID int64,
-	topic, query string,
+	filter community.PostFilter,
 	limit int,
 ) ([]community.SemanticCandidate, error) {
 	vecLiteral := formatPGVector(vector)
@@ -69,11 +68,11 @@ func (s *Store) RecallSemanticPosts(
 		join user_account u on u.id=p.author_id
 		left join game g on g.id=p.game_id
 		where p.status='published' and p.embedding is not null
-			and ($3::bigint=0 or p.game_id=$3)
+			`+scopeSQL("$3", "$5", "$7")+`
 			and ($4='' or lower(p.title) like '%'||lower($4)||'%' or lower(p.content) like '%'||lower($4)||'%')
-			and ($5='' or p.topics @> jsonb_build_array($5::text))
+
 		order by p.embedding <=> $2::vector asc
-		limit $6`, viewerID, vecLiteral, gameID, query, topic, limit)
+		limit $6`, viewerID, vecLiteral, filter.ChannelKey, filter.Query, filter.Topic, limit, filter.FeaturedOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -95,11 +94,10 @@ func (s *Store) RecallAffinityPosts(
 	viewerID int64,
 	gameIDs []int64,
 	topics []string,
-	gameID int64,
-	topic, query string,
+	filter community.PostFilter,
 	limit int,
 ) ([]entity.Post, error) {
-	if len(gameIDs) == 0 && len(topics) == 0 {
+	if viewerID == 0 && len(gameIDs) == 0 && len(topics) == 0 {
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `select `+postColumns+`
@@ -108,14 +106,15 @@ func (s *Store) RecallAffinityPosts(
 		left join game g on g.id=p.game_id
 		where p.status='published'
 			and (
-				(cardinality($2::bigint[]) > 0 and p.game_id = any($2::bigint[]))
-				or (cardinality($3::text[]) > 0 and p.topics ?| $3::text[])
+				(cardinality($2::bigint[]) > 0 and exists(select from community_post_channel m where m.post_id=p.id and m.game_id=any($2::bigint[])))
+				or exists(select from jsonb_array_elements_text(p.topics) t where lower(t)=any($3::text[]))
+ or exists(select from community_membership m join community_following f using(key) join community_channel c using(key) where c.enabled and m.post_id=p.id and f.user_id=$1)
 			)
-			and ($4::bigint=0 or p.game_id=$4)
+			`+scopeSQL("$4", "$6", "$8")+`
 			and ($5='' or lower(p.title) like '%'||lower($5)||'%' or lower(p.content) like '%'||lower($5)||'%')
-			and ($6='' or p.topics @> jsonb_build_array($6::text))
+
 		order by p.hot_score desc, p.created_at desc, p.id desc
-		limit $7`, viewerID, gameIDs, topics, gameID, query, topic, limit)
+		limit $7`, viewerID, gameIDs, topics, filter.ChannelKey, filter.Query, filter.Topic, limit, filter.FeaturedOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -126,8 +125,7 @@ func (s *Store) RecallAffinityPosts(
 func (s *Store) RecallExplorePosts(
 	ctx context.Context,
 	viewerID int64,
-	gameID int64,
-	topic, query string,
+	filter community.PostFilter,
 	limit int,
 ) ([]entity.Post, error) {
 	rows, err := s.pool.Query(ctx, `select `+postColumns+`
@@ -135,11 +133,11 @@ func (s *Store) RecallExplorePosts(
 		join user_account u on u.id=p.author_id
 		left join game g on g.id=p.game_id
 		where p.status='published'
-			and ($2::bigint=0 or p.game_id=$2)
+			`+scopeSQL("$2", "$4", "$6")+`
 			and ($3='' or lower(p.title) like '%'||lower($3)||'%' or lower(p.content) like '%'||lower($3)||'%')
-			and ($4='' or p.topics @> jsonb_build_array($4::text))
+
 		order by p.is_pinned desc, p.is_featured desc, p.hot_score desc, p.created_at desc, p.id desc
-		limit $5`, viewerID, gameID, query, topic, limit)
+		limit $5`, viewerID, filter.ChannelKey, filter.Query, filter.Topic, limit, filter.FeaturedOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +206,7 @@ func scanPostWithSim(row scanner) (entity.Post, float64, error) {
 		&gameID, &gameSlug, &gameName, &post.Title, &post.Content, &topicsRaw, &status,
 		&post.CreatedAt, &post.UpdatedAt,
 		&post.ViewCount, &post.CommentCount, &post.BookmarkCount, &post.IsPinned, &post.IsFeatured, &post.HotScore,
-		&like, &helpful, &funny, &viewerLike, &viewerHelpful, &viewerFunny, &post.ViewerBookmarked,
+		&like, &helpful, &funny, &viewerLike, &viewerHelpful, &viewerFunny, &post.ViewerBookmarked, &post.Channels,
 		&sim,
 	)
 	if err != nil {

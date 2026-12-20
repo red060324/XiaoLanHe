@@ -25,7 +25,21 @@ const postColumns = `
 	exists(select 1 from community_reaction r where r.post_id=p.id and r.user_id=$1 and r.reaction_type='like'),
 	exists(select 1 from community_reaction r where r.post_id=p.id and r.user_id=$1 and r.reaction_type='helpful'),
 	exists(select 1 from community_reaction r where r.post_id=p.id and r.user_id=$1 and r.reaction_type='funny'),
-	exists(select 1 from community_bookmark b where b.post_id=p.id and b.user_id=$1)`
+	exists(select 1 from community_bookmark b where b.post_id=p.id and b.user_id=$1),
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'key',coalesce('game:'||m.game_id,'official:'||m.official_channel_id),
+        'kind',case when m.game_id is not null then 'game' else 'official' end,
+        'name',coalesce(cg.name,oc.name),'iconUrl',coalesce(cg.cover_url,oc.icon_url),
+        'enabled',coalesce(cg.status='active',oc.enabled),
+        'followed',exists(select from community_channel_follow f where f.user_id=$1
+                          and (f.game_id=m.game_id or f.official_channel_id=m.official_channel_id))
+      ) order by m.position)
+      from community_post_channel m
+      left join game cg on cg.id=m.game_id
+      left join official_channel oc on oc.id=m.official_channel_id
+      where m.post_id=p.id
+    ),'[]'::jsonb)`
 
 const hotScoreExpr = `(
 	1.0
@@ -38,55 +52,32 @@ const hotScoreExpr = `(
 ) / power(greatest(extract(epoch from (now() - created_at)) / 3600.0, 0.0) + 2.0, 1.5)`
 
 func (s *Store) ListPosts(ctx context.Context, filter community.PostFilter) ([]entity.Post, error) {
-	var (
-		rows pgx.Rows
-		err  error
-	)
+	if filter.ChannelKey == "" && filter.GameID > 0 {
+		filter.ChannelKey = entity.GameKey(filter.GameID)
+	}
+	joins := ""
+	order := "p.is_pinned desc,p.created_at desc,p.id desc"
+	paging := "offset $6 limit $7"
+	useCursor := !filter.Bookmarked && filter.Sort != entity.SortHot && filter.Sort != entity.SortFeatured
+	args := []any{filter.ViewerID, filter.ChannelKey, filter.Topic, filter.FeaturedOnly || filter.Sort == entity.SortFeatured, filter.Query}
 	switch {
 	case filter.Bookmarked:
-		rows, err = s.pool.Query(ctx, `select `+postColumns+`
-			from community_bookmark bm
-			join community_post p on p.id=bm.post_id
-			join user_account u on u.id=p.author_id
-			left join game g on g.id=p.game_id
-			where bm.user_id=$1 and p.status='published'
-				and ($2::bigint=0 or p.game_id=$2)
-				and ($5='' or lower(p.title) like '%'||lower($5)||'%' or lower(p.content) like '%'||lower($5)||'%')
-				and ($6='' or p.topics @> jsonb_build_array($6::text))
-			order by bm.created_at desc, bm.id desc offset $3 limit $4`,
-			filter.ViewerID, filter.GameID, filter.Offset, filter.Limit, filter.Query, filter.Topic)
+		joins = " join community_bookmark bm on bm.post_id=p.id and bm.user_id=$1 "
+		order = "bm.created_at desc,bm.id desc"
 	case filter.Sort == entity.SortHot:
-		rows, err = s.pool.Query(ctx, `select `+postColumns+`
-			from community_post p
-			join user_account u on u.id=p.author_id
-			left join game g on g.id=p.game_id
-			where p.status='published' and ($2::bigint=0 or p.game_id=$2)
-				and ($5='' or lower(p.title) like '%'||lower($5)||'%' or lower(p.content) like '%'||lower($5)||'%')
-				and ($6='' or p.topics @> jsonb_build_array($6::text))
-			order by p.is_pinned desc, p.hot_score desc, p.created_at desc, p.id desc offset $3 limit $4`,
-			filter.ViewerID, filter.GameID, filter.Offset, filter.Limit, filter.Query, filter.Topic)
-	case filter.Sort == entity.SortFeatured:
-		rows, err = s.pool.Query(ctx, `select `+postColumns+`
-			from community_post p
-			join user_account u on u.id=p.author_id
-			left join game g on g.id=p.game_id
-			where p.status='published' and p.is_featured=true and ($2::bigint=0 or p.game_id=$2)
-				and ($5='' or lower(p.title) like '%'||lower($5)||'%' or lower(p.content) like '%'||lower($5)||'%')
-				and ($6='' or p.topics @> jsonb_build_array($6::text))
-			order by p.is_pinned desc, p.created_at desc, p.id desc offset $3 limit $4`,
-			filter.ViewerID, filter.GameID, filter.Offset, filter.Limit, filter.Query, filter.Topic)
-	default:
-		rows, err = s.pool.Query(ctx, `select `+postColumns+`
-			from community_post p
-			join user_account u on u.id=p.author_id
-			left join game g on g.id=p.game_id
-			where p.status='published' and ($2::bigint=0 or p.game_id=$2)
-				and ($3::bigint=0 or (p.created_at,p.id)<($4,$3))
-				and ($6='' or lower(p.title) like '%'||lower($6)||'%' or lower(p.content) like '%'||lower($6)||'%')
-				and ($7='' or p.topics @> jsonb_build_array($7::text))
-			order by p.is_pinned desc, p.created_at desc, p.id desc limit $5`,
-			filter.ViewerID, filter.GameID, filter.Cursor.ID, filter.Cursor.CreatedAt, filter.Limit, filter.Query, filter.Topic)
+		order = "p.is_pinned desc,p.hot_score desc,p.created_at desc,p.id desc"
 	}
+	sql := `select ` + postColumns + ` from community_post p join user_account u on u.id=p.author_id
+ left join game g on g.id=p.game_id` + joins + ` where p.status='published'` + scopeSQL("$2", "$3", "$4") +
+		`and ($5='' or strpos(lower(p.title),lower($5))>0 or strpos(lower(p.content),lower($5))>0)`
+	if useCursor {
+		paging = "limit $7"
+		sql += ` and ($6::bigint=0 or (p.is_pinned,p.created_at,p.id)<(coalesce((select is_pinned from community_post where id=$6),false),$8,$6))`
+		args = append(args, filter.Cursor.ID, filter.Limit, filter.Cursor.CreatedAt)
+	} else {
+		args = append(args, filter.Offset, filter.Limit)
+	}
+	rows, err := s.pool.Query(ctx, sql+" order by "+order+" "+paging, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,8 +107,15 @@ func (s *Store) CreatePost(ctx context.Context, authorID int64, draft entity.Pos
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
 			insert into community_post(author_id,game_id,title,content,topics,hot_score)
-			values ($1,nullif($2,0),$3,$4,$5::jsonb, 1.0 / power(2.0, 1.5)) returning id`,
+			values ($1,nullif($2::bigint,0),$3,$4,$5::jsonb, 1.0 / power(2.0, 1.5)) returning id`,
 			authorID, draft.GameID, draft.Title, draft.Content, topicsJSON).Scan(&id); err != nil {
+			return err
+		}
+		keys := draft.ChannelKeys
+		if keys == nil && draft.GameID > 0 {
+			keys = []string{entity.GameKey(draft.GameID)}
+		}
+		if err := replaceChannels(ctx, tx, id, keys); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into community_event(user_id,post_id,event_type,weight) values ($1,$2,'create_post',4.0)`, authorID, id)
@@ -134,14 +132,50 @@ func (s *Store) UpdatePost(ctx context.Context, id, viewerID int64, draft entity
 	if err != nil {
 		return entity.Post{}, err
 	}
-	tag, err := s.pool.Exec(ctx, `
-		update community_post set game_id=nullif($2,0),title=$3,content=$4,topics=$5::jsonb,updated_at=now()
-		where id=$1 and status<>'deleted'`, id, draft.GameID, draft.Title, draft.Content, topicsJSON)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var oldGame int64
+		err := tx.QueryRow(ctx, `select coalesce(game_id,0) from community_post where id=$1 and author_id=$2 and status<>'deleted' for update`, id, viewerID).Scan(&oldGame)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return community.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		keys := draft.ChannelKeys
+		if keys == nil {
+			if (!draft.GameSpecified && draft.GameID == 0) || draft.GameID == oldGame {
+				draft.GameID = oldGame
+			} else {
+				var protected bool
+				if err = tx.QueryRow(ctx, `select exists(select from community_post_channel where post_id=$1 and (position=2 or official_channel_id is not null))`, id).Scan(&protected); err != nil {
+					return err
+				}
+				if protected {
+					return community.ErrConflict
+				}
+				keys = []string{}
+				if draft.GameID > 0 {
+					keys = append(keys, entity.GameKey(draft.GameID))
+				}
+			}
+		}
+		if keys != nil {
+			// Editing body text must not re-enroll the post in a retired channel.
+			var unchanged bool
+			if err = tx.QueryRow(ctx, `select array(select key from community_membership where post_id=$1 order by position)=$2::text[]`, id, keys).Scan(&unchanged); err != nil {
+				return err
+			}
+			if !unchanged {
+				if err = replaceChannels(ctx, tx, id, keys); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = tx.Exec(ctx, `update community_post set game_id=nullif($2::bigint,0),title=$3,content=$4,topics=$5::jsonb,updated_at=now() where id=$1`, id, draft.GameID, draft.Title, draft.Content, topicsJSON)
+		return err
+	})
 	if err != nil {
 		return entity.Post{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return entity.Post{}, community.ErrNotFound
 	}
 	return s.GetPost(ctx, id, viewerID, true)
 }
@@ -571,7 +605,7 @@ func scanPost(row scanner) (entity.Post, error) {
 		&gameID, &gameSlug, &gameName, &post.Title, &post.Content, &topicsRaw, &status,
 		&post.CreatedAt, &post.UpdatedAt,
 		&post.ViewCount, &post.CommentCount, &post.BookmarkCount, &post.IsPinned, &post.IsFeatured, &post.HotScore,
-		&like, &helpful, &funny, &viewerLike, &viewerHelpful, &viewerFunny, &post.ViewerBookmarked,
+		&like, &helpful, &funny, &viewerLike, &viewerHelpful, &viewerFunny, &post.ViewerBookmarked, &post.Channels,
 	)
 	if err != nil {
 		return entity.Post{}, err

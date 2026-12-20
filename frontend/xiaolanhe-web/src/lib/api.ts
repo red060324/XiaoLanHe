@@ -236,7 +236,13 @@ export type CommunityAuthor = {
 
 export type CommunitySort = 'latest' | 'hot' | 'featured' | 'recommend';
 
+export type Channel = {
+  key: string; kind: 'game' | 'official'; name: string; iconUrl: string;
+  enabled: boolean; followed: boolean; postCount: number; replyCount: number;
+};
+export type Topic = { name: string; official: boolean; count: number };
 export type CommunityPost = {
+  channels?: Channel[];
   id: string;
   title: string;
   content: string;
@@ -285,7 +291,7 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export class APIError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -293,20 +299,25 @@ export class APIError extends Error {
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(`${resolveApiBaseUrl()}${path}`, { credentials: 'include', ...init });
   if (!response.ok) {
-    throw new APIError(response.status, await responseErrorMessage(response, `请求失败（${response.status}）`));
+    throw await responseError(response, `请求失败（${response.status}）`);
   }
   return response;
 }
 
-async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
+async function responseError(response: Response, fallback: string): Promise<APIError> {
   const text = await response.text();
-  if (!text) return fallback;
   try {
-    const body = JSON.parse(text) as { error?: { message?: string } } | null;
-    return body?.error?.message ?? fallback;
+    const body = JSON.parse(text);
+    const { message, code } = body?.error ?? {};
+    return new APIError(response.status, typeof message === 'string' ? message : fallback,
+      typeof code === 'string' ? code : undefined);
   } catch {
-    return text;
+    return new APIError(response.status, text || fallback);
   }
+}
+
+async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
+  return (await responseError(response, fallback)).message;
 }
 
 export async function getMe(): Promise<User | null> {
@@ -548,10 +559,12 @@ export async function listCommunityPosts(
   topic = '',
   sort: CommunitySort | '' = '',
   query = '',
-  bookmarked = false
+  bookmarked = false,
+  featuredOnly = false
 ): Promise<Page<CommunityPost>> {
   const params = new URLSearchParams();
-  if (gameId) params.set('gameId', gameId);
+  if (gameId) params.set(gameId.includes(':') ? 'channelKey' : 'gameId', gameId);
+  if (featuredOnly) params.set('featuredOnly', 'true');
   if (cursor) params.set('cursor', cursor);
   if (topic) params.set('topic', topic);
   if (sort) params.set('sort', sort);
@@ -594,7 +607,7 @@ export async function getCommunityPost(id: string): Promise<CommunityPost> {
   return result.post;
 }
 
-export async function createCommunityPost(input: { gameId?: string; title: string; content: string; topics?: string[] }): Promise<CommunityPost> {
+export async function createCommunityPost(input: { channelKeys?: string[]; gameId?: string; title: string; content: string; topics?: string[] }): Promise<CommunityPost> {
   const result = await requestJSON<{ post: CommunityPost }>('/api/community/posts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -603,7 +616,7 @@ export async function createCommunityPost(input: { gameId?: string; title: strin
   return result.post;
 }
 
-export async function updateCommunityPost(id: string, input: { gameId?: string; title: string; content: string; topics?: string[] }): Promise<CommunityPost> {
+export async function updateCommunityPost(id: string, input: { channelKeys?: string[]; gameId?: string; title: string; content: string; topics?: string[] }): Promise<CommunityPost> {
   const result = await requestJSON<{ post: CommunityPost }>(`/api/community/posts/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -901,4 +914,31 @@ export async function generateChatTitle(payload: {
     return body.title.trim();
   }
   throw new Error('empty chat title');
+}
+
+export function listChannels(view: string, query = '', cursor = '', signal?: AbortSignal) {
+  const params = new URLSearchParams({ view, query, cursor, limit: '20' });
+  return requestJSON<Page<Channel>>(`/api/community/channels?${params}`, { signal });
+}
+
+export function listTopics(query = '', channelKey = '', signal?: AbortSignal) {
+  const params = new URLSearchParams({ query, channelKey, limit: '50' });
+  return requestJSON<Page<Topic>>(`/api/community/topics?${params}`, { signal });
+}
+
+export async function followChannel(key: string, on: boolean) {
+  await request(`/api/community/channels/${key}/follow`, { method: on ? 'PUT' : 'DELETE' });
+}
+
+export function saveOfficialChannel(id: string, name: string, iconUrl: string, enabled: boolean) {
+  return requestJSON<Channel>('/api/admin/community/channels' + (id ? '/' + id : ''), {
+    method: id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, iconUrl, enabled })
+  });
+}
+
+export async function savePresets(topics: string[]) {
+  await request('/api/admin/community/topic-presets', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topics })
+  });
 }

@@ -36,12 +36,16 @@ func NewHTTP(service *community.Service, authenticator httpauth.Authenticator, p
 
 func (h *HTTP) Register(router *server.Hertz) {
 	public := router.Group("/api/community", httpauth.Optional(h.auth))
+	public.GET("/channels", h.channels)
+	public.GET("/topics", h.topics)
 	public.GET("/posts", h.listPosts)
 	public.GET("/posts/:id", h.getPost)
 	public.POST("/posts/:id/view", h.recordView)
 	public.GET("/posts/:id/comments", h.listComments)
 
 	write := router.Group("/api/community", httpauth.RequireOrigin(h.origin), httpauth.Require(h.auth))
+	write.PUT("/channels/:key/follow", h.follow)
+	write.DELETE("/channels/:key/follow", h.follow)
 	write.POST("/posts", h.createPost)
 	write.PUT("/posts/:id", h.updatePost)
 	write.DELETE("/posts/:id", h.deletePost)
@@ -54,6 +58,9 @@ func (h *HTTP) Register(router *server.Hertz) {
 	write.DELETE("/posts/:id/bookmark", h.removeBookmark)
 
 	admin := router.Group("/api/admin/community", httpauth.RequireOrigin(h.origin), httpauth.RequireRole(h.auth, auth.RoleAdmin))
+	admin.POST("/channels", h.saveChannel)
+	admin.PUT("/channels/:id", h.saveChannel)
+	admin.PUT("/topic-presets", h.setPresets)
 	admin.PUT("/posts/:id/status", h.moderatePost)
 	admin.PUT("/posts/:id/flags", h.setPostFlags)
 	admin.PUT("/comments/:id/status", h.moderateComment)
@@ -73,14 +80,16 @@ func (h *HTTP) listPosts(ctx context.Context, c *app.RequestContext) {
 	principal, _ := httpauth.Principal(c)
 	bookmarked := strings.EqualFold(strings.TrimSpace(string(c.Query("bookmarked"))), "true")
 	page, err := h.service.ListPosts(ctx, community.ListPostsInput{
-		GameID:     gameID,
-		ViewerID:   principal.UserID,
-		Cursor:     string(c.Query("cursor")),
-		Query:      string(c.Query("q")),
-		Topic:      string(c.Query("topic")),
-		Sort:       string(c.Query("sort")),
-		Bookmarked: bookmarked,
-		Limit:      limit,
+		GameID:       gameID,
+		ChannelKey:   c.Query("channelKey"),
+		FeaturedOnly: c.Query("featuredOnly") == "true",
+		ViewerID:     principal.UserID,
+		Cursor:       string(c.Query("cursor")),
+		Query:        string(c.Query("q")),
+		Topic:        string(c.Query("topic")),
+		Sort:         string(c.Query("sort")),
+		Bookmarked:   bookmarked,
+		Limit:        limit,
 	})
 	if err != nil {
 		h.writeError(ctx, c, "list_posts", 0, err)
@@ -382,12 +391,16 @@ func (h *HTTP) writeError(ctx context.Context, c *app.RequestContext, operation 
 		return
 	}
 	switch {
+	case errors.Is(err, community.ErrConflict):
+		httpx.WriteError(c, 409, "conflict", "channel conflict, refresh before editing", nil)
 	case errors.Is(err, community.ErrInvalidInput):
 		httpx.WriteError(c, consts.StatusBadRequest, "invalid_request", "request is invalid", nil)
 	case errors.Is(err, community.ErrUnauthenticated):
 		httpx.WriteError(c, consts.StatusUnauthorized, "unauthenticated", "authentication required", nil)
 	case errors.Is(err, community.ErrForbidden):
 		httpx.WriteError(c, consts.StatusForbidden, "forbidden", "permission denied", nil)
+	case errors.Is(err, community.ErrChannelUnavailable):
+		httpx.WriteError(c, consts.StatusNotFound, "channel_unavailable", "channel unavailable", nil)
 	case errors.Is(err, community.ErrGameNotFound):
 		httpx.WriteError(c, consts.StatusNotFound, "game_not_found", "game not found", nil)
 	case errors.Is(err, community.ErrNotFound):
@@ -396,4 +409,75 @@ func (h *HTTP) writeError(ctx context.Context, c *app.RequestContext, operation 
 		slog.ErrorContext(ctx, "community dependency failed", "operation", operation, "resource_id", resourceID, "error", err)
 		httpx.WriteError(c, consts.StatusServiceUnavailable, "dependency_unavailable", "community is unavailable", nil)
 	}
+}
+
+func (h *HTTP) channels(ctx context.Context, c *app.RequestContext) {
+	p, _ := httpauth.Principal(c)
+	limit, err := communitypresenter.Limit(c.Query("limit"))
+	if err != nil {
+		h.writeError(ctx, c, "channels", 0, err)
+		return
+	}
+	page, err := h.service.Channels(ctx, p, c.Query("view"), c.Query("query"), c.Query("cursor"), limit)
+	if err != nil {
+		h.writeError(ctx, c, "channels", 0, err)
+		return
+	}
+	c.JSON(200, page)
+}
+func (h *HTTP) topics(ctx context.Context, c *app.RequestContext) {
+	limit, err := communitypresenter.Limit(c.Query("limit"))
+	if err != nil {
+		h.writeError(ctx, c, "topics", 0, err)
+		return
+	}
+	items, err := h.service.Topics(ctx, c.Query("channelKey"), c.Query("query"), limit)
+	if err != nil {
+		h.writeError(ctx, c, "topics", 0, err)
+		return
+	}
+	c.JSON(200, map[string]any{"items": items})
+}
+func (h *HTTP) follow(ctx context.Context, c *app.RequestContext) {
+	p, _ := httpauth.Principal(c)
+	err := h.service.Follow(ctx, p, c.Param("key"), string(c.Method()) == "PUT")
+	if err != nil {
+		h.writeError(ctx, c, "follow", 0, err)
+		return
+	}
+	c.Status(204)
+}
+func (h *HTTP) saveChannel(ctx context.Context, c *app.RequestContext) {
+	p, _ := httpauth.Principal(c)
+	var input struct {
+		Name    string `json:"name"`
+		IconURL string `json:"iconUrl"`
+		Enabled *bool  `json:"enabled"`
+	}
+	id, err := communitypresenter.OptionalID(c.Param("id"))
+	if err != nil || httpx.DecodeJSON(c.Request.Body(), maxCommunityBody, &input) != nil {
+		h.writeError(ctx, c, "channel", 0, community.ErrInvalidInput)
+		return
+	}
+	result, err := h.service.SaveChannel(ctx, p, id, entity.Channel{Name: input.Name, IconURL: input.IconURL, Enabled: input.Enabled == nil || *input.Enabled})
+	if err != nil {
+		h.writeError(ctx, c, "channel", id, err)
+		return
+	}
+	c.JSON(200, result)
+}
+func (h *HTTP) setPresets(ctx context.Context, c *app.RequestContext) {
+	p, _ := httpauth.Principal(c)
+	var input struct {
+		Topics []string `json:"topics"`
+	}
+	if httpx.DecodeJSON(c.Request.Body(), maxCommunityBody, &input) != nil {
+		h.writeError(ctx, c, "presets", 0, community.ErrInvalidInput)
+		return
+	}
+	if err := h.service.SetPresets(ctx, p, input.Topics); err != nil {
+		h.writeError(ctx, c, "presets", 0, err)
+		return
+	}
+	c.Status(204)
 }

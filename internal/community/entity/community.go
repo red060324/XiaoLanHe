@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -43,6 +44,7 @@ type ReactionSummary struct {
 }
 
 type Post struct {
+	Channels         []Channel
 	ID               int64
 	Author           Author
 	Game             *Game
@@ -73,10 +75,12 @@ type BookmarkResult struct {
 }
 
 type PostDraft struct {
-	GameID  int64
-	Title   string
-	Content string
-	Topics  []string
+	ChannelKeys   []string
+	GameSpecified bool
+	GameID        int64
+	Title         string
+	Content       string
+	Topics        []string
 }
 
 const (
@@ -86,7 +90,7 @@ const (
 
 func NormalizeTopic(raw string) (string, error) {
 	cleaned := strings.TrimSpace(raw)
-	cleaned = strings.TrimLeft(cleaned, "#＃")
+	cleaned = strings.TrimFunc(cleaned, func(r rune) bool { return unicode.IsSpace(r) || r == '#' || r == '＃' })
 	cleaned = strings.TrimSpace(cleaned)
 	if cleaned == "" {
 		return "", ErrInvalid
@@ -95,7 +99,7 @@ func NormalizeTopic(raw string) (string, error) {
 		return "", ErrInvalid
 	}
 	for _, r := range cleaned {
-		if r < 32 || r == '\n' || r == '\r' || r == '\t' {
+		if unicode.IsControl(r) {
 			return "", ErrInvalid
 		}
 	}
@@ -103,6 +107,13 @@ func NormalizeTopic(raw string) (string, error) {
 }
 
 func (d PostDraft) Normalize() (PostDraft, error) {
+	if d.ChannelKeys != nil {
+		game, err := FirstGame(d.ChannelKeys)
+		if err != nil || (d.GameSpecified || d.GameID != 0) && game != d.GameID {
+			return PostDraft{}, ErrInvalid
+		}
+		d.GameID = game
+	}
 	d.Title = strings.TrimSpace(d.Title)
 	d.Content = strings.TrimSpace(d.Content)
 	if d.GameID < 0 || utf8.RuneCountInString(d.Title) < 1 || utf8.RuneCountInString(d.Title) > 160 || utf8.RuneCountInString(d.Content) < 1 || utf8.RuneCountInString(d.Content) > 10000 {
@@ -112,9 +123,6 @@ func (d PostDraft) Normalize() (PostDraft, error) {
 		seen := make(map[string]bool, len(d.Topics))
 		normalized := make([]string, 0, len(d.Topics))
 		for _, raw := range d.Topics {
-			if strings.TrimSpace(raw) == "" {
-				continue
-			}
 			topic, err := NormalizeTopic(raw)
 			if err != nil {
 				return PostDraft{}, ErrInvalid
