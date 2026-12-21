@@ -48,7 +48,10 @@ import {
 import { generateUUID } from './lib/uuid';
 
 const ChatMessageList = lazy(() => import('./components/ChatMessageList'));
-const KnowledgeGraphPage = lazy(() => import('./components/KnowledgeGraphPage'));
+import AdminGate from './components/AdminGate';
+import AdminWorkspace from './components/AdminWorkspace';
+import AdminTools from './components/AdminTools';
+import { adminPath, readAdminRoute, type AdminPage, type AdminRoute } from './lib/adminRoute';
 const COMMERCE_UI_ENABLED = false;
 
 const suggestedQuestions = [
@@ -57,7 +60,7 @@ const suggestedQuestions = [
   ['找同类游戏', '我喜欢《游戏名》，有哪些玩法相近的游戏？']
 ] as const;
 
-type View = 'community' | 'create-post' | 'discover' | 'graph' | 'assistant' | 'commerce' | 'orders' | 'account';
+type View = 'community' | 'create-post' | 'discover' | 'assistant' | 'commerce' | 'orders' | 'account';
 type AuthMode = 'login' | 'register';
 type ActiveStream = {
   controller: AbortController;
@@ -111,7 +114,9 @@ export default function App() {
 	const [composerChannel, setComposerChannel] = useState<Channel>();
 	const resumeComposer = useRef(false);
 	const [composerGameId, setComposerGameId] = useState('');
-	const [pendingGraphLabel, setPendingGraphLabel] = useState('');
+  const [admin, setAdmin] = useState(() => readAdminRoute(new URL(location.href)));
+  const loginTarget = useRef<AdminRoute | null>(null);
+  const accountMenu = useRef<HTMLDivElement>(null);
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [editingCommunityPost, setEditingCommunityPost] = useState(false);
 	const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -144,7 +149,54 @@ export default function App() {
   const commerceKeysRef = useRef(createCommerceIdempotencyKeys());
   const commerceKeysOwnerRef = useRef<User['id'] | null>(null);
 
+  function enterAdmin(page: AdminPage, game = '') {
+    accountMenu.current?.hidePopover();
+    if (admin?.page === page && admin.game === game) return;
+    authStateVersionRef.current++;
+    const sourceGame = admin ? history.state?.sourceGame : game;
+    if (!admin) history.replaceState({ sourceGame }, '', location.href);
+    history.pushState({ sourceGame }, '', adminPath(page, game));
+    setDrawerOpen(false);
+    setAdmin({ page, game });
+  }
+
+  function restoreFront() {
+    const slug = history.state?.sourceGame;
+    setAdmin(null);
+    setDrawerOpen(false);
+    if (typeof slug === 'string' && slug) {
+      navigate('discover');
+      setSelectedGame(null);
+      void openGame(slug);
+    }
+  }
+
+  function exitAdmin() {
+    restoreFront();
+    history.replaceState(null, '', '/');
+  }
+
+  useEffect(() => {
+    function syncHistory() {
+      const route = readAdminRoute(new URL(location.href));
+      loginTarget.current = null;
+      setDrawerOpen(false);
+      if (route) {
+        authStateVersionRef.current++;
+        detailRequestRef.current++;
+        setDetailLoading(false);
+        setAdmin(route);
+      }
+      else restoreFront();
+    }
+    window.addEventListener('popstate', syncHistory);
+    return () => window.removeEventListener('popstate', syncHistory);
+  }, []);
+
   function navigate(nextView: View) {
+    accountMenu.current?.hidePopover();
+    if (nextView !== 'account') loginTarget.current = null;
+    if (history.state?.sourceGame) history.replaceState(null, '', '/');
     if (nextView !== 'account') resumeComposer.current = false;
     if (nextView !== 'community') {
       activeChannel.current = undefined;
@@ -230,7 +282,7 @@ export default function App() {
 
 	useEffect(() => {
 		const authStateVersion = authStateVersionRef.current;
-		void getMe().then((nextUser) => {
+		if (!admin) void getMe().then((nextUser) => {
 			if (authStateVersion !== authStateVersionRef.current) return;
 			setUser(nextUser);
 			if (nextUser) switchConversationOwner(nextUser.id);
@@ -632,7 +684,11 @@ export default function App() {
 			setUser(nextUser);
 			switchConversationOwner(nextUser.id);
 			setPassword('');
-			if (resumeComposer.current) {
+            const target = loginTarget.current;
+            loginTarget.current = null;
+            if (target && nextUser.role === 'admin') enterAdmin(target.page, target.game);
+            else if (target) navigate('community');
+            else if (resumeComposer.current) {
                 resumeGuestDraft(nextUser.id);
                 navigate('create-post');
             } else navigate('assistant');
@@ -710,6 +766,73 @@ export default function App() {
     }
   }
 
+  const assistantDrawer = (
+    <AssistantDrawer
+      open={drawerOpen}
+      conversation={activeConversation}
+      input={input}
+      deepSearch={deepSearch}
+      loading={loading}
+      error={error}
+      contextHint={admin ? null : copilotContextHint}
+      onOpen={() => setDrawerOpen(true)}
+      onClose={() => setDrawerOpen(false)}
+      onExpandFullScreen={() => { if (admin) exitAdmin(); navigate('assistant'); }}
+      onNewChat={() => handleNewChat(true)}
+      onInputChange={setInput}
+      onToggleDeepSearch={() => setDeepSearch((current) => !current)}
+      onSubmit={(override) => void submitMessage(override)}
+      onStop={cancelActiveStream}
+      onFeedback={handleMessageFeedback}
+    />
+  );
+
+  if (admin) {
+    return (
+      <AdminGate
+        key={admin.page + '/' + admin.game}
+        onIdentity={identity => {
+          authStateVersionRef.current++;
+          if (user?.id !== identity?.id || user?.role !== identity?.role) {
+            setDrawerOpen(false);
+            switchConversationOwner(identity?.id);
+          }
+          setUser(identity);
+        }}
+        onExit={exitAdmin}
+        onLogin={() => {
+          loginTarget.current = admin.page === 'unknown' ? null : admin;
+          history.replaceState(null, '', '/');
+          setAdmin(null);
+          setAuthMode('login');
+          navigate('account');
+        }}
+      >
+        {identity => (
+          <AdminWorkspace
+            key={identity.id}
+            page={admin.page}
+            name={identity.displayName}
+            onNavigate={page => enterAdmin(page)}
+            onExit={exitAdmin}
+            onSignOut={() => {
+              history.replaceState(null, '', '/');
+              setAdmin(null);
+              setUser(null);
+              setDrawerOpen(false);
+              switchConversationOwner();
+              navigate('community');
+              void signOut();
+            }}
+          >
+            <AdminTools {...admin} ownerId={identity.id} onAskAssistant={askInDrawer} />
+            {admin.page === 'graph' && drawerOpen && assistantDrawer}
+          </AdminWorkspace>
+        )}
+      </AdminGate>
+    );
+  }
+
   return (
     <div className={`gpt-shell ${view === 'assistant' ? 'assistant-view' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <header className="topbar">
@@ -725,11 +848,7 @@ export default function App() {
             <button className={`nav-item ${view === 'discover' ? 'active' : ''}`} aria-current={view === 'discover' ? "page" : undefined} type="button" aria-label="游戏库" onClick={() => navigate('discover')}>
               <span className="nav-icon"><IconGamepad /></span><span className="nav-label">游戏库</span>
             </button>
-            {user?.role === 'admin' ? (
-              <button className={`nav-item ${view === 'graph' ? 'active' : ''}`} aria-current={view === 'graph' ? "page" : undefined} type="button" aria-label="知识图谱" onClick={() => navigate('graph')}>
-                <span className="nav-icon" aria-hidden="true">◈</span><span className="nav-label">知识图谱</span>
-              </button>
-            ) : null}
+
             {COMMERCE_UI_ENABLED ? (
               <button className={`nav-item ${view === 'commerce' ? 'active' : ''}`} aria-current={view === 'commerce' ? "page" : undefined} type="button" aria-label="优惠商店" onClick={() => navigate('commerce')}>
                 <span className="nav-icon">%</span><span className="nav-label">优惠商店</span>
@@ -749,10 +868,25 @@ export default function App() {
               <IconPenLine />
               <span>发帖</span>
             </button>
-            <button className={`account-entry ${view === 'account' ? 'active' : ''}`} type="button" onClick={() => navigate('account')}>
+            <button className={`account-entry ${view === 'account' ? 'active' : ''}`} type="button"
+              popoverTarget={user?.role === 'admin' ? 'account-menu' : undefined}
+              onClick={event => {
+                if (user?.role !== 'admin') return navigate('account');
+                const rect = event.currentTarget.getBoundingClientRect();
+                if (accountMenu.current) {
+                  accountMenu.current.style.top = rect.bottom + 6 + 'px';
+                  accountMenu.current.style.right = Math.max(8, innerWidth - rect.right) + 'px';
+                }
+              }}>
               {user ? <UserAvatar name={user.displayName} size="sm" /> : null}
               <span>{user?.displayName ?? '登录 / 注册'}</span>
             </button>
+            {user?.role === 'admin' && (
+              <div id="account-menu" ref={accountMenu} popover="auto">
+                <button type="button" onClick={() => navigate('account')}>个人中心</button>
+                <button type="button" onClick={() => enterAdmin('home')}>管理后台</button>
+              </div>
+            )}
             {user && view !== 'account' ? (
               <button className="signout-entry" type="button" title="退出登录" aria-label="退出登录" disabled={authBusy} onClick={() => void signOut()}>
                 <IconLogOut />
@@ -949,8 +1083,7 @@ export default function App() {
                                 type="button"
                                 className="secondary-btn"
                                 onClick={() => {
-                                  setPendingGraphLabel(selectedGame.name);
-                                  navigate('graph');
+                                  enterAdmin('graph', selectedGame.slug);
                                 }}
                               >
                                 <span>查看图谱</span>
@@ -1027,26 +1160,7 @@ export default function App() {
           </section>
         ) : null}
 
-        {view === 'graph' ? (
-          user?.role === 'admin' ? (
-            <Suspense fallback={<section className="page-stage"><p className="empty-state">正在加载知识图谱…</p></section>}>
-              <KnowledgeGraphPage
-                initialLabel={pendingGraphLabel}
-                onInitialLabelConsumed={() => setPendingGraphLabel('')}
-                onAskAssistant={askInDrawer}
-              />
-            </Suspense>
-          ) : (
-            <section className="page-stage">
-              <div className="empty-state">
-                <p>知识图谱仅对管理员开放，请使用管理员账号登录后访问。</p>
-                <button type="button" className="primary-btn" onClick={() => navigate('account')}>
-                  前往账号登录
-                </button>
-              </div>
-            </section>
-          )
-        ) : null}
+
 
         {view === 'community' ? (
           <CommunityPage
@@ -1112,24 +1226,7 @@ export default function App() {
       </main>
 
       {view !== 'assistant' && view !== 'create-post' && !editingCommunityPost ? (
-        <AssistantDrawer
-          open={drawerOpen}
-          conversation={activeConversation}
-          input={input}
-          deepSearch={deepSearch}
-          loading={loading}
-          error={error}
-          contextHint={copilotContextHint}
-          onOpen={() => setDrawerOpen(true)}
-          onClose={() => setDrawerOpen(false)}
-          onExpandFullScreen={() => navigate('assistant')}
-          onNewChat={() => handleNewChat(true)}
-          onInputChange={setInput}
-          onToggleDeepSearch={() => setDeepSearch((current) => !current)}
-          onSubmit={(override) => void submitMessage(override)}
-          onStop={cancelActiveStream}
-          onFeedback={handleMessageFeedback}
-        />
+        assistantDrawer
       ) : null}
     </div>
   );

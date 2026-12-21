@@ -4931,3 +4931,23 @@ a.citation-source-card:hover {
     flex: none;
   }
 }
+
+#account-menu, .admin-gate {
+  border: 1px solid #dce4f0;
+  background: white;
+  color: #10213d;
+  border-radius: 14px;
+  box-shadow: 0 12px 36px #18305918;
+}
+#account-menu { margin: 0; inset: auto; padding: 6px; min-width: 150px; }
+.admin-gate { padding: 24px; max-width: 400px; margin: 16vh auto; text-align: center; }
+#account-menu button, .admin-gate button {
+  color: #264373;
+  background: transparent;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+}
+#account-menu button { display: block; text-align: left; width: 100%; }
+#account-menu button:hover, .admin-gate button:hover { background: #edf4ff; }

@@ -296,9 +296,29 @@ export class APIError extends Error {
   }
 }
 
+// A response from an earlier workspace must never invalidate a new session.
+let adminSession: { notify: () => void; controller: AbortController } | undefined;
+
+export function watchAdminDenials(notify: () => void) {
+  const session = { notify, controller: new AbortController() };
+  adminSession = session;
+  return () => {
+    session.controller.abort();
+    if (adminSession === session) adminSession = undefined;
+  };
+}
+
 async function request(path: string, init?: RequestInit): Promise<Response> {
+  const session = /^\/api\/(admin\/|knowledge\/(graph|documents)|community\/(channels|topics)\?)/.test(path) ? adminSession : undefined;
+  if (session) {
+    const signal = session.controller.signal;
+    init = { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal };
+  }
   const response = await fetch(`${resolveApiBaseUrl()}${path}`, { credentials: 'include', ...init });
   if (!response.ok) {
+    if ((response.status === 401 || response.status === 403) && session && session === adminSession && !init?.signal?.aborted) {
+      session.notify();
+    }
     throw await responseError(response, `请求失败（${response.status}）`);
   }
   return response;

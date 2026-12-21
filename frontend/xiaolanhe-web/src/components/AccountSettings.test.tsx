@@ -1,3 +1,4 @@
+import KnowledgeAdmin from './KnowledgeAdmin';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AccountSettings from './AccountSettings';
@@ -83,14 +84,20 @@ describe('AccountSettings', () => {
     await waitFor(() => expect(api.replaceAssistantProfile).toHaveBeenCalledWith(expect.objectContaining({ autoMemoryEnabled: true })));
   });
 
-  it('shows async knowledge management only to admins', async () => {
+  it('does not mount admin tools or prefetch documents for admins', async () => {
+    render(<AccountSettings user={{ id: '1', username: 'admin', displayName: 'Admin', role: 'admin' }} authBusy={false} onSignOut={vi.fn()} />);
+    await waitFor(() => expect(api.listAccountSessions).toHaveBeenCalled());
+    expect(api.listKnowledgeDocuments).not.toHaveBeenCalled();
+    expect(api.listAdminFlashSales).not.toHaveBeenCalled();
+    expect(screen.queryByText('社区分区与推荐话题')).not.toBeInTheDocument();
+  });
+
+  it('submits and tracks documents in the knowledge tool', async () => {
     api.createKnowledgeDocument.mockResolvedValue({ trackId: 'track-1', sourceKey: 'xlh-source.txt', status: 'accepted' });
     api.getKnowledgeTrack.mockResolvedValue({ trackId: 'track-1', documents: [{ documentId: 'doc-1', sourceKey: 'xlh-source.txt', status: 'PROCESSED', contentLength: 4, chunksCount: 1 }], totalCount: 1, statusCounts: { PROCESSED: 1 } });
     api.listKnowledgeDocuments.mockResolvedValue({ items: [{ documentId: 'doc-1', sourceKey: 'xlh-source.txt', status: 'PROCESSED', contentLength: 4, chunksCount: 1 }], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 });
-    render(<AccountSettings user={{ id: '1', username: 'admin', displayName: 'Admin', role: 'admin' }} authBusy={false} onSignOut={vi.fn()} />);
+    render(<KnowledgeAdmin />);
     expect(await screen.findByText('LightRAG 知识管理')).toBeInTheDocument();
-    expect(screen.getByText('秒杀活动管理')).toBeInTheDocument();
-    await waitFor(() => expect(api.listAdminFlashSales).toHaveBeenCalledWith(''));
     fireEvent.change(screen.getByLabelText('知识标题'), { target: { value: 'Guide' } });
     fireEvent.change(screen.getByLabelText('知识正文'), { target: { value: 'body' } });
     fireEvent.click(screen.getByRole('button', { name: '提交并跟踪索引' }));
@@ -104,7 +111,7 @@ describe('AccountSettings', () => {
     api.listKnowledgeDocuments
       .mockResolvedValueOnce({ items: [{ documentId: 'doc-1', sourceKey: 'xlh-one.txt', status: 'PROCESSED', contentLength: 4, chunksCount: 1 }], page: 1, pageSize: 20, totalCount: 21, totalPages: 2 })
       .mockResolvedValueOnce({ items: [{ documentId: 'doc-2', sourceKey: 'xlh-two.txt', status: 'PROCESSED', contentLength: 5, chunksCount: 1 }], page: 2, pageSize: 20, totalCount: 21, totalPages: 2 });
-    render(<AccountSettings user={{ id: '1', username: 'admin', displayName: 'Admin', role: 'admin' }} authBusy={false} onSignOut={vi.fn()} />);
+    render(<KnowledgeAdmin />);
     expect(await screen.findByText('xlh-one.txt')).toBeInTheDocument();
     expect(screen.getByText('第 1 / 2 页，共 21 份')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
@@ -115,7 +122,7 @@ describe('AccountSettings', () => {
 
   it('explains when advanced LightRAG routes are disabled', async () => {
     api.listKnowledgeDocuments.mockRejectedValue({ status: 404 });
-    render(<AccountSettings user={{ id: '1', username: 'admin', displayName: 'Admin', role: 'admin' }} authBusy={false} onSignOut={vi.fn()} />);
+    render(<KnowledgeAdmin />);
     expect(await screen.findByText('当前部署未启用高级 AI / LightRAG，知识管理功能不可用。')).toBeInTheDocument();
     expect(screen.queryByLabelText('知识标题')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
