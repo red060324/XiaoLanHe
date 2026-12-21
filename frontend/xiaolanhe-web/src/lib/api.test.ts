@@ -14,6 +14,7 @@ import {
   getAssistantProfile,
   getKnowledgeTrack,
   getMe,
+  watchAdminDenials,
   listCommunityPosts,
   listAdminFlashSales,
   listCouponClaims,
@@ -363,4 +364,28 @@ it('preserves the channel error code alongside the server message', async () => 
   const error = { code: 'channel_unavailable', message: 'channel unavailable' };
   fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status: 404 }));
   await expect(createCommunityPost({ title: '标题', content: '正文' })).rejects.toMatchObject({ status: 404, ...error });
+});
+
+it('isolates late management failures from the next admin session', async () => {
+  const old = vi.fn();
+  const stop = watchAdminDenials(old);
+  let release!: (response: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { release = resolve; }));
+  const pending = listKnowledgeDocuments(1);
+  const signal = fetchMock.mock.calls[0][1].signal;
+  stop();
+  expect(signal.aborted).toBe(true);
+  const current = vi.fn();
+  const cleanup = watchAdminDenials(current);
+  try {
+    release(new Response('', { status: 403 }));
+    await expect(pending).rejects.toMatchObject({ status: 403 });
+    expect(old).not.toHaveBeenCalled();
+    expect(current).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }));
+    await expect(listKnowledgeDocuments(1)).rejects.toMatchObject({ status: 401 });
+    expect(current).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+  }
 });

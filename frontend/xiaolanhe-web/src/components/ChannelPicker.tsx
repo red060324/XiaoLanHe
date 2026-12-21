@@ -321,26 +321,24 @@ export function ChannelSidebar({
   );
 }
 
-export function CommunityAdmin() {
-  const [open, setOpen] = useState(false);
+export function CommunityAdmin({ section }: { section: 'channels' | 'topics' }) {
   return (
     <section className="settings-card">
-      <button type="button" className="secondary-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-        社区分区与推荐话题
-      </button>
-      {open && <AdminForm />}
+      {section === 'channels' ? <ChannelsAdmin /> : <TopicsAdmin />}
     </section>
   );
 }
-function AdminForm() {
+function ChannelsAdmin() {
   const [items, setItems] = useState<Channel[]>([]);
   const [editing, setEditing] = useState<Channel>();
-  const [names, setNames] = useState('');
   const [status, setStatus] = useState('');
   const [ready, setReady] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [rev, reload] = useState(0);
+  const submittingRef = useRef(false);
   useEffect(() => {
     const ctrl = new AbortController();
+    setStatus('');
     async function load() {
       const all: Channel[] = [];
       let cursor = '';
@@ -349,15 +347,8 @@ function AdminForm() {
         all.push(...page.items);
         cursor = page.nextCursor || '';
       } while (cursor && !ctrl.signal.aborted);
-      const data = await listTopics('', '', ctrl.signal);
       if (ctrl.signal.aborted) return;
       setItems(all);
-      setNames(
-        data.items
-          .filter((t) => t.official)
-          .map((t) => t.name)
-          .join('\n')
-      );
       setReady(true);
     }
     load().catch(() => {
@@ -369,11 +360,14 @@ function AdminForm() {
     <div className="v3-admin">
       <p role="status">{status}</p>
       {!ready ? (
-        <button onClick={() => reload(rev + 1)}>重新加载</button>
+        <button type="button" onClick={() => reload((n) => n + 1)}>
+          重新加载
+        </button>
       ) : (
         <>
           <select
             aria-label="编辑官方分区"
+            disabled={saving}
             value={editing?.key || ''}
             onChange={(e) => setEditing(items.find((c) => c.key === e.target.value))}
           >
@@ -386,10 +380,13 @@ function AdminForm() {
             ))}
           </select>
           <form
-            key={editing?.key}
+            key={editing?.key ?? ''}
             onSubmit={async (e) => {
               e.preventDefault();
+              if (submittingRef.current) return;
               const data = new FormData(e.currentTarget);
+              submittingRef.current = true;
+              setSaving(true);
               try {
                 const result = await saveOfficialChannel(
                   editing?.key.split(':')[1] || '',
@@ -402,6 +399,9 @@ function AdminForm() {
                 setStatus('分区已保存');
               } catch {
                 setStatus('保存失败，请检查名称和图标地址');
+              } finally {
+                submittingRef.current = false;
+                setSaving(false);
               }
             }}
           >
@@ -422,15 +422,62 @@ function AdminForm() {
             <label>
               <input type="checkbox" name="enabled" defaultChecked={editing?.enabled ?? true} /> 启用
             </label>
-            <button className="secondary-btn">保存分区</button>
+            <button type="submit" className="secondary-btn" disabled={saving}>
+              保存分区
+            </button>
           </form>
+        </>
+      )}
+    </div>
+  );
+}
+function TopicsAdmin() {
+  const [names, setNames] = useState('');
+  const [status, setStatus] = useState('');
+  const [ready, setReady] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [rev, reload] = useState(0);
+  const submittingRef = useRef(false);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setStatus('');
+    listTopics('', '', ctrl.signal)
+      .then((data) => {
+        if (ctrl.signal.aborted) return;
+        setNames(
+          data.items
+            .filter((t) => t.official)
+            .map((t) => t.name)
+            .join('\n')
+        );
+        setReady(true);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setStatus('加载失败');
+      });
+    return () => ctrl.abort();
+  }, [rev]);
+  return (
+    <div className="v3-admin">
+      <p role="status">{status}</p>
+      {!ready ? (
+        <button type="button" onClick={() => reload((n) => n + 1)}>
+          重新加载
+        </button>
+      ) : (
+        <>
           <label>
             官方推荐话题，每行一个
             <textarea value={names} onChange={(e) => setNames(e.target.value)} />
           </label>
           <button
+            type="button"
             className="secondary-btn"
+            disabled={saving}
             onClick={async () => {
+              if (submittingRef.current) return;
+              submittingRef.current = true;
+              setSaving(true);
               try {
                 await savePresets(
                   names
@@ -441,6 +488,9 @@ function AdminForm() {
                 setStatus('推荐话题已保存');
               } catch {
                 setStatus('保存失败，请检查话题名称和重复项');
+              } finally {
+                submittingRef.current = false;
+                setSaving(false);
               }
             }}
           >
