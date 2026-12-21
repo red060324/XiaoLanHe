@@ -10,6 +10,8 @@ import (
 	accountpg "github.com/red060324/XiaoLanHe/internal/account/repository/postgres"
 	account "github.com/red060324/XiaoLanHe/internal/account/usecase"
 	pgadapter "github.com/red060324/XiaoLanHe/internal/adapter/postgres"
+	adminopspg "github.com/red060324/XiaoLanHe/internal/adminops/repository/postgres"
+	adminops "github.com/red060324/XiaoLanHe/internal/adminops/usecase"
 	assistantpg "github.com/red060324/XiaoLanHe/internal/assistant/repository/postgres"
 	assistantuc "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
 	catalogpg "github.com/red060324/XiaoLanHe/internal/catalog/repository/postgres"
@@ -37,6 +39,7 @@ type Bundle struct {
 	Promotion       promotion.Store
 	Order           order.Store
 	FlashSale       flashsale.Store
+	AdminOps        adminops.OverviewStore
 	Memory          assistantuc.MemoryStore
 	MemoryExtractor assistantuc.ExtractionSessionReader
 	Profile         assistantuc.ProfileStore
@@ -73,6 +76,7 @@ func Open(ctx context.Context, databaseURL string, dbCfg config.DatabaseConfig) 
 		Promotion:       promotionpg.NewStore(pool),
 		Order:           orderpg.NewStore(pool),
 		FlashSale:       flashpg.NewStore(pool),
+		AdminOps:        adminopspg.NewStore(pool),
 		Memory:          memStore,
 		MemoryExtractor: memStore,
 		Profile:         profStore,

@@ -132,7 +132,7 @@ func (a *UnifiedAssistant) WithLivePriceSearcher(searcher LivePriceSearcher) *Un
 
 func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantInput) (legacy.Answer, error) {
 	started := time.Now()
-	request, budget, runCtx, cancel, tier, progress, err := a.prepare(ctx, input)
+	request, budget, runCtx, cancel, tier, progress, degradeReasons, err := a.prepare(ctx, input)
 	if cancel != nil {
 		defer cancel()
 	}
@@ -147,6 +147,10 @@ func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantI
 	answer, err := a.answerer.GenerateAnswer(runCtx, request)
 	answer.Route = string(request.Route)
 	answer.Progress = progress
+	reasons := legacy.NormalizeDegradeReasons(degradeReasons)
+	degraded := len(reasons) > 0
+	answer.Degraded = &degraded
+	answer.DegradeReasons = reasons
 	outcome := "ok"
 	if err != nil {
 		outcome = "error"
@@ -157,7 +161,7 @@ func (a *UnifiedAssistant) Generate(ctx context.Context, input legacy.AssistantI
 
 func (a *UnifiedAssistant) Stream(ctx context.Context, input legacy.AssistantInput) (legacy.AnswerStream, error) {
 	started := time.Now()
-	request, budget, runCtx, cancel, tier, progress, err := a.prepare(ctx, input)
+	request, budget, runCtx, cancel, tier, progress, degradeReasons, err := a.prepare(ctx, input)
 	if err != nil {
 		if cancel != nil {
 			cancel()
@@ -176,25 +180,28 @@ func (a *UnifiedAssistant) Stream(ctx context.Context, input legacy.AssistantInp
 		cancel()
 		return nil, err
 	}
+	reasons := legacy.NormalizeDegradeReasons(degradeReasons)
 	return &advancedStream{
-		AnswerStream:  stream,
-		ctx:           ctx,
-		route:         string(request.Route),
-		tier:          string(tier),
-		runID:         runIDFromContext(runCtx),
-		budget:        budget,
-		started:       started,
-		evidenceCount: len(request.Evidence),
-		hasPlan:       request.Plan != "",
-		progress:      progress,
-		cancel:        cancel,
+		AnswerStream:   stream,
+		ctx:            ctx,
+		route:          string(request.Route),
+		tier:           string(tier),
+		runID:          runIDFromContext(runCtx),
+		budget:         budget,
+		started:        started,
+		evidenceCount:  len(request.Evidence),
+		hasPlan:        request.Plan != "",
+		progress:       progress,
+		degraded:       len(reasons) > 0,
+		degradeReasons: reasons,
+		cancel:         cancel,
 	}, nil
 }
 
-func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput) (legacy.AnswerRequest, *Budget, context.Context, context.CancelFunc, entity.Tier, []legacy.ProgressEvent, error) {
+func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput) (legacy.AnswerRequest, *Budget, context.Context, context.CancelFunc, entity.Tier, []legacy.ProgressEvent, []string, error) {
 	runID, err := a.newRunID()
 	if err != nil {
-		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, err
+		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, nil, err
 	}
 	limit := a.config.Limit
 	if input.DeepSearch && a.deepSearch != nil {
@@ -202,7 +209,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	}
 	budget, err := NewBudget(limit)
 	if err != nil {
-		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, err
+		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, nil, err
 	}
 	runCtx, cancel := budget.Context(parent)
 	runCtx = context.WithValue(runCtx, runIDContextKey{}, runID)
@@ -224,7 +231,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			Route:        legacy.RouteDirect,
 			Notes:        []string{"guardrail:direct_prompt_injection"},
 		}
-		return request, budget, runCtx, cancel, entity.TierDirect, nil, nil
+		return request, budget, runCtx, cancel, entity.TierDirect, nil, nil, nil
 	}
 
 	// Load explicit user profile before triage so constraints & region are available.
@@ -232,7 +239,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	if input.UserID > 0 {
 		if loaded, found, profileErr := a.profiles.LoadAssistantProfile(runCtx, input.UserID); profileErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, "", nil, fmt.Errorf("load assistant profile: %w", profileErr)
+			return legacy.AnswerRequest{}, nil, nil, nil, "", nil, nil, fmt.Errorf("load assistant profile: %w", profileErr)
 		} else if found {
 			profile = loaded
 		}
@@ -297,7 +304,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		dsOutcome, dsErr := a.deepSearch.Execute(runCtx, input.Message, input.Context, eff, input.UserID, budget, evidenceStore, emitProgress)
 		if dsErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, entity.TierDeepSearch, nil, dsErr
+			return legacy.AnswerRequest{}, nil, nil, nil, entity.TierDeepSearch, nil, nil, dsErr
 		}
 		request.Notes = append(request.Notes, dsOutcome.Notes...)
 		for _, ev := range dsOutcome.Evidence {
@@ -314,7 +321,11 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		progressMu.Lock()
 		finalProgress := append([]legacy.ProgressEvent(nil), progressLog...)
 		progressMu.Unlock()
-		return request, budget, runCtx, cancel, entity.TierDeepSearch, finalProgress, nil
+		dsReasons := legacy.NormalizeDegradeReasons(dsOutcome.DegradeReasons)
+		if dsOutcome.Degraded && len(dsReasons) == 0 {
+			dsReasons = []string{legacy.DegradeReasonDeepSearchFallback}
+		}
+		return request, budget, runCtx, cancel, entity.TierDeepSearch, finalProgress, dsReasons, nil
 	}
 
 	allSources := map[entity.QuerySource]bool{
@@ -334,8 +345,9 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	decision, fallbackReason, err := a.triage.Triage(runCtx, input.Message, input.Context, working, allSources, allModes, a.config.WebEnabled, budget)
 	if err != nil {
 		cancel()
-		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, fmt.Errorf("triage: %w", err)
+		return legacy.AnswerRequest{}, nil, nil, nil, "", nil, nil, fmt.Errorf("triage: %w", err)
 	}
+	var degradeReasons []string
 	slog.InfoContext(runCtx, "assistant triage completed",
 		"event", "assistant.triage",
 		"run_id", runID,
@@ -346,6 +358,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	)
 	if fallbackReason != "" {
 		RecordAssistantFallback("triage", fallbackReason)
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonTriageFallback)
 	}
 	RecordAssistantEvent("assistant.triage", "triage", "route", "ok", "complete", string(decision.Tier), decision.SkillID, triageStarted)
 
@@ -380,7 +393,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 
 	// Tier 0: Direct chat or clarification.
 	if decision.Tier == entity.TierDirect {
-		return request, budget, runCtx, cancel, decision.Tier, nil, nil
+		return request, budget, runCtx, cancel, decision.Tier, nil, legacy.NormalizeDegradeReasons(degradeReasons), nil
 	}
 
 	evidenceStore := NewEvidenceStore()
@@ -426,7 +439,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, input.Message, eff, input.UserID, working, budget, evidenceStore)
 		if catErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, catErr
+			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, nil, catErr
 		}
 		if a.workingState != nil && input.SessionKey != "" {
 			_ = a.workingState.SaveWorkingState(runCtx, input.SessionKey, updatedWorking)
@@ -441,7 +454,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		})
 		request.Notes = append(request.Notes, catNotes...)
 		request.Evidence = append(request.Evidence, catEvidence...)
-		return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
+		return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), legacy.NormalizeDegradeReasons(degradeReasons), nil
 	}
 
 	// Tier 2 & Tier 3: Parallel multi-source retrieval.
@@ -470,7 +483,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	outcome, err := a.retriever.Execute(runCtx, decision.Units, eff, input.UserID, budget, evidenceStore)
 	if err != nil {
 		cancel()
-		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, err
+		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, nil, err
 	}
 	// If local sources yielded zero evidence on a research query and web search is enabled
 	// but was not queried yet, automatically broaden once to web search so valid questions
@@ -490,8 +503,8 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			Freshness: "recent",
 		}
 		if webOut, webErr := a.retriever.Execute(runCtx, []entity.QueryUnit{webUnit}, eff, input.UserID, budget, evidenceStore); webErr == nil && len(webOut.Evidence) > 0 {
-			outcome = mergeRetrievalOutcomes(outcome, webOut, collectRequiredFacets(decision.Units))
 			outcome.AllSourcesFailed = false
+			outcome = mergeRetrievalOutcomes(outcome, webOut, collectRequiredFacets(decision.Units))
 			emitProgress(legacy.ProgressEvent{
 				StepID: "r1-web-fallback",
 				Phase:  "search",
@@ -501,6 +514,22 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 				Title:  fmt.Sprintf("联网补充检索完成（命中 %d 条资料）", len(webOut.Evidence)),
 			})
 		} else {
+			if webErr != nil {
+				if outcome.SourceErrors == nil {
+					outcome.SourceErrors = make(map[string]string)
+				}
+				outcome.SourceErrors[string(entity.SourceWeb)] = ErrorClass(webErr)
+			} else if len(webOut.SourceErrors) > 0 {
+				if outcome.SourceErrors == nil {
+					outcome.SourceErrors = make(map[string]string, len(webOut.SourceErrors))
+				}
+				for src, msg := range webOut.SourceErrors {
+					outcome.SourceErrors[src] = msg
+				}
+			}
+			if len(outcome.SourceErrors) > 0 && !outcome.AllSourcesFailed {
+				outcome.Partial = true
+			}
 			emitProgress(legacy.ProgressEvent{
 				StepID: "r1-web-fallback",
 				Phase:  "search",
@@ -524,8 +553,9 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	})
 	if outcome.AllSourcesFailed {
 		RecordAssistantFallback("retrieval", "all_sources_failed")
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonRetrievalAllFailed)
 		request.Notes = append(request.Notes, ResearchEvidenceUnavailableNote)
-		return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
+		return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), legacy.NormalizeDegradeReasons(degradeReasons), nil
 	}
 	if len(outcome.MissingFacets) > 0 && a.replan != nil {
 		replanStarted := time.Now()
@@ -551,10 +581,20 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			a.config.WebEnabled,
 			budget,
 		)
+		if replanErr != nil || (replanReason != "" && replanReason != "no_missing_facets") {
+			degradeReasons = append(degradeReasons, legacy.DegradeReasonReplanFallback)
+			if replanReason != "" {
+				RecordAssistantFallback("replan", replanReason)
+			} else {
+				RecordAssistantFallback("replan", ErrorClass(replanErr))
+			}
+		}
 		if replanErr == nil && len(replanUnits) > 0 {
 			retryOutcome, retryErr := a.retriever.Execute(runCtx, replanUnits, eff, input.UserID, budget, evidenceStore)
 			if retryErr == nil {
 				outcome = mergeRetrievalOutcomes(outcome, retryOutcome, collectRequiredFacets(decision.Units))
+			} else {
+				degradeReasons = append(degradeReasons, legacy.DegradeReasonRetrievalPartial)
 			}
 			slog.InfoContext(runCtx, "assistant corrective replan completed",
 				"event", "assistant.replan",
@@ -564,9 +604,6 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 				"remaining_missing_facets", len(outcome.MissingFacets),
 				"outcome", "ok",
 			)
-			if replanReason != "" {
-				RecordAssistantFallback("replan", replanReason)
-			}
 			RecordAssistantEvent("assistant.replan", "replan", "corrective", "ok", "complete", string(decision.Tier), decision.SkillID, replanStarted)
 		}
 		emitProgress(legacy.ProgressEvent{
@@ -578,8 +615,9 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			Title:  fmt.Sprintf("定向补搜完成（累计 %d 条资料）", len(outcome.Evidence)),
 		})
 	}
-	if outcome.Partial {
+	if outcome.Partial || len(outcome.SourceErrors) > 0 {
 		RecordAssistantFallback("retrieval", "partial_source")
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonRetrievalPartial)
 		request.Notes = append(request.Notes, FormatSourceDegradationNotes(outcome.SourceErrors)...)
 	}
 	if len(outcome.MissingFacets) > 0 {
@@ -631,7 +669,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		Title:  fmt.Sprintf("检索完成，正在综合 %d 条资料撰写回答", len(request.Evidence)),
 	})
 
-	return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), nil
+	return request, budget, runCtx, cancel, decision.Tier, snapshotProgress(), legacy.NormalizeDegradeReasons(degradeReasons), nil
 }
 
 func hasNonCatalogEvidence(items []entity.Evidence) bool {
@@ -936,6 +974,8 @@ func mergeRetrievalOutcomes(base, retry RetrievalOutcome, requiredFacets []strin
 		for src, msg := range retry.SourceErrors {
 			merged.SourceErrors[src] = msg
 		}
+	}
+	if len(merged.SourceErrors) > 0 && !merged.AllSourcesFailed {
 		merged.Partial = true
 	}
 	_, merged.MissingFacets = EvaluateFacetCoverage(requiredFacets, merged.Evidence)
@@ -1081,19 +1121,21 @@ func runIDFromContext(ctx context.Context) string {
 
 type advancedStream struct {
 	legacy.AnswerStream
-	ctx           context.Context
-	route, runID  string
-	tier          string
-	budget        *Budget
-	started       time.Time
-	ttftMS        int64
-	evidenceCount int
-	hasPlan       bool
-	progress      []legacy.ProgressEvent
-	cancel        context.CancelFunc
-	ttftOnce      sync.Once
-	closeOnce     sync.Once
-	finishOnce    sync.Once
+	ctx            context.Context
+	route, runID   string
+	tier           string
+	budget         *Budget
+	started        time.Time
+	ttftMS         int64
+	evidenceCount  int
+	hasPlan        bool
+	progress       []legacy.ProgressEvent
+	degraded       bool
+	degradeReasons []string
+	cancel         context.CancelFunc
+	ttftOnce       sync.Once
+	closeOnce      sync.Once
+	finishOnce     sync.Once
 }
 
 func (s *advancedStream) Route() string { return s.route }
@@ -1107,6 +1149,11 @@ func (s *advancedStream) Citations() []legacy.Citation {
 
 func (s *advancedStream) Progress() []legacy.ProgressEvent {
 	return append([]legacy.ProgressEvent(nil), s.progress...)
+}
+
+func (s *advancedStream) Degradation() (*bool, []string) {
+	d := s.degraded
+	return &d, append([]string(nil), s.degradeReasons...)
 }
 
 func (s *advancedStream) Recv() (string, error) {
