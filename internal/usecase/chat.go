@@ -69,12 +69,18 @@ type ProgressedStream interface {
 	Progress() []ProgressEvent
 }
 
+type DegradationStream interface {
+	Degradation() (*bool, []string)
+}
+
 type Answer struct {
-	Text      string
-	Model     string
-	Route     string
-	Citations []Citation
-	Progress  []ProgressEvent
+	Text           string
+	Model          string
+	Route          string
+	Citations      []Citation
+	Progress       []ProgressEvent
+	Degraded       *bool
+	DegradeReasons []string
 }
 
 type ChatInput struct {
@@ -259,10 +265,18 @@ func (c *Chat) Run(ctx context.Context, in ChatInput) (ChatResult, error) {
 	if len(progress) == 0 && len(progressLog) > 0 {
 		progress = progressLog
 	}
+	degradeReasons := NormalizeDegradeReasons(answer.DegradeReasons)
+	degraded := cloneBoolPtr(answer.Degraded)
+	if degraded == nil && len(degradeReasons) > 0 {
+		v := true
+		degraded = &v
+	}
 	meta := MessageMetadata{
-		DeepSearch: in.DeepSearch,
-		Citations:  answer.Citations,
-		Progress:   progress,
+		DeepSearch:     in.DeepSearch,
+		Citations:      answer.Citations,
+		Progress:       progress,
+		Degraded:       degraded,
+		DegradeReasons: degradeReasons,
 	}
 	if err := saveAssistantMessage(ctx, c.store, sessionDBID, assistantMessageKey, answer.Text, answer.Model, meta); err != nil {
 		return ChatResult{}, fmt.Errorf("save assistant message: %w", err)
@@ -368,11 +382,20 @@ func saveAssistantMessage(
 	messageKey, content, model string,
 	meta MessageMetadata,
 ) error {
-	hasMeta := meta.DeepSearch || len(meta.Citations) > 0 || len(meta.Progress) > 0
+	meta.DegradeReasons = NormalizeDegradeReasons(meta.DegradeReasons)
+	hasMeta := meta.DeepSearch || len(meta.Citations) > 0 || len(meta.Progress) > 0 || meta.Degraded != nil || len(meta.DegradeReasons) > 0
 	if hasMeta {
 		return store.SaveMessageWithMetadata(ctx, sessionDBID, messageKey, "assistant", content, model, meta)
 	}
 	return store.SaveMessageWithKey(ctx, sessionDBID, messageKey, "assistant", content, model)
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 func (c *Chat) refreshMemory(ctx context.Context, sessionID int64) {
@@ -440,10 +463,23 @@ func (s *persistingStream) Recv() (string, error) {
 	if !errors.Is(err, io.EOF) || s.done {
 		return "", err
 	}
+	var degraded *bool
+	var degradeReasons []string
+	if ds, ok := s.AnswerStream.(DegradationStream); ok {
+		d, reasons := ds.Degradation()
+		degradeReasons = NormalizeDegradeReasons(reasons)
+		degraded = cloneBoolPtr(d)
+		if degraded == nil && len(degradeReasons) > 0 {
+			v := true
+			degraded = &v
+		}
+	}
 	meta := MessageMetadata{
-		DeepSearch: s.deepSearch,
-		Citations:  s.Citations(),
-		Progress:   s.progress,
+		DeepSearch:     s.deepSearch,
+		Citations:      s.Citations(),
+		Progress:       s.progress,
+		Degraded:       degraded,
+		DegradeReasons: degradeReasons,
 	}
 	if err := saveAssistantMessage(s.ctx, s.store, s.sessionDBID, s.messageKey, string(s.answer), s.Model(), meta); err != nil {
 		return "", fmt.Errorf("save streamed assistant message: %w", err)

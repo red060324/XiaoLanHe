@@ -5,6 +5,7 @@ import './AdminWorkspace.css';
 export interface AdminWorkspaceProps {
   page: AdminPage;
   name: string;
+  homeOverview?: ReactNode;
   children: ReactNode;
   onNavigate: (page: AdminPage) => void;
   onExit: () => void;
@@ -37,6 +38,7 @@ const Icon = ({ name }: { name: keyof typeof ICONS }) => (
 export default function AdminWorkspace({
   page,
   name,
+  homeOverview,
   children,
   onNavigate,
   onExit,
@@ -172,6 +174,7 @@ export default function AdminWorkspace({
                 <h1 id="xlh-admin-title">管理后台</h1>
                 <p>管理社区内容、秒杀活动和知识库。</p>
               </div>
+              {homeOverview}
               <div className="xlh-admin-grid">
                 {adminTools.map((t) => (
                   <button

@@ -18,6 +18,8 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/adapter/steamprice"
 	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	"github.com/red060324/XiaoLanHe/internal/adapter/websearch"
+	adminopsentry "github.com/red060324/XiaoLanHe/internal/adminops/entry"
+	adminops "github.com/red060324/XiaoLanHe/internal/adminops/usecase"
 	assistantagent "github.com/red060324/XiaoLanHe/internal/assistant/agent/eino"
 	assistantentity "github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	assistantentry "github.com/red060324/XiaoLanHe/internal/assistant/entry"
@@ -377,6 +379,7 @@ func main() {
 	server := entry.NewHTTPWithServices(cfg.Address, chatService, search, accountService)
 	server.RegisterMetrics(cfg.MetricsToken, platformmetrics.Default())
 	accountentry.NewHTTP(accountService, cfg.CookieSecure, cfg.PublicOrigin).Register(server.Router())
+	adminopsentry.NewHTTP(adminops.NewService(stores.AdminOps), accountService).Register(server.Router())
 	assistantentry.NewProfileHTTP(assistantuc.NewProfileService(assistantProfileStore), accountService, cfg.PublicOrigin).Register(server.Router())
 	knowledgeentry.NewHTTP(knowledgeService, accountService, cfg.PublicOrigin).Register(server.Router())
 	catalogentry.NewHTTP(catalogService, accountService, cfg.PublicOrigin).Register(server.Router())

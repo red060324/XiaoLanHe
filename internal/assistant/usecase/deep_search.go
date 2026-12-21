@@ -120,9 +120,11 @@ func (c DeepSearchConfig) BudgetLimit() entity.BudgetLimit {
 }
 
 type DeepSearchOutcome struct {
-	Evidence      []entity.Evidence
-	Notes         []string
-	MissingFacets []string
+	Evidence       []entity.Evidence
+	Notes          []string
+	MissingFacets  []string
+	Degraded       bool
+	DegradeReasons []string
 }
 
 type DeepSearchRunner interface {
@@ -574,17 +576,21 @@ func (e *DeepSearchExecutor) Execute(
 
 	_, finalMissing := EvaluateFacetCoverage(plan.RequiredFacets, allEvidence)
 	var notes []string
+	var degradeReasons []string
 	if len(allEvidence) == 0 {
 		RecordAssistantFallback("deep_search", "all_sources_failed")
 		notes = append(notes, ResearchEvidenceUnavailableNote)
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonDeepSearchAllFailed)
 	} else {
 		if len(sourceErrors) > 0 {
 			notes = append(notes, FormatSourceDegradationNotes(sourceErrors)...)
+			degradeReasons = append(degradeReasons, legacy.DegradeReasonDeepSearchPartial)
 		}
 		if len(finalMissing) > 0 {
 			notes = append(notes, fmt.Sprintf("深度搜索已完成多轮核查，但以下细节仍缺少权威实证，请在回答中如实标注，切勿臆造：%s。", strings.Join(finalMissing, "、")))
 		}
 	}
+	degradeReasons = legacy.NormalizeDegradeReasons(degradeReasons)
 
 	notify(legacy.ProgressEvent{
 		StepID: "ds-synthesize",
@@ -596,9 +602,11 @@ func (e *DeepSearchExecutor) Execute(
 	})
 
 	return DeepSearchOutcome{
-		Evidence:      allEvidence,
-		Notes:         notes,
-		MissingFacets: finalMissing,
+		Evidence:       allEvidence,
+		Notes:          notes,
+		MissingFacets:  finalMissing,
+		Degraded:       len(degradeReasons) > 0,
+		DegradeReasons: degradeReasons,
 	}, nil
 }
 

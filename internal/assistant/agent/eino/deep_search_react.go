@@ -140,6 +140,7 @@ type reactRunState struct {
 	nextEvSeq         int
 	stepSeq           int
 	webSearchFailures int
+	sourceError       bool
 	seenQueries       map[string]bool
 }
 
@@ -243,12 +244,38 @@ func (s *reactRunState) addNote(note string) {
 	s.notes = append(s.notes, note)
 }
 
-func (s *reactRunState) snapshotOutcome() ([]entity.Evidence, []string, int) {
+func (s *reactRunState) recordSourceError() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sourceError = true
+}
+
+func (s *reactRunState) snapshotOutcome() ([]entity.Evidence, []string, int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	evCopy := append([]entity.Evidence(nil), s.evidence...)
 	notesCopy := append([]string(nil), s.notes...)
-	return evCopy, notesCopy, s.toolCalls
+	return evCopy, notesCopy, s.toolCalls, s.sourceError
+}
+
+func (a *ReActDeepSearchAgent) executeFallback(
+	ctx context.Context,
+	message string,
+	contextText string,
+	eff entity.EffectiveConstraints,
+	userID int64,
+	budget *assistant.Budget,
+	evidenceStore *assistant.EvidenceStore,
+	onProgress func(legacy.ProgressEvent),
+) (assistant.DeepSearchOutcome, error) {
+	fbOut, fbErr := a.fallback.Execute(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
+	if fbErr != nil {
+		return assistant.DeepSearchOutcome{}, fbErr
+	}
+	reasons := append(append([]string(nil), fbOut.DegradeReasons...), legacy.DegradeReasonDeepSearchFallback)
+	fbOut.DegradeReasons = legacy.NormalizeDegradeReasons(reasons)
+	fbOut.Degraded = true
+	return fbOut, nil
 }
 
 func (a *ReActDeepSearchAgent) Execute(
@@ -263,7 +290,7 @@ func (a *ReActDeepSearchAgent) Execute(
 ) (outcome assistant.DeepSearchOutcome, err error) {
 	if a == nil || a.model == nil {
 		if a != nil && a.fallback != nil {
-			return a.fallback.Execute(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
+			return a.executeFallback(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
 		}
 		return assistant.DeepSearchOutcome{}, nil
 	}
@@ -319,7 +346,7 @@ func (a *ReActDeepSearchAgent) Execute(
 				"error", err.Error(),
 			)
 			stopReason = "fallback_tool_init"
-			return a.fallback.Execute(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
+			return a.executeFallback(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
 		}
 		return assistant.DeepSearchOutcome{}, err
 	}
@@ -327,7 +354,7 @@ func (a *ReActDeepSearchAgent) Execute(
 	if err != nil {
 		if a.fallback != nil {
 			stopReason = "fallback_tool_info"
-			return a.fallback.Execute(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
+			return a.executeFallback(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
 		}
 		return assistant.DeepSearchOutcome{}, err
 	}
@@ -339,7 +366,7 @@ func (a *ReActDeepSearchAgent) Execute(
 				"error", err.Error(),
 			)
 			stopReason = "fallback_with_tools"
-			return a.fallback.Execute(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
+			return a.executeFallback(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
 		}
 		return assistant.DeepSearchOutcome{}, err
 	}
@@ -395,7 +422,7 @@ func (a *ReActDeepSearchAgent) Execute(
 					"error", modelErr.Error(),
 				)
 				stopReason = "fallback_model_error"
-				return a.fallback.Execute(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
+				return a.executeFallback(ctx, message, contextText, eff, userID, budget, evidenceStore, onProgress)
 			}
 			stopReason = "model_error"
 			state.addNote("深度搜索推理过程中断，以下基于已收集的部分证据作答。")
@@ -432,7 +459,7 @@ func (a *ReActDeepSearchAgent) Execute(
 		}
 	}
 
-	evList, notes, totalTools := state.snapshotOutcome()
+	evList, notes, totalTools, hasSourceError := state.snapshotOutcome()
 	if evidenceStore != nil && len(evList) > 0 {
 		for i := range evList {
 			evList[i] = evidenceStore.Add(evList[i])
@@ -441,6 +468,18 @@ func (a *ReActDeepSearchAgent) Execute(
 	if len(evList) == 0 {
 		notes = append(notes, "本次深度搜索未检索到可靠外部证据，请谨慎参考常识并明确说明限制。")
 	}
+
+	var degradeReasons []string
+	switch stopReason {
+	case "timeout", "model_budget", "model_error", "tool_budget":
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonDeepSearchInterrupted)
+	}
+	if len(evList) == 0 && (totalTools > 0 || hasSourceError || stopReason != "complete") {
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonDeepSearchAllFailed)
+	} else if len(evList) > 0 && hasSourceError {
+		degradeReasons = append(degradeReasons, legacy.DegradeReasonDeepSearchPartial)
+	}
+	degradeReasons = legacy.NormalizeDegradeReasons(degradeReasons)
 
 	span.SetAttributes(attribute.Int("react.tool_calls", totalTools))
 	slog.InfoContext(ctx, "react deep search finished",
@@ -460,8 +499,10 @@ func (a *ReActDeepSearchAgent) Execute(
 	})
 
 	return assistant.DeepSearchOutcome{
-		Evidence: evList,
-		Notes:    notes,
+		Evidence:       evList,
+		Notes:          notes,
+		Degraded:       len(degradeReasons) > 0,
+		DegradeReasons: degradeReasons,
 	}, nil
 }
 
@@ -596,6 +637,7 @@ func (a *ReActDeepSearchAgent) buildTools(
 				return marshalToolError("query is required"), nil
 			}
 			if state.isWebSearchCircuitOpen() {
+				state.recordSourceError()
 				return marshalToolError("web_search temporarily unavailable after consecutive timeouts; stop retrying web_search and answer with available context"), nil
 			}
 			if !state.markQuerySeen("web_search", query) {
@@ -614,6 +656,7 @@ func (a *ReActDeepSearchAgent) buildTools(
 			items, err := a.webSearch.SearchWebDetailed(sCtx, query, limit)
 			if err != nil {
 				state.recordWebSearchOutcome(false)
+				state.recordSourceError()
 				return marshalToolError(fmt.Sprintf("web_search failed: %v", err)), nil
 			}
 			state.recordWebSearchOutcome(true)
@@ -737,15 +780,22 @@ func (a *ReActDeepSearchAgent) buildTools(
 					Sources: []entity.QuerySource{entity.SourceCatalog},
 				}
 				outcome, err := a.retriever.Execute(ctx, []entity.QueryUnit{unit}, eff, userID, budget, evidenceStore)
-				if err != nil && a.livePrice == nil {
-					return marshalToolError(fmt.Sprintf("catalog_lookup failed: %v", err)), nil
-				}
-				if err == nil {
+				if err != nil {
+					state.recordSourceError()
+					if a.livePrice == nil {
+						return marshalToolError(fmt.Sprintf("catalog_lookup failed: %v", err)), nil
+					}
+				} else {
+					if len(outcome.SourceErrors) > 0 {
+						state.recordSourceError()
+					}
 					items = append(items, outcome.Evidence...)
 				}
 			}
 			if a.livePrice != nil {
-				if quote, found, lErr := a.livePrice.LookupMultiRegion(ctx, query, userMessage); lErr == nil && found {
+				if quote, found, lErr := a.livePrice.LookupMultiRegion(ctx, query, userMessage); lErr != nil {
+					state.recordSourceError()
+				} else if found {
 					_, _, _ = state.registerWebURL(quote.StoreURL, quote.Title)
 					items = append(items, entity.Evidence{
 						Source:  "web",
@@ -779,7 +829,11 @@ func (a *ReActDeepSearchAgent) buildTools(
 			}
 			outcome, err := a.retriever.Execute(ctx, []entity.QueryUnit{unit}, eff, userID, budget, evidenceStore)
 			if err != nil {
+				state.recordSourceError()
 				return marshalToolError(fmt.Sprintf("kb_search failed: %v", err)), nil
+			}
+			if len(outcome.SourceErrors) > 0 {
+				state.recordSourceError()
 			}
 			return recordLocalRetrievalEvidence(state, query, outcome.Evidence), nil
 		})

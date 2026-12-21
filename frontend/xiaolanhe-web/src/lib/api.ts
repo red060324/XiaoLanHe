@@ -449,6 +449,56 @@ export async function createKnowledgeDocument(draft: KnowledgeDocumentDraft): Pr
   });
 }
 
+export type AdminOpsWindow = 'today' | '7d' | '30d';
+
+export type AdminOpsCoverage = 'no_samples' | 'uncollected' | 'partial' | 'complete';
+
+export type AdminOpsAssistantStats = {
+  totalAnswers: number;
+  trackedAnswers: number;
+  untrackedAnswers: number;
+  degradedAnswers: number;
+  degradedRate: number | null;
+  coverage: AdminOpsCoverage;
+};
+
+export type AdminOpsDailyPoint = {
+  date: string;
+  newUsers: number;
+  postsCreated: number;
+  uniquePostAuthors: number;
+  commentsCreated: number;
+  assistant: AdminOpsAssistantStats;
+};
+
+export type AdminOpsOverview = {
+  window: AdminOpsWindow;
+  timezone: string;
+  rangeStart: string;
+  rangeEnd: string;
+  generatedAt: string;
+  summary: {
+    newUsers: number;
+    postsCreated: number;
+    uniquePostAuthors: number;
+    commentsCreated: number;
+    assistant: AdminOpsAssistantStats;
+  };
+  stock: {
+    publishedPosts: number;
+    publishedComments: number;
+  };
+  days: AdminOpsDailyPoint[];
+};
+
+export async function getAdminOpsOverview(
+  window: AdminOpsWindow = '7d',
+  signal?: AbortSignal,
+): Promise<AdminOpsOverview> {
+  const params = new URLSearchParams({ window });
+  return requestJSON<AdminOpsOverview>(`/api/admin/ops/overview?${params}`, { signal });
+}
+
 export async function getKnowledgeTrack(trackId: string, signal?: AbortSignal): Promise<KnowledgeTrack> {
   return requestJSON<KnowledgeTrack>(`/api/admin/knowledge/tracks/${encodeURIComponent(trackId)}`, { signal });
 }

@@ -50,6 +50,7 @@ import { generateUUID } from './lib/uuid';
 const ChatMessageList = lazy(() => import('./components/ChatMessageList'));
 import AdminGate from './components/AdminGate';
 import AdminWorkspace from './components/AdminWorkspace';
+import AdminOpsPanel from './components/AdminOpsPanel';
 import AdminTools from './components/AdminTools';
 import { adminPath, readAdminRoute, type AdminPage, type AdminRoute } from './lib/adminRoute';
 const COMMERCE_UI_ENABLED = false;
@@ -813,6 +814,7 @@ export default function App() {
             key={identity.id}
             page={admin.page}
             name={identity.displayName}
+            homeOverview={admin.page === 'home' ? <AdminOpsPanel /> : undefined}
             onNavigate={page => enterAdmin(page)}
             onExit={exitAdmin}
             onSignOut={() => {

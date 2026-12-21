@@ -3,6 +3,7 @@ package usecase
 import (
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -29,10 +30,58 @@ type ProgressEvent struct {
 	Count  int    `json:"count,omitempty"`
 }
 
+const (
+	DegradeReasonTriageFallback        = "triage_fallback"
+	DegradeReasonRetrievalPartial      = "retrieval_partial"
+	DegradeReasonRetrievalAllFailed    = "retrieval_all_failed"
+	DegradeReasonReplanFallback        = "replan_fallback"
+	DegradeReasonDeepSearchFallback    = "deep_search_fallback"
+	DegradeReasonDeepSearchPartial     = "deep_search_partial"
+	DegradeReasonDeepSearchAllFailed   = "deep_search_all_failed"
+	DegradeReasonDeepSearchInterrupted = "deep_search_interrupted"
+)
+
+var allowedDegradeReasons = map[string]struct{}{
+	DegradeReasonTriageFallback:        {},
+	DegradeReasonRetrievalPartial:      {},
+	DegradeReasonRetrievalAllFailed:    {},
+	DegradeReasonReplanFallback:        {},
+	DegradeReasonDeepSearchFallback:    {},
+	DegradeReasonDeepSearchPartial:     {},
+	DegradeReasonDeepSearchAllFailed:   {},
+	DegradeReasonDeepSearchInterrupted: {},
+}
+
+func NormalizeDegradeReasons(reasons []string) []string {
+	if len(reasons) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(reasons))
+	out := make([]string, 0, len(reasons))
+	for _, r := range reasons {
+		key := strings.TrimSpace(r)
+		if _, ok := allowedDegradeReasons[key]; !ok {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
 type MessageMetadata struct {
-	DeepSearch bool            `json:"deepSearch,omitempty"`
-	Citations  []Citation      `json:"citations,omitempty"`
-	Progress   []ProgressEvent `json:"progress,omitempty"`
+	DeepSearch     bool            `json:"deepSearch,omitempty"`
+	Citations      []Citation      `json:"citations,omitempty"`
+	Progress       []ProgressEvent `json:"progress,omitempty"`
+	Degraded       *bool           `json:"degraded,omitempty"`
+	DegradeReasons []string        `json:"degradeReasons,omitempty"`
 }
 
 var internalWebPromptPrefixes = []string{
