@@ -3710,14 +3710,20 @@ a.citation-source-card:hover {
 /* Floating Top-Left Search & Presets */
 .xlh-kg-float-top-left {
   position: absolute;
-  top: 16px;
-  left: 16px;
+  top: 14px;
+  left: 14px;
   z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-width: min(680px, calc(100vw - 32px));
+  width: 660px;
+  max-width: calc(100% - 28px);
   pointer-events: none;
+  box-sizing: border-box;
+}
+
+@media (min-width: 901px) {
+  .xlh-kg-float-top-left {
+    /* Leave the 340px inspector and its gutters clear of the controls. */
+    max-width: calc(100% - 386px);
+  }
 }
 
 .xlh-kg-float-top-left > * {
@@ -3725,41 +3731,54 @@ a.citation-source-card:hover {
 }
 
 .xlh-kg-search-bar {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  box-shadow:
+    0 8px 24px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  overflow: visible;
 }
 
 .xlh-kg-search-input-wrap {
   position: relative;
-  flex: 1 1 220px;
-  min-width: 180px;
+  z-index: 2;
+  flex: 1 1 150px;
+  min-width: 150px;
 }
 
 .xlh-kg-search-input-wrap input {
+  display: block;
   width: 100%;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid #cbd5e1;
-  background: rgba(255, 255, 255, 0.96);
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(255, 255, 255, 0.9);
   color: #0f172a;
-  font-size: 0.88rem;
+  font-size: 0.84rem;
+  line-height: 1.2;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.xlh-kg-search-input-wrap input::placeholder {
+  color: #94a3b8;
 }
 
 .xlh-kg-search-input-wrap input:focus {
   border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  background: #ffffff;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.16);
 }
 
 .xlh-kg-suggestions {
@@ -3767,101 +3786,214 @@ a.citation-source-card:hover {
   top: calc(100% + 6px);
   left: 0;
   right: 0;
-  max-height: 240px;
-  overflow-y: auto;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.98);
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14);
-  z-index: 40;
+  z-index: 50;
+  min-width: 100%;
+  max-height: min(240px, 45vh);
+  margin: 0;
   padding: 4px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
 }
 
-.xlh-kg-suggestions button {
+.xlh-kg-suggestions [role="option"] {
   display: block;
   width: 100%;
   text-align: left;
   padding: 7px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: #1e293b;
-  font-size: 0.85rem;
+  font-size: 0.83rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
-.xlh-kg-suggestions button:hover {
+.xlh-kg-suggestions [role="option"]:hover,
+.xlh-kg-suggestions [role="option"][aria-selected="true"] {
   background: #eff6ff;
   color: #1d4ed8;
 }
 
+.xlh-kg-suggestions [role="option"][aria-selected="true"] {
+  font-weight: 600;
+}
+
 .xlh-kg-select {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.8rem;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: 0.78rem;
   color: #475569;
   white-space: nowrap;
 }
 
 .xlh-kg-select select {
-  height: 34px;
-  padding: 0 8px;
-  border-radius: 9px;
-  border: 1px solid #cbd5e1;
-  background: #fff;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(255, 255, 255, 0.9);
   color: #0f172a;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.xlh-kg-select select:focus-visible {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.16);
+}
+
+.xlh-kg-submit-btn,
+.xlh-kg-global-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .xlh-kg-submit-btn {
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 9px;
-  border: none;
+  border: 1px solid #2563eb;
   background: #2563eb;
-  color: #fff;
-  font-size: 0.84rem;
+  color: #ffffff;
   font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s ease;
 }
 
 .xlh-kg-submit-btn:hover {
   background: #1d4ed8;
+  border-color: #1d4ed8;
 }
 
-.xlh-kg-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.xlh-kg-preset-pill {
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+.xlh-kg-global-btn {
+  border: 1px solid rgba(148, 163, 184, 0.48);
+  background: rgba(255, 255, 255, 0.72);
   color: #334155;
-  font-size: 0.78rem;
   font-weight: 500;
-  cursor: pointer;
-  transition: all 0.15s ease;
 }
 
-.xlh-kg-preset-pill:hover {
+.xlh-kg-global-btn:hover {
   border-color: #2563eb;
+  background: rgba(239, 246, 255, 0.92);
   color: #1d4ed8;
-  background: #eff6ff;
 }
 
-.xlh-kg-preset-pill.active {
-  background: #0f172a;
-  border-color: #0f172a;
-  color: #fff;
+.xlh-kg-submit-btn:focus-visible,
+.xlh-kg-global-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.22);
+}
+
+.xlh-kg-submit-btn:disabled,
+.xlh-kg-global-btn:disabled,
+.xlh-kg-select select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .xlh-kg-float-top-left {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+  }
+
+  .xlh-kg-search-bar {
+    gap: 6px 5px;
+    padding: 6px;
+  }
+
+  .xlh-kg-search-input-wrap {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .xlh-kg-select {
+    flex: 0 1 auto;
+    gap: 3px;
+    font-size: 0.74rem;
+  }
+
+  .xlh-kg-select select {
+    height: 30px;
+    padding: 0 5px;
+    font-size: 0.75rem;
+  }
+
+  .xlh-kg-submit-btn,
+  .xlh-kg-global-btn {
+    flex: 1 0 auto;
+    height: 30px;
+    padding: 0 8px;
+    font-size: 0.75rem;
+  }
+}
+
+@media (max-width: 400px) {
+  .xlh-kg-float-top-left {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+  }
+
+  .xlh-kg-search-bar {
+    gap: 5px 4px;
+    padding: 5px 6px;
+    border-radius: 10px;
+  }
+
+  .xlh-kg-search-input-wrap input {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 0.8rem;
+  }
+
+  .xlh-kg-select {
+    gap: 2px;
+    font-size: 0.6875rem;
+  }
+
+  .xlh-kg-select select {
+    height: 34px;
+    padding: 0 3px;
+    font-size: 0.72rem;
+  }
+
+  .xlh-kg-submit-btn,
+  .xlh-kg-global-btn {
+    height: 34px;
+    padding: 0 6px;
+    font-size: 0.72rem;
+  }
 }
 
 /* Floating Top-Right Metrics & Type Legend */
