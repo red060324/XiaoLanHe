@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Graph from 'graphology';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
 import noverlap from 'graphology-layout-noverlap';
@@ -185,21 +185,142 @@ function buildGraphologyGraph(
   return graph;
 }
 
+function GraphSearchInput({
+  value,
+  onChange,
+  onPick
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onPick: (v: string) => void;
+}) {
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  const listboxId = useId();
+  const [composing, setComposing] = useState(false);
+  const query = value.trim();
+  const isListVisible = isOpen && suggestions.length > 0;
+  const activeOptionId = isListVisible && activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined;
+
+  useEffect(() => {
+    setSuggestions([]);
+    setActiveIndex(-1);
+    if (!isOpen || composing || !query || query === '*') return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const { items } = await fetchKnowledgeGraphLabels(query, 24, controller.signal);
+        if (!controller.signal.aborted) setSuggestions(items ?? []);
+      } catch {
+        // Suggestions are optional. Manual lookup still works.
+        if (!controller.signal.aborted) setSuggestions([]);
+      }
+    }, 160);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, isOpen, composing]);
+
+  useEffect(() => {
+    if (activeOptionId) document.getElementById(activeOptionId)?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeOptionId]);
+
+  function handleOptionClick(item: string) {
+    setIsOpen(false);
+    onPick(item);
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setIsOpen(false);
+    } else if (event.key === 'ArrowDown' && !isOpen && query && query !== '*') {
+      event.preventDefault();
+      setIsOpen(true);
+    } else if (isListVisible && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const last = suggestions.length - 1;
+      setActiveIndex(event.key === 'ArrowDown'
+        ? (activeIndex + 1) % suggestions.length
+        : activeIndex <= 0 ? last : activeIndex - 1);
+    } else if (event.key === 'Enter') {
+      if (event.repeat || (isListVisible && activeIndex >= 0)) {
+        event.preventDefault();
+        if (!event.repeat) handleOptionClick(suggestions[activeIndex]);
+      } else {
+        setIsOpen(false);
+      }
+    }
+  }
+
+  return (
+    <div
+      className="xlh-kg-search-input-wrap"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+      }}
+    >
+      <input
+        type="text"
+        role="combobox"
+        aria-label="实体搜索"
+        aria-autocomplete="list"
+        aria-expanded={isListVisible}
+        aria-controls={isListVisible ? listboxId : undefined}
+        aria-activedescendant={activeOptionId}
+        autoComplete="off"
+        value={value}
+        onFocus={() => setIsOpen(true)}
+        onClick={() => setIsOpen(true)}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setIsOpen(true);
+        }}
+        onKeyDown={handleKeyDown}
+        onCompositionStart={() => setComposing(true)}
+        onCompositionEnd={() => setComposing(false)}
+        placeholder="搜索实体（如 黑神话：悟空、魂系）..."
+      />
+      {isListVisible && (
+        <div id={listboxId} className="xlh-kg-suggestions" role="listbox" aria-label="实体搜索建议">
+          {suggestions.map((item, index) => {
+            const isActive = index === activeIndex;
+            return (
+              <button
+                key={`${index}-${item}`}
+                id={`${listboxId}-option-${index}`}
+                type="button"
+                role="option"
+                aria-selected={isActive}
+                tabIndex={-1}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => handleOptionClick(item)}
+              >
+                {item}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function KnowledgeGraphPage({
   initialLabel,
   onInitialLabelConsumed,
   onAskAssistant
 }: KnowledgeGraphPageProps) {
   const [activeLabel, setActiveLabel] = useState(initialLabel?.trim() || '*');
-  const [searchInput, setSearchInput] = useState(initialLabel?.trim() || '*');
+  const [searchInput, setSearchInput] = useState(activeLabel === '*' ? '' : activeLabel);
   const [maxDepth, setMaxDepth] = useState(2);
   const [maxNodes, setMaxNodes] = useState(
     initialLabel?.trim() && initialLabel.trim() !== '*' ? 80 : DEFAULT_GLOBAL_NODES
   );
-  const [popularLabels, setPopularLabels] = useState<string[]>([]);
-  const [suggestions, setSuggestions] = useState<string[]>([]);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-
   const [nodes, setNodes] = useState<KnowledgeGraphNode[]>([]);
   const [edges, setEdges] = useState<KnowledgeGraphEdge[]>([]);
   const [isTruncated, setIsTruncated] = useState(false);
@@ -286,7 +407,7 @@ export function KnowledgeGraphPage({
     const trimmed = initialLabel.trim();
     if (!trimmed) return;
     setActiveLabel(trimmed);
-    setSearchInput(trimmed);
+    setSearchInput(trimmed === '*' ? '' : trimmed);
     if (trimmed !== '*') {
       setMaxNodes(120);
     }
@@ -298,29 +419,6 @@ export function KnowledgeGraphPage({
     void loadGraph(activeLabel, maxDepth, maxNodes, controller.signal);
     return () => controller.abort();
   }, [activeLabel, maxDepth, maxNodes, loadGraph]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchKnowledgeGraphLabels('', 12, controller.signal)
-      .then((res) => setPopularLabels((res.items ?? []).filter((item) => item && item !== '*').slice(0, 8)))
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const query = searchInput.trim();
-    if (!showSuggestions) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      fetchKnowledgeGraphLabels(query === '*' ? '' : query, 24, controller.signal)
-        .then((res) => setSuggestions(res.items ?? []))
-        .catch(() => {});
-    }, 160);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [searchInput, showSuggestions]);
 
   // Mount & update Sigma.js WebGL renderer whenever nodes/edges change.
   useEffect(() => {
@@ -653,23 +751,23 @@ export function KnowledgeGraphPage({
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
     const next = searchInput.trim() || '*';
-    setShowSuggestions(false);
+    if (next === '*') return handlePickLabel('*');
     // If the searched entity is already in the current graph, fly camera directly to it.
-    if (next !== '*') {
-      const inCurrent = nodes.find((n) => n.label.toLowerCase() === next.toLowerCase());
-      if (inCurrent && sigmaRef.current) {
-        focusNodeInCamera(inCurrent.id);
-        return;
-      }
+    const inCurrent = nodes.find((n) => n.label.toLowerCase() === next.toLowerCase());
+    if (inCurrent && sigmaRef.current) {
+      focusNodeInCamera(inCurrent.id);
+      return;
     }
     setActiveLabel(next);
   }
 
   function handlePickLabel(label: string) {
-    setSearchInput(label);
+    setSearchInput(label === '*' ? '' : label);
     setActiveLabel(label);
-    setShowSuggestions(false);
     if (label === '*') {
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      if (activeLabel === '*') handleFitView();
       setMaxNodes((prev) => (prev < DEFAULT_GLOBAL_NODES ? DEFAULT_GLOBAL_NODES : prev));
     } else {
       setMaxNodes((prev) => (prev > 150 ? 120 : prev));
@@ -701,7 +799,7 @@ export function KnowledgeGraphPage({
 
       {!loading && !error && nodes.length === 0 && (
         <div className="xlh-kg-overlay-status">
-          未找到实体「{activeLabel}」的关联图谱，请切换其他游戏或选择「全局图谱」。
+          未找到实体「{activeLabel}」的关联图谱，请切换其他游戏或选择「全局视图」。
         </div>
       )}
 
@@ -733,36 +831,7 @@ export function KnowledgeGraphPage({
       {/* Top-Left Floating Glassmorphism Control Bar */}
       <div className="xlh-kg-float-top-left">
         <form className="xlh-kg-search-bar" onSubmit={handleSearchSubmit}>
-          <div className="xlh-kg-search-input-wrap">
-            <input
-              type="text"
-              value={searchInput}
-              onFocus={() => setShowSuggestions(true)}
-              onBlur={() => window.setTimeout(() => setShowSuggestions(false), 180)}
-              onChange={(event) => {
-                setSearchInput(event.target.value);
-                setShowSuggestions(true);
-              }}
-              placeholder="搜索实体（如 黑神话：悟空、魂系、* 全局）..."
-              aria-label="实体搜索"
-            />
-            {showSuggestions && suggestions.length > 0 && (
-              <div className="xlh-kg-suggestions" role="listbox">
-                {suggestions.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      handlePickLabel(item);
-                    }}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <GraphSearchInput value={searchInput} onChange={setSearchInput} onPick={handlePickLabel} />
 
           <label className="xlh-kg-select" aria-label="跳数">
             <span>跳数</span>
@@ -787,27 +856,10 @@ export function KnowledgeGraphPage({
           <button type="submit" className="xlh-kg-submit-btn">
             定位
           </button>
-        </form>
-
-        <div className="xlh-kg-presets" aria-label="图谱实体快捷入口">
-          <button
-            type="button"
-            className={`xlh-kg-preset-pill${activeLabel === '*' ? ' active' : ''}`}
-            onClick={() => handlePickLabel('*')}
-          >
-            全局图谱
+          <button type="button" className="xlh-kg-global-btn" onClick={() => handlePickLabel('*')}>
+            全局视图
           </button>
-          {popularLabels.map((item) => (
-            <button
-              key={item}
-              type="button"
-              className={`xlh-kg-preset-pill${activeLabel === item ? ' active' : ''}`}
-              onClick={() => handlePickLabel(item)}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
+        </form>
       </div>
 
       {/* Top-Right Compact Metrics Pill (only shown when Inspector is closed, never overlaps) */}
