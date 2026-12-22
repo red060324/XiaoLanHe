@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -48,7 +49,7 @@ func TestRegistryHTTPPostgresRuntimeTavilyAndSnapshot(t *testing.T) {
 
 	for _, want := range []string{
 		`xiaolanhe_http_requests_total{method="GET",route="/api/route-000",status_class="2xx"} 1`,
-		`xiaolanhe_http_requests_total{method="GET",route="/other",status_class="2xx"} 22`,
+		`xiaolanhe_http_requests_total{method="GET",route="/other",status_class="2xx"} 23`,
 		`xiaolanhe_http_requests_total{method="GET",route="/other",status_class="4xx"} 1`,
 		`xiaolanhe_postgres_pool_max_connections 25`,
 		`xiaolanhe_postgres_pool_total_connections 6`,
@@ -74,6 +75,14 @@ func TestRegistryHTTPPostgresRuntimeTavilyAndSnapshot(t *testing.T) {
 	}
 	if strings.Contains(first, "secret=abc") || strings.Contains(first, "/api/route-140") {
 		t.Fatalf("unbounded or invalid route leaked to metrics:\n%s", first)
+	}
+	routeLabelRe := regexp.MustCompile(`xiaolanhe_http_requests_total\{[^}]*route="([^"]+)"`)
+	distinctRoutes := make(map[string]struct{})
+	for _, match := range routeLabelRe.FindAllStringSubmatch(first, -1) {
+		distinctRoutes[match[1]] = struct{}{}
+	}
+	if len(distinctRoutes) > MaxDistinctHTTPRoutes {
+		t.Fatalf("distinct route labels exceeded cap %d: got %d", MaxDistinctHTTPRoutes, len(distinctRoutes))
 	}
 
 	// 3. Structured Snapshot() check

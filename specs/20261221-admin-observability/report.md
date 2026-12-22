@@ -39,4 +39,5 @@
 
 - **架构与安全**：`make architecture` 通过，`internal/adminobs` 严守 Clean Architecture，`cmd/xiaolanhe` 仅经 `internal/storage.Bundle` 读取 PG 池快照；`/api/admin/observability/*` 全量受 `RequireRole(RoleAdmin)` 与组级前置 `no-store` 保护；进程内缓冲全局估算字节硬封顶 `<= 4 MiB`，重启清空，零 PG 写入。
 - **保留债务**：`internal/platform/metrics/registry.go` 保留历史 `xiaolanhe_mysql_*` 方法及存量单测以免无关破坏面；本地 `deploy/observability` 与运行态指标均已切换 PostgreSQL。
+- **实现后独立 Code Diff Review 复核**：由独立只读 `Code Diff Reviewer` 子 agent 审阅全量 diff；首轮发现 1 处阻断项（`urlUserInfoRegex` 未匹配无用户名形式的 `redis://:<password>@redis:6379/0`）及 4 处非阻断边界优化（带引号内联密钥脱敏、Prometheus `/other` 路由严格 `<= 128` 封顶、环形缓冲淘汰引用清零及单 span root 免淘汰 inflight、前端按 `request_id` 跳转改用 `useRef` 消除重复请求）。全部修复并补齐值级脱敏与路由基数单测后，已重跑 `go test -race`、Vitest（15 files / 152 tests）、`make web-build`、`make pr-check BASE_REF=origin/master`、`make spec-check` 全绿。
 - **发布与回退**：合并 PR 触发自动构建部署；无数据库 DDL 迁移且 ECS 编排保持 5 容器与原内存限额，如遇异常可直接回滚前序镜像版本零损恢复；上线后将执行 `T7`/`V13` 只读线上验收。

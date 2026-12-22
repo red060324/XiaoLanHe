@@ -352,6 +352,8 @@ func TestOutermostRedactionAndSafeRecordErrorAcrossAllSinks(t *testing.T) {
 		"CANARY_ANY_MAP_010",
 		"CANARY_SPAN_ERR_SECRET_011",
 		"CANARY_SK_KEY_012",
+		"CANARY_REDIS_VAL_013",
+		"CANARY_QUOTED_PASS_014",
 	}
 
 	reqCtx := httpx.WithRequestID(context.Background(), "req-canary-01")
@@ -373,9 +375,9 @@ func TestOutermostRedactionAndSafeRecordErrorAcrossAllSinks(t *testing.T) {
 	RecordError(childSpan, fmt.Errorf("upstream failed: postgres://xlh:CANARY_SPAN_ERR_SECRET_011@pg:5432/xlh timeout"))
 	childSpan.End()
 
-	// Log #1: flat attrs + safe diagnostic keys + long error
-	longErr := errors.New("dial failed postgres://xlh:CANARY_PG_SECRET_773@db:5432/xlh?api_key=CANARY_QUERY_KEY_555 " + strings.Repeat("x", 300))
-	logger.ErrorContext(spanCtx, "request failed Bearer CANARY_BEARER_882 sk-CANARY_SK_KEY_012",
+	// Log #1: flat attrs + safe diagnostic keys + long error + value-level userless Redis DSN & quoted secret
+	longErr := errors.New("dial failed postgres://xlh:CANARY_PG_SECRET_773@db:5432/xlh?api_key=CANARY_QUERY_KEY_555 redis://:CANARY_REDIS_VAL_013@redis:6379/0 " + strings.Repeat("x", 300))
+	logger.ErrorContext(spanCtx, `request failed Bearer CANARY_BEARER_882 sk-CANARY_SK_KEY_012 redis://:CANARY_REDIS_VAL_013@redis:6379/0 password="CANARY_QUOTED_PASS_014"`,
 		"event", "chat.failed",
 		"password", "CANARY_PASS_991",
 		"prompt", "CANARY_USER_PROMPT_446",

@@ -278,6 +278,40 @@ func (b *TraceRingBuffer) recordConvertedSpan(traceID string, isRoot bool, span 
 
 	spanBytes := estimateTraceSpanBytes(span)
 	entry, exists := b.inflight[traceID]
+	if isRoot {
+		var childSpans []TraceSpan
+		truncated := 0
+		if exists {
+			// Root slot is permanently reserved because non-root spans stop at maxSpans-1.
+			delete(b.inflight, traceID)
+			b.inflightBytes -= entry.bytes
+			childSpans = entry.spans
+			truncated = entry.truncatedSpans
+		}
+
+		spans := make([]TraceSpan, 0, len(childSpans)+1)
+		spans = append(spans, span)
+		spans = append(spans, childSpans...)
+		sortTraceSpans(spans, span.SpanID)
+
+		record := buildTraceRecord(traceID, span, spans, truncated)
+		recBytes := estimateTraceRecordBytes(record)
+		b.markCompletedLocked(traceID)
+
+		for len(b.ring) >= b.capacity || (b.maxBytes > 0 && len(b.ring) > 0 && b.ringBytes+b.inflightBytes+recBytes > b.maxBytes) {
+			b.ringBytes -= b.ring[0].bytes
+			b.ring[0] = storedTrace{}
+			b.ring = b.ring[1:]
+			b.droppedTotal++
+		}
+		for b.maxBytes > 0 && len(b.inflight) > 0 && b.ringBytes+b.inflightBytes+recBytes > b.maxBytes {
+			b.evictOldestInflightLocked()
+		}
+		b.ring = append(b.ring, storedTrace{record: record, bytes: recBytes})
+		b.ringBytes += recBytes
+		return
+	}
+
 	if !exists {
 		for len(b.inflight) >= b.inflightCap {
 			b.evictOldestInflightLocked()
@@ -294,33 +328,6 @@ func (b *TraceRingBuffer) recordConvertedSpan(traceID string, isRoot bool, span 
 		b.inflightBytes += entry.bytes
 	}
 	entry.lastUpdated = now
-
-	if isRoot {
-		// Root slot is permanently reserved because non-root spans stop at maxSpans-1.
-		delete(b.inflight, traceID)
-		b.inflightBytes -= entry.bytes
-
-		spans := make([]TraceSpan, 0, len(entry.spans)+1)
-		spans = append(spans, span)
-		spans = append(spans, entry.spans...)
-		sortTraceSpans(spans, span.SpanID)
-
-		record := buildTraceRecord(traceID, span, spans, entry.truncatedSpans)
-		recBytes := estimateTraceRecordBytes(record)
-		b.markCompletedLocked(traceID)
-
-		for len(b.ring) >= b.capacity || (b.maxBytes > 0 && len(b.ring) > 0 && b.ringBytes+b.inflightBytes+recBytes > b.maxBytes) {
-			b.ringBytes -= b.ring[0].bytes
-			b.ring = b.ring[1:]
-			b.droppedTotal++
-		}
-		for b.maxBytes > 0 && len(b.inflight) > 0 && b.ringBytes+b.inflightBytes+recBytes > b.maxBytes {
-			b.evictOldestInflightLocked()
-		}
-		b.ring = append(b.ring, storedTrace{record: record, bytes: recBytes})
-		b.ringBytes += recBytes
-		return
-	}
 
 	// Reserve 1 slot permanently for the Root Span that ends last in OnEnd.
 	if len(entry.spans) < b.maxSpans-1 {

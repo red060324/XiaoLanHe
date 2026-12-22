@@ -23,10 +23,10 @@ const (
 
 var (
 	bearerPattern     = regexp.MustCompile(`(?i)\bbearer\s+[^\s,;\"']+`)
-	urlUserInfoRegex  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+):([^\s/@]+)@`)
+	urlUserInfoRegex  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]*):([^\s/@]+)@`)
 	querySecretRegex  = regexp.MustCompile(`(?i)([?&](?:api_key|apikey|token|access_token|password|passwd|secret|key|signature)=)[^&\s\"']+`)
 	apiKeyPrefixRegex = regexp.MustCompile(`\b(?:sk|tvly)-[A-Za-z0-9_-]{8,}\b`)
-	kvSecretRegex     = regexp.MustCompile(`(?i)\b(password|passwd|api_key|apikey|authorization|cookie|set-cookie|secret)\s*([:=])\s*[^\s,;\"']+`)
+	kvSecretRegex     = regexp.MustCompile(`(?i)\b(password|passwd|api_key|apikey|authorization|cookie|set-cookie|secret)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;\"']+)`)
 )
 
 // safeDiagnosticKeys are explicitly exempted from sensitive-key masking so

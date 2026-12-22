@@ -141,7 +141,7 @@ export default function AdminObservabilityPage() {
   const [traceDetailLoading, setTraceDetailLoading] = useState(false);
   const [traceDetailEvicted, setTraceDetailEvicted] = useState(false);
   const [traceDetailError, setTraceDetailError] = useState<string | null>(null);
-  const [autoSelectFirstTrace, setAutoSelectFirstTrace] = useState(false);
+  const autoSelectFirstTraceRef = useRef(false);
   const detailSeqRef = useRef(0);
 
   // Fetch active tab: overview
@@ -203,8 +203,8 @@ export default function AdminObservabilityPage() {
         if (seq !== tracesSeqRef.current || controller.signal.aborted) return;
         setTracePage(res);
         setTracesLoading(false);
-        if (autoSelectFirstTrace) {
-          setAutoSelectFirstTrace(false);
+        if (autoSelectFirstTraceRef.current) {
+          autoSelectFirstTraceRef.current = false;
           if (res.items.length > 0) {
             setSelectedTraceId(res.items[0].traceId);
           } else if (appliedTraceFilter.requestId || appliedTraceFilter.traceId) {
@@ -222,7 +222,7 @@ export default function AdminObservabilityPage() {
       });
 
     return () => controller.abort();
-  }, [activeTab, appliedTraceFilter, refreshTick, autoSelectFirstTrace]);
+  }, [activeTab, appliedTraceFilter, refreshTick]);
 
   // Fetch selected trace detail
   useEffect(() => {
@@ -307,7 +307,7 @@ export default function AdminObservabilityPage() {
     setTraceDetail(null);
     setTraceDetailEvicted(false);
     setTraceDetailError(null);
-    setAutoSelectFirstTrace(false);
+    autoSelectFirstTraceRef.current = false;
     setAppliedTraceFilter({ status: 'all' });
   }, []);
 
@@ -319,7 +319,7 @@ export default function AdminObservabilityPage() {
     setTraceReqId('');
     setTraceIdInput(clean);
     setAppliedTraceFilter({ status: 'all', traceId: clean });
-    setAutoSelectFirstTrace(false);
+    autoSelectFirstTraceRef.current = false;
     setTraceDetail(null);
     setTraceDetailEvicted(false);
     setTraceDetailError(null);
@@ -338,7 +338,7 @@ export default function AdminObservabilityPage() {
     setTraceDetail(null);
     setTraceDetailEvicted(false);
     setTraceDetailError(null);
-    setAutoSelectFirstTrace(true);
+    autoSelectFirstTraceRef.current = true;
     setAppliedTraceFilter({ status: 'all', requestId: clean });
     setActiveTab('traces');
   }, []);

@@ -138,7 +138,7 @@ func boundedHTTPMethod(method string) string {
 
 func (r *Registry) normalizeAndCapRouteLocked(route string) string {
 	trimmed := strings.TrimSpace(route)
-	if !safeHTTPRouteRegex.MatchString(trimmed) {
+	if !safeHTTPRouteRegex.MatchString(trimmed) || trimmed == "/other" {
 		return "/other"
 	}
 	if r.httpRoutes == nil {
@@ -147,7 +147,8 @@ func (r *Registry) normalizeAndCapRouteLocked(route string) string {
 	if _, exists := r.httpRoutes[trimmed]; exists {
 		return trimmed
 	}
-	if len(r.httpRoutes) >= MaxDistinctHTTPRoutes {
+	// Reserve 1 label slot for "/other" so total distinct emitted route values stay <= MaxDistinctHTTPRoutes.
+	if len(r.httpRoutes) >= MaxDistinctHTTPRoutes-1 {
 		return "/other"
 	}
 	r.httpRoutes[trimmed] = struct{}{}

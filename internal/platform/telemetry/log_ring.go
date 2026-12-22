@@ -114,6 +114,7 @@ func (b *LogRingBuffer) Push(entry LogEntry) {
 
 	for len(b.items) >= b.capacity || (b.maxBytes > 0 && len(b.items) > 0 && b.estimatedBytes+size > b.maxBytes) {
 		b.estimatedBytes -= b.items[0].bytes
+		b.items[0] = storedLogEntry{}
 		b.items = b.items[1:]
 		b.droppedTotal++
 	}
