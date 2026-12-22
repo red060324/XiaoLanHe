@@ -75,13 +75,14 @@ afterEach(() => {
 });
 
 describe('adminRoute 管理后台路由解析与生成', () => {
-  it('导出 5 个固定管理工具且包含中文标题与用途说明', () => {
+  it('导出 6 个固定管理工具且包含中文标题与用途说明', () => {
     expect(adminTools.map((tool) => tool.key)).toEqual([
       'channels',
       'topics',
       'flash-sales',
       'knowledge',
       'graph',
+      'observability',
     ]);
     expect(adminTools.map((tool) => tool.title)).toEqual([
       '分区管理',
@@ -89,6 +90,7 @@ describe('adminRoute 管理后台路由解析与生成', () => {
       '秒杀管理',
       '知识文档',
       '知识图谱',
+      '系统观测',
     ]);
     for (const tool of adminTools) {
       expect(tool.description.trim().length).toBeGreaterThan(0);
@@ -162,6 +164,8 @@ describe('adminRoute 管理后台路由解析与生成', () => {
     expect(adminPath('flash-sales')).toBe('/admin/flash-sales');
     expect(adminPath('knowledge')).toBe('/admin/knowledge');
     expect(adminPath('graph')).toBe('/admin/graph');
+    expect(adminPath('observability')).toBe('/admin/observability');
+    expect(adminPath('observability', 'elden-ring')).toBe('/admin/observability');
     expect(parseRoute(adminPath('graph', ''))).toEqual({ page: 'graph', game: '' });
   });
 });

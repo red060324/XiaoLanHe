@@ -105,6 +105,46 @@ func (b *Bundle) Migrate(ctx context.Context) error {
 	})
 }
 
+type PostgresPoolStats struct {
+	MaxConnections           int64
+	TotalConnections         int64
+	AcquiredConnections      int64
+	IdleConnections          int64
+	EmptyAcquireCount        int64
+	EmptyAcquireWaitDuration time.Duration
+	CanceledAcquireCount     int64
+}
+
+func (b *Bundle) PoolStats() PostgresPoolStats {
+	if b == nil || b.pool == nil {
+		return PostgresPoolStats{}
+	}
+	st := b.pool.Stat()
+	if st == nil {
+		return PostgresPoolStats{}
+	}
+	return PostgresPoolStats{
+		MaxConnections:           int64(st.MaxConns()),
+		TotalConnections:         int64(st.TotalConns()),
+		AcquiredConnections:      int64(st.AcquiredConns()),
+		IdleConnections:          int64(st.IdleConns()),
+		EmptyAcquireCount:        st.EmptyAcquireCount(),
+		EmptyAcquireWaitDuration: st.EmptyAcquireWaitTime(),
+		CanceledAcquireCount:     st.CanceledAcquireCount(),
+	}
+}
+
+func (b *Bundle) AppliedMigrations(ctx context.Context) (int, error) {
+	if b == nil || b.pool == nil {
+		return 0, fmt.Errorf("storage pool unavailable")
+	}
+	var count int
+	if err := b.pool.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migration`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 func (b *Bundle) SeedDemo(ctx context.Context, adminUsername, adminPasswordHash string) error {
 	tx, err := b.pool.Begin(ctx)
 	if err != nil {

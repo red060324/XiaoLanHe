@@ -4,19 +4,19 @@
   "tags": ["xiaolanhe", "agent", "observability"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "10s",
   "time": { "from": "now-1h", "to": "now" },
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Agent Operations by Tier & Outcome (req/s)",
+      "title": "Agent Operations by Route & Outcome (req/s)",
       "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
       "targets": [
         {
-          "expr": "sum by (tier, outcome) (rate(xiaolanhe_assistant_operations_total[5m]))",
-          "legendFormat": "{{tier}} / {{outcome}}"
+          "expr": "sum by (route, outcome) (rate(xiaolanhe_assistant_operations_total[5m]))",
+          "legendFormat": "{{route}} / {{outcome}}"
         }
       ]
     },
@@ -59,8 +59,8 @@
       "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
       "targets": [
         {
-          "expr": "sum by (component, reason) (rate(xiaolanhe_assistant_fallbacks_total[5m]))",
-          "legendFormat": "fallback {{component}} / {{reason}}"
+          "expr": "sum by (stage, reason) (rate(xiaolanhe_assistant_fallbacks_total[5m]))",
+          "legendFormat": "fallback {{stage}} / {{reason}}"
         },
         {
           "expr": "sum by (kind) (rate(xiaolanhe_model_tokens_total[5m]))",
@@ -87,16 +87,20 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "MySQL Connection Pool & Flash Sale Operations",
+      "title": "PostgreSQL Connection Pool & Flash Sale Operations",
       "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
       "targets": [
         {
-          "expr": "xiaolanhe_mysql_pool_open_connections",
-          "legendFormat": "MySQL Open Conns"
+          "expr": "xiaolanhe_postgres_pool_total_connections",
+          "legendFormat": "PG Total Conns"
         },
         {
-          "expr": "xiaolanhe_mysql_pool_in_use_connections",
-          "legendFormat": "MySQL In-Use Conns"
+          "expr": "xiaolanhe_postgres_pool_acquired_connections",
+          "legendFormat": "PG Acquired Conns"
+        },
+        {
+          "expr": "xiaolanhe_postgres_pool_idle_connections",
+          "legendFormat": "PG Idle Conns"
         },
         {
           "expr": "sum by (outcome) (rate(xiaolanhe_flash_sale_operations_total[5m]))",
@@ -119,12 +123,12 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "MySQL & LightRAG Operations by Outcome (req/s)",
+      "title": "HTTP & LightRAG Requests by Outcome (req/s)",
       "gridPos": { "x": 12, "y": 24, "w": 12, "h": 8 },
       "targets": [
         {
-          "expr": "sum by (operation, outcome) (rate(xiaolanhe_mysql_operations_total[5m]))",
-          "legendFormat": "MySQL {{operation}} / {{outcome}}"
+          "expr": "sum by (route, status_class) (rate(xiaolanhe_http_requests_total[5m]))",
+          "legendFormat": "HTTP {{route}} / {{status_class}}"
         },
         {
           "expr": "sum by (operation, outcome) (rate(xiaolanhe_lightrag_requests_total[5m]))",

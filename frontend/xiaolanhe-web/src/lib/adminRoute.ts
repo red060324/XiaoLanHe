@@ -24,6 +24,11 @@ export const adminTools = [
     title: '知识图谱',
     description: '搜索实体，探索游戏之间的关联',
   },
+  {
+    key: 'observability',
+    title: '系统观测',
+    description: '查看服务技术指标、依赖健康、脱敏日志与链路追踪',
+  },
 ] as const;
 
 type AdminToolKey = (typeof adminTools)[number]['key'];

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/red060324/XiaoLanHe/internal/platform/httpx"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -28,17 +29,25 @@ import (
 const instrumentationScope = "github.com/red060324/XiaoLanHe"
 
 type Config struct {
-	Enabled      bool
-	OTLPEndpoint string
-	ServiceName  string
-	SampleRatio  float64
+	Enabled        bool
+	OTLPEndpoint   string
+	ServiceName    string
+	SampleRatio    float64
+	LocalTraceRing *TraceRingBuffer
 }
 
-// Setup initializes the process-wide OpenTelemetry TracerProvider and LoggerProvider.
-// When Enabled is false, it installs a zero-overhead noop provider and never
-// initiates network traffic.
+// Setup initializes the process-wide OpenTelemetry TracerProvider and optional
+// LoggerProvider.
+//
+// Three operating modes are supported:
+//  1. Enabled=false, LocalTraceRing=nil: installs a zero-overhead noop provider
+//     and makes zero external network calls.
+//  2. Enabled=false, LocalTraceRing!=nil: installs an in-process TracerProvider
+//     backed solely by localRingSpanProcessor with zero external network calls.
+//  3. Enabled=true: exports spans/logs over OTLP/HTTP and, when LocalTraceRing
+//     is non-nil, simultaneously captures bounded local traces.
 func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error) {
-	if !cfg.Enabled {
+	if !cfg.Enabled && cfg.LocalTraceRing == nil {
 		otel.SetTracerProvider(noop.NewTracerProvider())
 		return func(context.Context) error { return nil }, nil
 	}
@@ -46,40 +55,6 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 	serviceName := strings.TrimSpace(cfg.ServiceName)
 	if serviceName == "" {
 		serviceName = "xiaolanhe"
-	}
-	sampleRatio := cfg.SampleRatio
-	if sampleRatio <= 0 || sampleRatio > 1 {
-		sampleRatio = 1.0
-	}
-
-	traceOpts := []otlptracehttp.Option{
-		otlptracehttp.WithTimeout(3 * time.Second),
-	}
-	logOpts := []otlploghttp.Option{
-		otlploghttp.WithTimeout(3 * time.Second),
-	}
-	endpoint := strings.TrimRight(strings.TrimSpace(cfg.OTLPEndpoint), "/")
-	if endpoint != "" {
-		parsed, err := url.Parse(endpoint)
-		if err != nil || parsed.Host == "" {
-			return nil, fmt.Errorf("parse OTLP endpoint: %w", err)
-		}
-		traceOpts = append(traceOpts, otlptracehttp.WithEndpoint(parsed.Host))
-		logOpts = append(logOpts, otlploghttp.WithEndpoint(parsed.Host))
-		if parsed.Path != "" && parsed.Path != "/" {
-			basePath := strings.TrimRight(parsed.Path, "/")
-			traceOpts = append(traceOpts, otlptracehttp.WithURLPath(basePath+"/v1/traces"))
-			logOpts = append(logOpts, otlploghttp.WithURLPath(basePath+"/v1/logs"))
-		}
-		if parsed.Scheme == "http" {
-			traceOpts = append(traceOpts, otlptracehttp.WithInsecure())
-			logOpts = append(logOpts, otlploghttp.WithInsecure())
-		}
-	}
-
-	traceExporter, err := otlptracehttp.New(ctx, traceOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("create OTLP trace exporter: %w", err)
 	}
 
 	res, err := resource.New(ctx,
@@ -91,31 +66,77 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 		return nil, fmt.Errorf("create OTel resource: %w", err)
 	}
 
-	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(traceExporter,
-			sdktrace.WithBatchTimeout(2*time.Second),
-			sdktrace.WithExportTimeout(3*time.Second),
-		),
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(sampleRatio))),
+	tpOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
-	)
+	}
+	if cfg.LocalTraceRing != nil {
+		tpOpts = append(tpOpts, sdktrace.WithSpanProcessor(NewLocalRingSpanProcessor(cfg.LocalTraceRing)))
+	}
+
+	var lp *sdklog.LoggerProvider
+	if cfg.Enabled {
+		sampleRatio := cfg.SampleRatio
+		if sampleRatio <= 0 || sampleRatio > 1 {
+			sampleRatio = 1.0
+		}
+
+		traceOpts := []otlptracehttp.Option{
+			otlptracehttp.WithTimeout(3 * time.Second),
+		}
+		logOpts := []otlploghttp.Option{
+			otlploghttp.WithTimeout(3 * time.Second),
+		}
+		endpoint := strings.TrimRight(strings.TrimSpace(cfg.OTLPEndpoint), "/")
+		if endpoint != "" {
+			parsed, parseErr := url.Parse(endpoint)
+			if parseErr != nil || parsed.Host == "" {
+				return nil, fmt.Errorf("parse OTLP endpoint: %w", parseErr)
+			}
+			traceOpts = append(traceOpts, otlptracehttp.WithEndpoint(parsed.Host))
+			logOpts = append(logOpts, otlploghttp.WithEndpoint(parsed.Host))
+			if parsed.Path != "" && parsed.Path != "/" {
+				basePath := strings.TrimRight(parsed.Path, "/")
+				traceOpts = append(traceOpts, otlptracehttp.WithURLPath(basePath+"/v1/traces"))
+				logOpts = append(logOpts, otlploghttp.WithURLPath(basePath+"/v1/logs"))
+			}
+			if parsed.Scheme == "http" {
+				traceOpts = append(traceOpts, otlptracehttp.WithInsecure())
+				logOpts = append(logOpts, otlploghttp.WithInsecure())
+			}
+		}
+
+		traceExporter, exportErr := otlptracehttp.New(ctx, traceOpts...)
+		if exportErr != nil {
+			return nil, fmt.Errorf("create OTLP trace exporter: %w", exportErr)
+		}
+		tpOpts = append(tpOpts,
+			sdktrace.WithBatcher(traceExporter,
+				sdktrace.WithBatchTimeout(2*time.Second),
+				sdktrace.WithExportTimeout(3*time.Second),
+			),
+			sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(sampleRatio))),
+		)
+
+		if logExporter, logErr := otlploghttp.New(ctx, logOpts...); logErr == nil {
+			lp = sdklog.NewLoggerProvider(
+				sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter,
+					sdklog.WithExportInterval(2*time.Second),
+					sdklog.WithExportTimeout(3*time.Second),
+				)),
+				sdklog.WithResource(res),
+			)
+			global.SetLoggerProvider(lp)
+		}
+	} else {
+		tpOpts = append(tpOpts, sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	}
+
+	tp := sdktrace.NewTracerProvider(tpOpts...)
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{},
 		propagation.Baggage{},
 	))
-
-	var lp *sdklog.LoggerProvider
-	if logExporter, logErr := otlploghttp.New(ctx, logOpts...); logErr == nil {
-		lp = sdklog.NewLoggerProvider(
-			sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter,
-				sdklog.WithExportInterval(2*time.Second),
-				sdklog.WithExportTimeout(3*time.Second),
-			)),
-			sdklog.WithResource(res),
-		)
-		global.SetLoggerProvider(lp)
-	}
 
 	return func(shutdownCtx context.Context) error {
 		var errs []error
@@ -139,13 +160,71 @@ func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (c
 	return Tracer().Start(ctx, name, trace.WithAttributes(attrs...))
 }
 
-// RecordError records a non-nil error and sets span error status.
+// ErrorClass maps an arbitrary error to a low-cardinality, secret-free category.
+// It deliberately never returns raw err.Error().
+func ErrorClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline"):
+		return "deadline"
+	case strings.Contains(lower, "canceled") || strings.Contains(lower, "cancelled"):
+		return "cancelled"
+	case strings.Contains(lower, "invalid") || strings.Contains(lower, "bad request") || strings.Contains(lower, "malformed"):
+		return "invalid_input"
+	case strings.Contains(lower, "not found") || strings.Contains(lower, "no rows"):
+		return "not_found"
+	case strings.Contains(lower, "conflict") || strings.Contains(lower, "duplicate"):
+		return "conflict"
+	case strings.Contains(lower, "unauthenticated") || strings.Contains(lower, "unauthorized"):
+		return "unauthorized"
+	case strings.Contains(lower, "forbidden") || strings.Contains(lower, "permission") || strings.Contains(lower, "blocked"):
+		return "forbidden"
+	case strings.Contains(lower, "unavailable") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "dial ") || strings.Contains(lower, "http 5") || strings.Contains(lower, "eof"):
+		return "dependency_unavailable"
+	default:
+		return "internal_error"
+	}
+}
+
+var validErrorClasses = map[string]bool{
+	"cancelled":              true,
+	"deadline":               true,
+	"invalid_input":          true,
+	"not_found":              true,
+	"conflict":               true,
+	"unauthorized":           true,
+	"forbidden":              true,
+	"dependency_unavailable": true,
+	"internal_error":         true,
+	"http_error":             true,
+}
+
+func sanitizeErrorClassLabel(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if validErrorClasses[lower] {
+		return lower
+	}
+	return "internal_error"
+}
+
+// RecordError records a bounded, secret-free error classification on span
+// without emitting raw err.Error() or exception events.
 func RecordError(span trace.Span, err error) {
 	if span == nil || err == nil {
 		return
 	}
-	span.RecordError(err)
-	span.SetStatus(codes.Error, err.Error())
+	class := ErrorClass(err)
+	span.SetAttributes(attribute.String("error.class", class))
+	span.SetStatus(codes.Error, class)
 }
 
 // TraceIDFromContext returns the hex trace ID if ctx carries a valid recording span.
@@ -160,20 +239,41 @@ func TraceIDFromContext(ctx context.Context) string {
 	return sc.TraceID().String()
 }
 
-// NewSlogHandler returns a TraceContext-enriched slog.Handler that always writes
-// to primary (e.g. stderr) and, when OTLP export is enabled, also ships structured
-// logs to the OpenTelemetry LoggerProvider (e.g. Grafana Loki via OTLP/HTTP).
+// NewSlogHandler returns a centrally redacted, context-enriched slog.Handler
+// that writes to primary and, when OTLP export is enabled, also ships sanitized
+// structured logs to the OpenTelemetry LoggerProvider.
 func NewSlogHandler(primary slog.Handler, otelEnabled bool, serviceName string) slog.Handler {
-	enriched := NewTraceContextHandler(primary)
-	if !otelEnabled {
-		return enriched
+	return NewObservabilitySlogHandler(primary, nil, otelEnabled, serviceName)
+}
+
+// NewObservabilitySlogHandler wraps primary, optional in-process LogRingBuffer,
+// and optional OTLP log bridge behind a single outermost SanitizeAndEnrichHandler
+// so every sink receives identical redacted, context-correlated records.
+func NewObservabilitySlogHandler(primary slog.Handler, logRing *LogRingBuffer, otelEnabled bool, serviceName string) slog.Handler {
+	sinks := make([]slog.Handler, 0, 3)
+	if primary != nil {
+		sinks = append(sinks, primary)
 	}
-	name := strings.TrimSpace(serviceName)
-	if name == "" {
-		name = "xiaolanhe"
+	if logRing != nil {
+		sinks = append(sinks, newRingBufferSlogHandler(logRing))
 	}
-	otelHandler := otelslog.NewHandler(name)
-	return &multiHandler{handlers: []slog.Handler{enriched, otelHandler}}
+	if otelEnabled {
+		name := strings.TrimSpace(serviceName)
+		if name == "" {
+			name = "xiaolanhe"
+		}
+		sinks = append(sinks, otelslog.NewHandler(name))
+	}
+	if len(sinks) == 0 {
+		return nil
+	}
+	var target slog.Handler
+	if len(sinks) == 1 {
+		target = sinks[0]
+	} else {
+		target = &multiHandler{handlers: sinks}
+	}
+	return NewSanitizeAndEnrichHandler(target)
 }
 
 type multiHandler struct {
@@ -217,8 +317,8 @@ func (m *multiHandler) WithGroup(name string) slog.Handler {
 	return &multiHandler{handlers: next}
 }
 
-// TraceContextHandler wraps an slog.Handler and automatically attaches trace_id
-// and span_id attributes whenever a log call passes a context carrying a valid span.
+// TraceContextHandler wraps an slog.Handler and automatically attaches
+// request_id, trace_id, and span_id attributes whenever present in ctx.
 type TraceContextHandler struct {
 	next slog.Handler
 }
@@ -236,12 +336,19 @@ func (h *TraceContextHandler) Enabled(ctx context.Context, level slog.Level) boo
 
 func (h *TraceContextHandler) Handle(ctx context.Context, rec slog.Record) error {
 	if ctx != nil {
-		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		reqID := httpx.RequestIDFromContext(ctx)
+		sc := trace.SpanContextFromContext(ctx)
+		if reqID != "" || sc.IsValid() {
 			cloned := rec.Clone()
-			cloned.AddAttrs(
-				slog.String("trace_id", sc.TraceID().String()),
-				slog.String("span_id", sc.SpanID().String()),
-			)
+			if reqID != "" {
+				cloned.AddAttrs(slog.String("request_id", reqID))
+			}
+			if sc.IsValid() {
+				cloned.AddAttrs(
+					slog.String("trace_id", sc.TraceID().String()),
+					slog.String("span_id", sc.SpanID().String()),
+				)
+			}
 			return h.next.Handle(ctx, cloned)
 		}
 	}
