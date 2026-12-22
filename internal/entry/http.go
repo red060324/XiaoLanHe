@@ -76,7 +76,7 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 		chat:   chat,
 		search: search,
 	}
-	h.server.Use(httpx.RequestIDMiddleware, tracingMiddleware(), limitRequestBody())
+	h.server.Use(httpx.RequestIDMiddleware, httpMetricsMiddleware(), tracingMiddleware(), limitRequestBody())
 	h.server.GET("/healthz", h.health)
 	h.server.GET("/api/system/ping", h.ping)
 	if chatAuthenticator == nil {
@@ -97,17 +97,65 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 	return h
 }
 
+func isMetricsSkippedPath(path string) bool {
+	return path == "/healthz" || path == "/readyz" || path == "/metrics"
+}
+
+func isTraceExcludedPath(path string) bool {
+	if isMetricsSkippedPath(path) {
+		return true
+	}
+	if path == "/api/admin/observability" || strings.HasPrefix(path, "/api/admin/observability/") {
+		return true
+	}
+	return path != "/api" && !strings.HasPrefix(path, "/api/")
+}
+
+func normalizeHTTPRoute(c *app.RequestContext) string {
+	fullPath := strings.TrimSpace(c.FullPath())
+	rawPath := string(c.Path())
+	if fullPath != "" && fullPath != "/*filepath" {
+		return fullPath
+	}
+	if rawPath == "/api" || strings.HasPrefix(rawPath, "/api/") {
+		return "/api/*unmatched"
+	}
+	if fullPath == "/*filepath" {
+		return "/static"
+	}
+	return "/unmatched"
+}
+
+func httpMetricsMiddleware() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		rawPath := string(c.Path())
+		if isMetricsSkippedPath(rawPath) {
+			c.Next(ctx)
+			return
+		}
+		started := time.Now()
+		c.Next(ctx)
+		platformmetrics.Default().ObserveHTTP(
+			string(c.Method()),
+			normalizeHTTPRoute(c),
+			c.Response.StatusCode(),
+			time.Since(started),
+		)
+	}
+}
+
 func tracingMiddleware() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		path := string(c.Path())
-		if path == "/healthz" || path == "/readyz" || path == "/metrics" {
+		rawPath := string(c.Path())
+		if isTraceExcludedPath(rawPath) {
 			c.Next(ctx)
 			return
 		}
 		method := string(c.Method())
-		spanCtx, span := telemetry.StartSpan(ctx, method+" "+path,
+		route := normalizeHTTPRoute(c)
+		spanCtx, span := telemetry.StartSpan(ctx, method+" "+route,
 			attribute.String("http.method", method),
-			attribute.String("http.route", path),
+			attribute.String("http.route", route),
 			attribute.String("http.request_id", httpx.RequestID(c)),
 		)
 		defer span.End()
@@ -118,7 +166,8 @@ func tracingMiddleware() app.HandlerFunc {
 		status := c.Response.StatusCode()
 		span.SetAttributes(attribute.Int("http.status_code", status))
 		if status >= 500 {
-			span.SetStatus(codes.Error, "http server error")
+			span.SetAttributes(attribute.String("error.class", "http_error"))
+			span.SetStatus(codes.Error, "http_error")
 		}
 	}
 }
@@ -366,14 +415,27 @@ func (h *HTTP) feedback(ctx context.Context, c *app.RequestContext) {
 		writeError(c, consts.StatusInternalServerError, "failed to save feedback")
 		return
 	}
-	platformmetrics.Default().RecordAssistantFeedback(body.Rating, body.Reason)
+	normalizedRating := strings.ToLower(strings.TrimSpace(body.Rating))
+	normalizedReason := normalizeFeedbackReason(body.Reason)
+	platformmetrics.Default().RecordAssistantFeedback(normalizedRating, normalizedReason)
 	slog.InfoContext(ctx, "assistant feedback recorded",
 		"event", "assistant.feedback",
 		"request_id", httpx.RequestID(c),
-		"rating", strings.ToLower(strings.TrimSpace(body.Rating)),
-		"reason", strings.ToLower(strings.TrimSpace(body.Reason)),
+		"rating", normalizedRating,
+		"reason", normalizedReason,
 	)
-	c.JSON(consts.StatusOK, map[string]any{"ok": true, "rating": strings.ToLower(strings.TrimSpace(body.Rating))})
+	c.JSON(consts.StatusOK, map[string]any{"ok": true, "rating": normalizedRating})
+}
+
+func normalizeFeedbackReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "none"
+	case "inaccurate", "missing_source", "bad_format", "off_topic", "other":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "other"
+	}
 }
 
 func (h *HTTP) chatTitle(ctx context.Context, c *app.RequestContext) {

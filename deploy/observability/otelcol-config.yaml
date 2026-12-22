@@ -22,7 +22,7 @@ receivers:
             type: Bearer
             credentials: "${env:XLH_METRICS_TOKEN}"
           static_configs:
-            - targets: ["host.docker.internal:8080"]
+            - targets: ["host.docker.internal:8088"]
 
 extensions:
   health_check:

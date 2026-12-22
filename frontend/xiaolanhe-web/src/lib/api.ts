@@ -1012,3 +1012,219 @@ export async function savePresets(topics: string[]) {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topics })
   });
 }
+
+export type AdminObservabilityDependency = {
+  name: string;
+  status: 'ok' | 'unavailable';
+  latencyMs: number;
+  errorClass?: string;
+  checkedAt: string;
+};
+
+export type AdminObservabilityRouteStat = {
+  method: string;
+  route: string;
+  total: number;
+  status2xx: number;
+  status3xx: number;
+  status4xx: number;
+  status5xx: number;
+  p95LatencyMs: number;
+};
+
+export type AdminObservabilityOverview = {
+  generatedAt: string;
+  dependencies: AdminObservabilityDependency[];
+  http: {
+    totalRequests: number;
+    status2xx: number;
+    status3xx: number;
+    status4xx: number;
+    status5xx: number;
+    p95LatencyMs: number;
+    routes: AdminObservabilityRouteStat[];
+  };
+  postgres: {
+    maxConnections: number;
+    totalConnections: number;
+    acquiredConnections: number;
+    idleConnections: number;
+    emptyAcquireCount: number;
+    emptyAcquireWaitMs: number;
+    canceledAcquireCount: number;
+    appliedMigrations: number;
+  };
+  redis: {
+    totalConns: number;
+    idleConns: number;
+    staleConns: number;
+    hits: number;
+    misses: number;
+    timeouts: number;
+  };
+  lightrag: {
+    totalRequests: number;
+    errorRequests: number;
+    queriesTotal: number;
+    queryP95Ms: number;
+    healthy: boolean;
+    pipelineActive: boolean;
+    recoveryRequired: boolean;
+    documents: Record<string, number>;
+  };
+  assistant: {
+    totalRuns: number;
+    errorRuns: number;
+    ttftP50Ms: number;
+    ttftP95Ms: number;
+    fallbacksTotal: number;
+    fallbackByReason: Record<string, number>;
+    feedbackUp: number;
+    feedbackDown: number;
+    webSearchOk: number;
+    webSearchFallback: number;
+    webSearchError: number;
+    webFetchOk: number;
+    webFetchError: number;
+    webFetchSsrfBlocked: number;
+  };
+  model: {
+    totalRequests: number;
+    errorRequests: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
+  runtime: {
+    goroutines: number;
+    heapAllocBytes: number;
+    heapSysBytes: number;
+    numGc: number;
+    uptimeSeconds: number;
+  };
+  buffers: {
+    logsBuffered: number;
+    logsCapacity: number;
+    logsDropped: number;
+    logsEstimatedBytes: number;
+    tracesBuffered: number;
+    tracesCapacity: number;
+    tracesInflight: number;
+    tracesDropped: number;
+    tracesEstimatedBytes: number;
+    otelExportEnabled: boolean;
+  };
+};
+
+export type AdminObservabilityLogLevel = 'all' | 'info' | 'warn' | 'error';
+
+export type AdminObservabilityLogFilter = {
+  level?: AdminObservabilityLogLevel;
+  requestId?: string;
+  traceId?: string;
+  event?: string;
+  limit?: number;
+};
+
+export type AdminObservabilityLogEntry = {
+  seq: number;
+  timestamp: string;
+  level: string;
+  message: string;
+  event?: string;
+  requestId?: string;
+  traceId?: string;
+  spanId?: string;
+  attrs?: Record<string, string>;
+};
+
+export type AdminObservabilityLogPage = {
+  items: AdminObservabilityLogEntry[];
+  totalBuffered: number;
+  capacity: number;
+  droppedTotal: number;
+  estimatedBytes: number;
+};
+
+export type AdminObservabilityTraceStatus = 'all' | 'ok' | 'error';
+
+export type AdminObservabilityTraceFilter = {
+  requestId?: string;
+  traceId?: string;
+  route?: string;
+  status?: AdminObservabilityTraceStatus;
+  limit?: number;
+};
+
+export type AdminObservabilityTraceSpan = {
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  durationMs: number;
+  status: string;
+  errorClass?: string;
+  attrs?: Record<string, string>;
+};
+
+export type AdminObservabilityTraceSummary = {
+  traceId: string;
+  requestId?: string;
+  rootName: string;
+  method?: string;
+  route?: string;
+  httpStatus?: number;
+  status: string;
+  startTime: string;
+  endTime: string;
+  durationMs: number;
+  spanCount: number;
+  truncatedSpans: number;
+};
+
+export type AdminObservabilityTracePage = {
+  items: AdminObservabilityTraceSummary[];
+  totalBuffered: number;
+  capacity: number;
+  inflightCount: number;
+  droppedTotal: number;
+  estimatedBytes: number;
+};
+
+export type AdminObservabilityTraceDetail = AdminObservabilityTraceSummary & {
+  spans: AdminObservabilityTraceSpan[];
+};
+
+export function getAdminObservabilityOverview(signal?: AbortSignal) {
+  return requestJSON<AdminObservabilityOverview>('/api/admin/observability/overview', { signal });
+}
+
+export function listAdminObservabilityLogs(filter: AdminObservabilityLogFilter = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  if (filter.level && filter.level !== 'all') params.set('level', filter.level);
+  if (filter.requestId?.trim()) params.set('requestId', filter.requestId.trim());
+  if (filter.traceId?.trim()) params.set('traceId', filter.traceId.trim());
+  if (filter.event?.trim()) params.set('event', filter.event.trim());
+  if (filter.limit && filter.limit > 0) params.set('limit', String(filter.limit));
+  const qs = params.toString();
+  return requestJSON<AdminObservabilityLogPage>(`/api/admin/observability/logs${qs ? `?${qs}` : ''}`, { signal });
+}
+
+export function listAdminObservabilityTraces(filter: AdminObservabilityTraceFilter = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  if (filter.requestId?.trim()) params.set('requestId', filter.requestId.trim());
+  if (filter.traceId?.trim()) params.set('traceId', filter.traceId.trim());
+  if (filter.route?.trim()) params.set('route', filter.route.trim());
+  if (filter.status && filter.status !== 'all') params.set('status', filter.status);
+  if (filter.limit && filter.limit > 0) params.set('limit', String(filter.limit));
+  const qs = params.toString();
+  return requestJSON<AdminObservabilityTracePage>(`/api/admin/observability/traces${qs ? `?${qs}` : ''}`, { signal });
+}
+
+export function getAdminObservabilityTrace(traceId: string, signal?: AbortSignal) {
+  return requestJSON<AdminObservabilityTraceDetail>(
+    `/api/admin/observability/traces/${encodeURIComponent(traceId.trim())}`,
+    { signal },
+  );
+}

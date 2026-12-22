@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 )
 
 const (
@@ -59,7 +61,21 @@ func NewTavilyFetcher(cfg TavilyFetchConfig) *TavilyFetcher {
 
 func (f *TavilyFetcher) Name() string { return "tavily" }
 
-func (f *TavilyFetcher) Fetch(ctx context.Context, rawURL string) (PageContent, error) {
+func (f *TavilyFetcher) Fetch(ctx context.Context, rawURL string) (page PageContent, err error) {
+	defer func() {
+		outcome := "ok"
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrBlockedURL):
+				outcome = "ssrf_blocked"
+			case errors.Is(err, ErrInsufficientContent):
+				outcome = "empty_shell"
+			default:
+				outcome = "error"
+			}
+		}
+		platformmetrics.Default().RecordWebFetch(f.Name(), outcome)
+	}()
 	if f.apiKey == "" {
 		return PageContent{}, errors.New("tavily extract API key is not configured")
 	}

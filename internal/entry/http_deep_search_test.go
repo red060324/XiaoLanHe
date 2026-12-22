@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,6 +104,7 @@ func (s *deepSearchCitedStream) Citations() []usecase.Citation {
 
 type metadataCapturingStore struct {
 	httpStore
+	mu       sync.Mutex
 	lastMeta usecase.MessageMetadata
 	hasMeta  bool
 }
@@ -113,9 +115,17 @@ func (m *metadataCapturingStore) SaveMessageWithMetadata(
 	messageKey, role, content, model string,
 	metadata usecase.MessageMetadata,
 ) error {
+	m.mu.Lock()
 	m.lastMeta = metadata
 	m.hasMeta = true
+	m.mu.Unlock()
 	return m.httpStore.SaveMessageWithKey(ctx, sessionID, messageKey, role, content, model)
+}
+
+func (m *metadataCapturingStore) snapshot() (bool, usecase.MessageMetadata) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hasMeta, m.lastMeta
 }
 
 func TestHTTPDeepSearchStreamEmitsProgressCitationsAndPersistsMetadata(t *testing.T) {
@@ -175,8 +185,9 @@ func TestHTTPDeepSearchStreamEmitsProgressCitationsAndPersistsMetadata(t *testin
 	if !strings.Contains(rawSSE, "event: citations\n") || !strings.Contains(rawSSE, `"domain":"gamersky.com"`) {
 		t.Fatalf("missing SSE citations event in:\n%s", rawSSE)
 	}
-	if !store.hasMeta || !store.lastMeta.DeepSearch || len(store.lastMeta.Citations) != 1 || len(store.lastMeta.Progress) != 2 {
-		t.Fatalf("metadata was not persisted: hasMeta=%v meta=%#v", store.hasMeta, store.lastMeta)
+	hasMeta, lastMeta := store.snapshot()
+	if !hasMeta || !lastMeta.DeepSearch || len(lastMeta.Citations) != 1 || len(lastMeta.Progress) != 2 {
+		t.Fatalf("metadata was not persisted: hasMeta=%v meta=%#v", hasMeta, lastMeta)
 	}
 }
 

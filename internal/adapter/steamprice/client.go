@@ -181,7 +181,7 @@ func (c *Client) LookupMultiRegion(ctx context.Context, gameQuery string, messag
 		return assistant.LiveGamePriceQuote{}, false, nil
 	}
 
-	ctx, span := telemetry.StartSpan(ctx, "assistant.steam_price.lookup", attribute.String("game.query", cleanQuery))
+	ctx, span := telemetry.StartSpan(ctx, "assistant.steam_price.lookup")
 	defer func() {
 		span.SetAttributes(
 			attribute.Bool("steam.found", found),

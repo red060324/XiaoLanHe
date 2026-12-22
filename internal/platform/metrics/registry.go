@@ -14,13 +14,18 @@ import (
 // method applies a fixed vocabulary before values become labels, so user and
 // provider-controlled strings cannot create unbounded time series.
 type Registry struct {
-	mu                   sync.RWMutex
-	counters             map[string]map[string]uint64
-	gauges               map[string]map[string]float64
-	histograms           map[string]map[string]*histogram
-	mysqlPoolSnapshot    func() MySQLPoolObservation
-	mysqlPoolSnapshotSeq uint64
-	mysqlPoolSnapshotMu  sync.Mutex
+	mu                      sync.RWMutex
+	startedAt               time.Time
+	counters                map[string]map[string]uint64
+	gauges                  map[string]map[string]float64
+	histograms              map[string]map[string]*histogram
+	httpRoutes              map[string]struct{}
+	mysqlPoolSnapshot       func() MySQLPoolObservation
+	mysqlPoolSnapshotSeq    uint64
+	mysqlPoolSnapshotMu     sync.Mutex
+	postgresPoolSnapshot    func() PostgresPoolObservation
+	postgresPoolSnapshotSeq uint64
+	postgresPoolSnapshotMu  sync.Mutex
 }
 
 type histogram struct {
@@ -105,9 +110,11 @@ func Default() *Registry { return defaultRegistry }
 
 func NewRegistry() *Registry {
 	return &Registry{
+		startedAt:  time.Now(),
 		counters:   make(map[string]map[string]uint64),
 		gauges:     make(map[string]map[string]float64),
 		histograms: make(map[string]map[string]*histogram),
+		httpRoutes: make(map[string]struct{}, 32),
 	}
 }
 
@@ -379,6 +386,8 @@ func (r *Registry) ObserveFlashSale(operation, outcome string, duration time.Dur
 
 func (r *Registry) Prometheus() []byte {
 	r.refreshMySQLPool()
+	r.refreshPostgresPool()
+	_ = r.refreshProcessRuntime()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var output bytes.Buffer
@@ -600,6 +609,19 @@ var (
 type descriptor struct{ name, help, kind string }
 
 var descriptors = []descriptor{
+	{"xiaolanhe_http_requests_total", "Bounded HTTP requests by method, normalized route, and status class.", "counter"},
+	{"xiaolanhe_http_request_duration_seconds", "HTTP request duration in seconds.", "histogram"},
+	{"xiaolanhe_postgres_pool_max_connections", "Configured maximum PostgreSQL pool connections.", "gauge"},
+	{"xiaolanhe_postgres_pool_total_connections", "Current total PostgreSQL pool connections.", "gauge"},
+	{"xiaolanhe_postgres_pool_acquired_connections", "Current acquired PostgreSQL pool connections.", "gauge"},
+	{"xiaolanhe_postgres_pool_idle_connections", "Current idle PostgreSQL pool connections.", "gauge"},
+	{"xiaolanhe_postgres_pool_empty_acquire_count_total", "Cumulative PostgreSQL pool acquisitions that waited for a connection.", "gauge"},
+	{"xiaolanhe_postgres_pool_empty_acquire_wait_seconds_total", "Cumulative wait duration for PostgreSQL pool empty acquisitions.", "gauge"},
+	{"xiaolanhe_postgres_pool_canceled_acquire_count_total", "Cumulative PostgreSQL pool acquisitions canceled by context.", "gauge"},
+	{"xiaolanhe_postgres_migrations", "Applied PostgreSQL migration count by state.", "gauge"},
+	{"xiaolanhe_process_goroutines", "Current number of live goroutines in the XiaoLanHe process.", "gauge"},
+	{"xiaolanhe_process_heap_alloc_bytes", "Current Go heap allocated bytes in the XiaoLanHe process.", "gauge"},
+	{"xiaolanhe_process_uptime_seconds", "Seconds since the XiaoLanHe metrics registry initialized.", "gauge"},
 	{"xiaolanhe_assistant_operations_total", "Bounded Assistant operations.", "counter"},
 	{"xiaolanhe_assistant_operation_duration_seconds", "Assistant operation duration.", "histogram"},
 	{"xiaolanhe_assistant_ttft_seconds", "Assistant streaming time to first token.", "histogram"},
@@ -674,9 +696,9 @@ var (
 	assistantFallbackStages  = vocabulary("triage", "replan", "retrieval", "citation", "deep_search", "web_fetch")
 	assistantFallbackReasons = vocabulary("model_error", "invalid_json", "partial_source", "all_sources_failed", "stripped_invalid_citation", "budget_exhausted", "fetch_fallback_summary", "page_extract_fallback")
 	l3ExtractionOutcomes     = vocabulary("saved", "skipped_anonymous", "skipped_opt_out", "skipped_opt_out_race", "error")
-	webSearchProviders       = vocabulary("ark", "searxng", "auto")
+	webSearchProviders       = vocabulary("ark", "searxng", "tavily", "auto")
 	webSearchOutcomes        = vocabulary("ok", "primary_error", "fallback_ok", "fallback_error")
-	webFetchProviders        = vocabulary("naive", "ark", "chain")
+	webFetchProviders        = vocabulary("naive", "ark", "tavily", "chain")
 	webFetchOutcomes         = vocabulary("ok", "empty_shell", "error", "ssrf_blocked", "fallback_summary", "extracted")
 	assistantFeedbackRatings = vocabulary("up", "down", "none", "clear")
 	assistantFeedbackReasons = vocabulary("none", "inaccurate", "missing_source", "bad_format", "off_topic", "other")

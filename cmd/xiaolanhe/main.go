@@ -18,6 +18,9 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/adapter/steamprice"
 	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	"github.com/red060324/XiaoLanHe/internal/adapter/websearch"
+	adminobsentry "github.com/red060324/XiaoLanHe/internal/adminobs/entry"
+	adminobsruntime "github.com/red060324/XiaoLanHe/internal/adminobs/repository/runtime"
+	adminobs "github.com/red060324/XiaoLanHe/internal/adminobs/usecase"
 	adminopsentry "github.com/red060324/XiaoLanHe/internal/adminops/entry"
 	adminops "github.com/red060324/XiaoLanHe/internal/adminops/usecase"
 	assistantagent "github.com/red060324/XiaoLanHe/internal/assistant/agent/eino"
@@ -59,17 +62,34 @@ func main() {
 		slog.Error("load configuration", "error", err)
 		os.Exit(1)
 	}
+	logRing := telemetry.NewLogRingBuffer(telemetry.DefaultLogRingCapacity)
+	traceRing := telemetry.NewTraceRingBuffer(telemetry.DefaultTraceRingCapacity)
 	shutdownTelemetry, telErr := telemetry.Setup(context.Background(), telemetry.Config{
-		Enabled:      cfg.Observability.Enabled,
-		OTLPEndpoint: cfg.Observability.OTLPEndpoint,
-		ServiceName:  cfg.Observability.ServiceName,
-		SampleRatio:  cfg.Observability.SampleRatio,
+		Enabled:        cfg.Observability.Enabled,
+		OTLPEndpoint:   cfg.Observability.OTLPEndpoint,
+		ServiceName:    cfg.Observability.ServiceName,
+		SampleRatio:    cfg.Observability.SampleRatio,
+		LocalTraceRing: traceRing,
 	})
+	otelExportActive := cfg.Observability.Enabled
 	if telErr != nil {
-		slog.SetDefault(slog.New(telemetry.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil), false, cfg.Observability.ServiceName)))
-		slog.Warn("initialize telemetry degraded; continuing with noop tracing", "error", telErr)
+		otelExportActive = false
+		if localShutdown, localErr := telemetry.Setup(context.Background(), telemetry.Config{
+			Enabled:        false,
+			ServiceName:    cfg.Observability.ServiceName,
+			LocalTraceRing: traceRing,
+		}); localErr == nil {
+			shutdownTelemetry = localShutdown
+			defer func() {
+				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer shutdownCancel()
+				_ = shutdownTelemetry(shutdownCtx)
+			}()
+		}
+		slog.SetDefault(slog.New(telemetry.NewObservabilitySlogHandler(slog.NewTextHandler(os.Stderr, nil), logRing, false, cfg.Observability.ServiceName)))
+		slog.Warn("initialize telemetry degraded; continuing with local trace ring only", "error", telErr)
 	} else {
-		slog.SetDefault(slog.New(telemetry.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil), cfg.Observability.Enabled, cfg.Observability.ServiceName)))
+		slog.SetDefault(slog.New(telemetry.NewObservabilitySlogHandler(slog.NewTextHandler(os.Stderr, nil), logRing, cfg.Observability.Enabled, cfg.Observability.ServiceName)))
 		defer func() {
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer shutdownCancel()
@@ -93,6 +113,21 @@ func main() {
 	}); err != nil {
 		slog.Error("initialize database", "outcome", "migration_failed", "error", err)
 		os.Exit(1)
+	}
+	platformmetrics.Default().BindPostgresPool(func() platformmetrics.PostgresPoolObservation {
+		st := stores.PoolStats()
+		return platformmetrics.PostgresPoolObservation{
+			MaxConnections:           st.MaxConnections,
+			TotalConnections:         st.TotalConnections,
+			AcquiredConnections:      st.AcquiredConnections,
+			IdleConnections:          st.IdleConnections,
+			EmptyAcquireCount:        st.EmptyAcquireCount,
+			EmptyAcquireWaitDuration: st.EmptyAcquireWaitDuration,
+			CanceledAcquireCount:     st.CanceledAcquireCount,
+		}
+	})
+	if applied, countErr := stores.AppliedMigrations(context.Background()); countErr == nil {
+		platformmetrics.Default().SetPostgresMigrations(applied)
 	}
 
 	redisOptions, err := redisclient.ParseURL(cfg.Redis.URL)
@@ -388,6 +423,7 @@ func main() {
 	promotionentry.NewHTTP(promotionService, accountService, cfg.PublicOrigin).Register(server.Router())
 	orderService := order.NewService(stores.Order, catalogService, promotionService)
 	orderentry.NewHTTP(orderService, accountService, cfg.PublicOrigin).Register(server.Router())
+	var namedProbes []adminobs.NamedProbe
 	if cfg.FlashSale.Enabled {
 		redisStore, err := flashredis.NewStore(redisConnection, cfg.Redis.KeyPrefix, cfg.FlashSale.RedisRecoveryGrace)
 		if err != nil {
@@ -442,11 +478,33 @@ func main() {
 			defer shutdownCancel()
 			_ = background.Shutdown(shutdownCtx)
 		}()
-		checks := []func(context.Context) error{stores.Ready, redisStore.Ping, rocketReadiness.Ready, knowledgeService.Ready}
-		server.RegisterReadinessChecks(checks...)
+		namedProbes = []adminobs.NamedProbe{
+			{Name: "postgres", Check: stores.Ready},
+			{Name: "redis", Check: redisStore.Ping},
+			{Name: "rocketmq", Check: rocketReadiness.Ready},
+			{Name: "lightrag", Check: knowledgeService.Ready},
+		}
 	} else {
-		server.RegisterReadinessChecks(stores.Ready, redisPing, knowledgeService.Ready)
+		namedProbes = []adminobs.NamedProbe{
+			{Name: "postgres", Check: stores.Ready},
+			{Name: "redis", Check: redisPing},
+			{Name: "lightrag", Check: knowledgeService.Ready},
+		}
 	}
+	readinessChecks := make([]func(context.Context) error, 0, len(namedProbes))
+	for _, p := range namedProbes {
+		readinessChecks = append(readinessChecks, p.Check)
+	}
+	server.RegisterReadinessChecks(readinessChecks...)
+	adminobsService := adminobs.NewService(
+		adminobsruntime.NewMetricsAdapter(platformmetrics.Default()),
+		adminobsruntime.NewRedisPoolAdapter(redisConnection),
+		adminobsruntime.NewLogRingAdapter(logRing),
+		adminobsruntime.NewTraceRingAdapter(traceRing),
+		namedProbes,
+		adminobs.Config{OTelExportEnabled: otelExportActive},
+	)
+	adminobsentry.NewHTTP(adminobsService, accountService).Register(server.Router())
 	slog.Info("xiaolanhe started", "address", cfg.Address, "model", cfg.AIModel)
 	server.Spin()
 }
