@@ -49,10 +49,16 @@ func NewWebAdapter(search *legacy.WebSearch) *WebAdapter {
 }
 
 func (a *WebAdapter) SearchWeb(ctx context.Context, query string) ([]legacy.Evidence, error) {
+	return a.SearchWebWithOptions(ctx, query, "")
+}
+
+func (a *WebAdapter) SearchWebWithOptions(ctx context.Context, query, freshness string) ([]legacy.Evidence, error) {
 	if a.search == nil {
 		return nil, nil
 	}
-	resp, err := a.search.Run(ctx, query)
+	resp, err := a.search.RunWithOptions(ctx, query, legacy.WebSearchOptions{
+		Freshness: freshness,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -62,12 +68,17 @@ func (a *WebAdapter) SearchWeb(ctx context.Context, query string) ([]legacy.Evid
 		if src == "" {
 			src = "web"
 		}
+		score := item.Score
+		if score <= 0 {
+			score = 0.5
+		}
 		items = append(items, legacy.Evidence{
-			Source:  src,
-			Title:   item.Title,
-			Content: item.EffectiveExcerpt(),
-			URL:     item.URL,
-			Score:   0.5,
+			Source:      src,
+			Title:       item.Title,
+			Content:     item.EffectiveExcerpt(),
+			URL:         item.URL,
+			PublishedAt: item.PublishedAt,
+			Score:       score,
 		})
 	}
 	return items, nil

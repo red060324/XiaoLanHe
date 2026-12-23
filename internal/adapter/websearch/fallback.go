@@ -34,11 +34,19 @@ func NewFallbackSearch(enabled bool, mode string, primary, fallback usecase.WebS
 }
 
 func (f *FallbackSearch) Search(ctx context.Context, query string) (usecase.WebSearchResult, error) {
-	return f.SearchWithLimit(ctx, query, 0)
+	return f.SearchWithOptions(ctx, query, usecase.WebSearchOptions{})
 }
 
-func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limit int) (res usecase.WebSearchResult, err error) {
-	ctx, span := telemetry.StartSpan(ctx, "assistant.web_search", attribute.String("search.mode", f.mode))
+func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limit int) (usecase.WebSearchResult, error) {
+	return f.SearchWithOptions(ctx, query, usecase.WebSearchOptions{Limit: limit})
+}
+
+func (f *FallbackSearch) SearchWithOptions(ctx context.Context, query string, opts usecase.WebSearchOptions) (res usecase.WebSearchResult, err error) {
+	opts.Freshness = usecase.NormalizeSearchFreshness(opts.Freshness)
+	ctx, span := telemetry.StartSpan(ctx, "assistant.web_search",
+		attribute.String("search.mode", f.mode),
+		attribute.String("search.freshness", spanFreshnessLabel(opts.Freshness)),
+	)
 	defer func() {
 		span.SetAttributes(
 			attribute.String("search.provider", res.Provider),
@@ -52,13 +60,13 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 		return usecase.WebSearchResult{Provider: f.mode, Query: query, Note: "Web search is disabled in the current profile."}, nil
 	}
 	if f.primary == nil && f.fallback != nil {
-		return runClientWithLimit(ctx, f.fallback, query, limit)
+		return runClientWithOptions(ctx, f.fallback, query, opts)
 	}
 	if f.primary == nil {
 		return usecase.WebSearchResult{Enabled: true, Provider: f.mode, Query: query, Note: "No web search provider is configured."}, nil
 	}
 
-	res, err = runClientWithLimit(ctx, f.primary, query, limit)
+	res, err = runClientWithOptions(ctx, f.primary, query, opts)
 	if err == nil {
 		platformmetrics.Default().RecordWebSearch(res.Provider, "ok")
 		return res, nil
@@ -86,7 +94,7 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 		"fallback_timeout_ms", timeout.Milliseconds(),
 		"error_summary", sanitizeSearchErr(err),
 	)
-	fbRes, fbErr := runClientWithLimit(fbCtx, f.fallback, query, limit)
+	fbRes, fbErr := runClientWithOptions(fbCtx, f.fallback, query, opts)
 	if fbErr != nil {
 		platformmetrics.Default().RecordWebSearch("searxng", "fallback_error")
 		return usecase.WebSearchResult{}, err
@@ -94,6 +102,17 @@ func (f *FallbackSearch) SearchWithLimit(ctx context.Context, query string, limi
 	fbRes.Degraded = true
 	platformmetrics.Default().RecordWebSearch(fbRes.Provider, "fallback_ok")
 	return fbRes, nil
+}
+
+func spanFreshnessLabel(freshness string) string {
+	switch usecase.NormalizeSearchFreshness(freshness) {
+	case "recent":
+		return "recent"
+	case "stable":
+		return "stable"
+	default:
+		return "none"
+	}
 }
 
 func sanitizeSearchErr(err error) string {
@@ -116,15 +135,18 @@ func sanitizeSearchErr(err error) string {
 	return msg
 }
 
-func runClientWithLimit(ctx context.Context, client usecase.WebSearchClient, query string, limit int) (usecase.WebSearchResult, error) {
-	if limit > 0 {
+func runClientWithOptions(ctx context.Context, client usecase.WebSearchClient, query string, opts usecase.WebSearchOptions) (usecase.WebSearchResult, error) {
+	if oc, ok := client.(usecase.WebSearchOptionsClient); ok {
+		return oc.SearchWithOptions(ctx, query, opts)
+	}
+	if opts.Limit > 0 {
 		if lc, ok := client.(usecase.WebSearchLimitClient); ok {
-			return lc.SearchWithLimit(ctx, query, limit)
+			return lc.SearchWithLimit(ctx, query, opts.Limit)
 		}
 	}
 	res, err := client.Search(ctx, query)
-	if err == nil && limit > 0 && len(res.Items) > limit {
-		res.Items = res.Items[:limit]
+	if err == nil && opts.Limit > 0 && len(res.Items) > opts.Limit {
+		res.Items = res.Items[:opts.Limit]
 	}
 	return res, err
 }

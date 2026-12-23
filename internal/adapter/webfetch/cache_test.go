@@ -177,4 +177,49 @@ func TestChainFetcherCacheAndSingleflight(t *testing.T) {
 			t.Fatalf("blocked URL touched cache: get=%d set=%d", ssrfCache.getCalls.Load(), ssrfCache.setCalls.Load())
 		}
 	})
+
+	t.Run("shared cache with aligned RawMaxChars avoids 8000-char truncation pollution", func(t *testing.T) {
+		longBody := "<html><head><title>Long Patch Notes</title></head><body><article><h1>Season 31</h1><p>" +
+			strings.Repeat("和平捍卫者与新传奇技能数值详细调整记录。", 600) +
+			"</p></article></body></html>"
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(longBody))
+		}))
+		defer srv.Close()
+
+		sharedCache := newMemoryPageCache()
+		naive := NewNaiveFetcher(NaiveConfig{Timeout: 2 * time.Second, MinValidChars: 100, AllowLoopbackForTest: true})
+		fastChain := NewChainFetcher(ChainConfig{
+			Enabled:              true,
+			Impls:                []string{"naive"},
+			RawMaxChars:          50000,
+			Cache:                sharedCache,
+			AllowLoopbackForTest: true,
+		}, naive, nil)
+		deepChain := NewChainFetcher(ChainConfig{
+			Enabled:              true,
+			Impls:                []string{"naive", "tavily"},
+			RawMaxChars:          50000,
+			Cache:                sharedCache,
+			AllowLoopbackForTest: true,
+		}, naive, nil)
+
+		p1, err := fastChain.Fetch(context.Background(), srv.URL+"/long-patch")
+		if err != nil {
+			t.Fatalf("fastChain.Fetch err=%v", err)
+		}
+		p2, err := deepChain.Fetch(context.Background(), srv.URL+"/long-patch")
+		if err != nil {
+			t.Fatalf("deepChain.Fetch err=%v", err)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("expected shared cache hit on deepChain (calls=1), got %d", calls.Load())
+		}
+		if len([]rune(p1.Markdown)) <= 8000 || len([]rune(p2.Markdown)) <= 8000 {
+			t.Fatalf("expected >8000 runes preserved without truncation pollution, got p1=%d p2=%d", len([]rune(p1.Markdown)), len([]rune(p2.Markdown)))
+		}
+	})
 }

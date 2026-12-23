@@ -69,27 +69,68 @@ func NewTavilySearch(cfg TavilyConfig) *TavilySearch {
 }
 
 func (t *TavilySearch) Search(ctx context.Context, query string) (usecase.WebSearchResult, error) {
-	return t.SearchWithLimit(ctx, query, t.maxResults)
+	return t.SearchWithOptions(ctx, query, usecase.WebSearchOptions{Limit: t.maxResults})
 }
 
 func (t *TavilySearch) SearchWithLimit(ctx context.Context, query string, limit int) (usecase.WebSearchResult, error) {
+	return t.SearchWithOptions(ctx, query, usecase.WebSearchOptions{Limit: limit})
+}
+
+func (t *TavilySearch) SearchWithOptions(ctx context.Context, query string, opts usecase.WebSearchOptions) (usecase.WebSearchResult, error) {
 	if !t.enabled {
 		return usecase.WebSearchResult{Provider: tavilyProviderName, Query: query, Note: "Web search is disabled in the current profile."}, nil
 	}
 	if t.apiKey == "" {
 		return usecase.WebSearchResult{}, errors.New("tavily search API key is not configured")
 	}
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = t.maxResults
 	}
 	if limit > 20 {
 		limit = 20
 	}
+	freshness := usecase.NormalizeSearchFreshness(opts.Freshness)
+	if freshness != "recent" {
+		return t.searchOnce(ctx, query, limit, "")
+	}
 
+	res, err := t.searchOnce(ctx, query, limit, "month")
+	if err != nil {
+		return usecase.WebSearchResult{}, err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return usecase.WebSearchResult{}, ctx.Err()
+	}
+	if len(res.Items) >= 2 || ctx.Err() != nil {
+		return res, nil
+	}
+	// Sparse recent hits (< 2): widen once to "year" within the remaining ctx deadline.
+	widened, widenErr := t.searchOnce(ctx, query, limit, "year")
+	if widenErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return usecase.WebSearchResult{}, ctx.Err()
+		}
+		// Preserve Call-1 HTTP 200 items and never trigger FallbackSearch failover.
+		return res, nil
+	}
+	res.Items = mergeWebSearchItems(res.Items, widened.Items, limit)
+	if len(res.Items) == 0 {
+		res.Note = "Tavily returned no results."
+	} else {
+		res.Note = fmt.Sprintf("Tavily returned %d results.", len(res.Items))
+	}
+	return res, nil
+}
+
+func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, timeRange string) (usecase.WebSearchResult, error) {
 	reqPayload := map[string]any{
 		"query":        strings.TrimSpace(query),
 		"search_depth": t.searchDepth,
 		"max_results":  limit,
+	}
+	if timeRange != "" {
+		reqPayload["time_range"] = timeRange
 	}
 	encoded, err := json.Marshal(reqPayload)
 	if err != nil {
@@ -157,6 +198,7 @@ func (t *TavilySearch) SearchWithLimit(ctx context.Context, query string, limit 
 			SiteName:    host,
 			PublishedAt: strings.TrimSpace(r.PublishedDate),
 			Source:      tavilyProviderName,
+			Score:       clampSearchScore(r.Score),
 		})
 		if len(items) >= limit {
 			break
@@ -174,4 +216,38 @@ func (t *TavilySearch) SearchWithLimit(ctx context.Context, query string, limit 
 		Items:    items,
 		Note:     note,
 	}, nil
+}
+
+func clampSearchScore(score float64) float64 {
+	if score < 0 {
+		return 0
+	}
+	if score > 1 {
+		return 1
+	}
+	return score
+}
+
+func mergeWebSearchItems(primary, extra []usecase.WebSearchItem, limit int) []usecase.WebSearchItem {
+	if limit <= 0 {
+		limit = len(primary) + len(extra)
+	}
+	out := make([]usecase.WebSearchItem, 0, min(limit, len(primary)+len(extra)))
+	seen := make(map[string]bool, len(primary)+len(extra))
+	appendUnique := func(src []usecase.WebSearchItem) {
+		for _, item := range src {
+			if len(out) >= limit {
+				return
+			}
+			key := strings.TrimSpace(item.URL)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, item)
+		}
+	}
+	appendUnique(primary)
+	appendUnique(extra)
+	return out
 }

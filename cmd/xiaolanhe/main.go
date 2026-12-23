@@ -242,8 +242,13 @@ func main() {
 	}
 	search := usecase.NewWebSearch(searchClient)
 
+	pageCache := webfetch.NewRedisPageCache(redisConnection, cfg.Redis.KeyPrefix, cfg.WebFetch.CacheTTL)
 	naiveFetcher := webfetch.NewNaiveFetcher(webfetch.NaiveConfig{
 		Timeout:       cfg.WebFetch.NaiveTimeout,
+		MinValidChars: cfg.WebFetch.MinValidChars,
+	})
+	fastNaiveFetcher := webfetch.NewNaiveFetcher(webfetch.NaiveConfig{
+		Timeout:       min(cfg.WebFetch.NaiveTimeout, 2200*time.Millisecond),
 		MinValidChars: cfg.WebFetch.MinValidChars,
 	})
 	var tavilyFetcher webfetch.Fetcher
@@ -255,12 +260,13 @@ func main() {
 			MinValidChars: max(80, cfg.WebFetch.MinValidChars/2),
 		})
 	}
-	chainFetcher := webfetch.NewChainFetcher(webfetch.ChainConfig{
-		Enabled:     cfg.WebFetch.Enabled,
-		Impls:       cfg.WebFetch.CrawlerImpls,
-		RawMaxChars: cfg.WebFetch.RawMaxChars,
-		Cache:       webfetch.NewRedisPageCache(redisConnection, cfg.Redis.KeyPrefix, cfg.WebFetch.CacheTTL),
-	}, naiveFetcher, tavilyFetcher)
+	chainFetcher, fastNaiveChain, tavilyFallbackChain := buildAssistantWebFetchers(
+		cfg.WebFetch,
+		pageCache,
+		naiveFetcher,
+		fastNaiveFetcher,
+		tavilyFetcher,
+	)
 
 	accountService := account.NewService(stores.Account, password.HybridHasher{}, 7*24*time.Hour).
 		WithAuthLimiter(accountredis.NewAuthLimiter(redisConnection, cfg.Redis.KeyPrefix))
@@ -369,20 +375,14 @@ func main() {
 		slog.Error("create unified assistant", "outcome", "invalid_configuration")
 		os.Exit(1)
 	}
-	fastNaiveFetcher := webfetch.NewNaiveFetcher(webfetch.NaiveConfig{
-		Timeout:       min(cfg.WebFetch.NaiveTimeout, 2200*time.Millisecond),
-		MinValidChars: cfg.WebFetch.MinValidChars,
-	})
-	fastNaiveChain := webfetch.NewChainFetcher(webfetch.ChainConfig{
-		Enabled:     cfg.WebFetch.Enabled,
-		Impls:       []string{"naive"},
-		RawMaxChars: 8000,
-	}, fastNaiveFetcher, nil)
 	unifiedAssistant.WithWorkingState(assistantRedis).
 		WithCorrectiveReplan(assistantagent.NewCorrectiveReplanNode(structuredChatModel)).
 		WithDeepSearch(deepSearchRunner).
 		WithFastWebFetcher(assistantagent.NewWebPageFetchAdapter(fastNaiveChain)).
 		WithLivePriceSearcher(steamPriceClient)
+	if tavilyFallbackChain != nil {
+		unifiedAssistant.WithFallbackWebFetcher(assistantagent.NewWebPageFetchAdapter(tavilyFallbackChain))
+	}
 	chatService := usecase.NewChat(stores.Conversation, unifiedAssistant).
 		WithTitleGenerator(assistantagent.NewTitleNode(structuredChatModel))
 	memory, memoryErr := assistantuc.NewMemoryService(
@@ -507,4 +507,45 @@ func main() {
 	adminobsentry.NewHTTP(adminobsService, accountService).Register(server.Router())
 	slog.Info("xiaolanhe started", "address", cfg.Address, "model", cfg.AIModel)
 	server.Spin()
+}
+
+func buildAssistantWebFetchers(
+	cfg config.WebFetchConfig,
+	cache webfetch.PageCache,
+	naive webfetch.Fetcher,
+	fastNaive webfetch.Fetcher,
+	tavily webfetch.Fetcher,
+) (chainFetcher *webfetch.ChainFetcher, fastNaiveChain *webfetch.ChainFetcher, tavilyFallbackChain *webfetch.ChainFetcher) {
+	chainFetcher = webfetch.NewChainFetcher(webfetch.ChainConfig{
+		Enabled:     cfg.Enabled,
+		Impls:       cfg.CrawlerImpls,
+		RawMaxChars: cfg.RawMaxChars,
+		Cache:       cache,
+	}, naive, tavily)
+
+	fastNaiveChain = webfetch.NewChainFetcher(webfetch.ChainConfig{
+		Enabled:     cfg.Enabled,
+		Impls:       []string{"naive"},
+		RawMaxChars: cfg.RawMaxChars,
+		Cache:       cache,
+	}, fastNaive, nil)
+
+	if cfg.Enabled && tavily != nil && crawlerImplsInclude(cfg.CrawlerImpls, "tavily") {
+		tavilyFallbackChain = webfetch.NewChainFetcher(webfetch.ChainConfig{
+			Enabled:     true,
+			Impls:       []string{"tavily"},
+			RawMaxChars: cfg.RawMaxChars,
+			Cache:       cache,
+		}, nil, tavily)
+	}
+	return chainFetcher, fastNaiveChain, tavilyFallbackChain
+}
+
+func crawlerImplsInclude(impls []string, target string) bool {
+	for _, impl := range impls {
+		if strings.EqualFold(strings.TrimSpace(impl), target) {
+			return true
+		}
+	}
+	return false
 }

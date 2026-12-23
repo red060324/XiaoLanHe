@@ -13,6 +13,7 @@ const (
 type Evidence struct {
 	ID                          string
 	Source, Title, Content, URL string
+	PublishedAt                 string
 	Score                       float64
 }
 

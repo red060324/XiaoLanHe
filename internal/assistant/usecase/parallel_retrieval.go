@@ -32,6 +32,11 @@ type WebRetriever interface {
 	SearchWeb(context.Context, string) ([]legacy.Evidence, error)
 }
 
+type FreshnessWebRetriever interface {
+	WebRetriever
+	SearchWebWithOptions(ctx context.Context, query, freshness string) ([]legacy.Evidence, error)
+}
+
 type ParallelRetrievalConfig struct {
 	CatalogTimeout  time.Duration
 	ForumTimeout    time.Duration
@@ -265,7 +270,15 @@ func (r *ParallelRetriever) Execute(
 				}
 				tCtx, cancel := context.WithTimeout(ctx, r.config.WebTimeout)
 				defer cancel()
-				items, err := r.web.SearchWeb(tCtx, cur.unit.Text)
+				var (
+					items []legacy.Evidence
+					err   error
+				)
+				if fw, ok := r.web.(FreshnessWebRetriever); ok {
+					items, err = fw.SearchWebWithOptions(tCtx, cur.unit.Text, cur.unit.Freshness)
+				} else {
+					items, err = r.web.SearchWeb(tCtx, cur.unit.Text)
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil {
@@ -280,11 +293,12 @@ func (r *ParallelRetriever) Execute(
 						content = "[外网资讯，非站内售价] " + content
 					}
 					addEvidence(entity.Evidence{
-						Source:  "web",
-						Title:   item.Title,
-						Content: content,
-						URL:     item.URL,
-						Score:   item.Score,
+						Source:      "web",
+						Title:       item.Title,
+						Content:     content,
+						URL:         item.URL,
+						PublishedAt: item.PublishedAt,
+						Score:       item.Score,
 					}, "")
 				}
 			}
