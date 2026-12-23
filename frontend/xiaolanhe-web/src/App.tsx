@@ -827,7 +827,7 @@ export default function App() {
               void signOut();
             }}
           >
-            <AdminTools {...admin} ownerId={identity.id} onAskAssistant={askInDrawer} />
+            <AdminTools {...admin} onAskAssistant={askInDrawer} />
             {admin.page === 'graph' && drawerOpen && assistantDrawer}
           </AdminWorkspace>
         )}

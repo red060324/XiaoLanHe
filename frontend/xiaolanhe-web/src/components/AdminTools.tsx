@@ -5,10 +5,9 @@ import { CommunityAdmin } from './ChannelPicker';
 
 const KnowledgeAdmin = lazy(() => import('./KnowledgeAdmin'));
 const KnowledgeGraphPage = lazy(() => import('./KnowledgeGraphPage'));
-const FlashSaleAdmin = lazy(() => import('./FlashSaleAdmin'));
 const AdminObservabilityPage = lazy(() => import('./AdminObservabilityPage'));
 
-type Props = AdminRoute & { ownerId: string; onAskAssistant: (prompt: string) => void };
+type Props = AdminRoute & { onAskAssistant: (prompt: string) => void };
 
 function GameGraph({ game, onAskAssistant }: Pick<Props, 'game' | 'onAskAssistant'>) {
   const [label, setLabel] = useState<string | null>(game ? null : '');
@@ -36,11 +35,10 @@ function GameGraph({ game, onAskAssistant }: Pick<Props, 'game' | 'onAskAssistan
   );
 }
 
-export default function AdminTools({ page, game, ownerId, onAskAssistant }: Props) {
+export default function AdminTools({ page, game, onAskAssistant }: Props) {
   return (
     <Suspense fallback={<p role="status">正在加载…</p>}>
       {(page === 'channels' || page === 'topics') && <CommunityAdmin section={page} />}
-      {page === 'flash-sales' && <FlashSaleAdmin ownerId={ownerId} />}
       {page === 'knowledge' && <KnowledgeAdmin />}
       {page === 'graph' && <GameGraph key={game} game={game} onAskAssistant={onAskAssistant} />}
       {page === 'observability' && <AdminObservabilityPage />}
