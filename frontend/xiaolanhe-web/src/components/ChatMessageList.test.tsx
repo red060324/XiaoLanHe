@@ -215,4 +215,125 @@ describe('ChatMessageList', () => {
     fireEvent.click(screen.getByRole('button', { name: '信息不准确' }));
     expect(calls[calls.length - 1]).toEqual({ id: 'a-fb', rating: 'down', reason: 'inaccurate' });
   });
+
+  it('distinguishes T4 deep search from T2/T1 normal retrieval across retrieving, streaming, completed, and undefined deepSearch states', () => {
+    // 1. T4 deepSearch=true: retrieving -> streaming -> completed with step.count aggregation (ignoring degraded/count:0)
+    const t4Steps = [
+      { stepId: 'd1', phase: 'decompose', status: 'done', round: 0, title: '已拆解为 2 个子问题' },
+      { stepId: 'd2', phase: 'read_page', status: 'done', round: 1, count: 2, title: '批量精读 2 篇网页' },
+      { stepId: 'd3', phase: 'read_page', status: 'done', round: 2, title: '单篇精读网页' },
+      { stepId: 'd4', phase: 'read_page', status: 'degraded', round: 2, count: 0, title: '网页正文受限' }
+    ];
+    const t4View = render(
+      <ChatMessageList
+        messages={[{ id: 't4-a', role: 'assistant', content: '', deepSearch: true, progress: t4Steps }]}
+        loading={true}
+      />
+    );
+    expect(screen.getByLabelText('深度思考过程')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /正在深度思考…/ })).toHaveAttribute('aria-expanded', 'true');
+
+    // T4 streaming (loading=true with non-empty content) auto-collapses with 已深度思考
+    t4View.rerender(
+      <ChatMessageList
+        messages={[{ id: 't4-a', role: 'assistant', content: '流式输出中…', deepSearch: true, progress: t4Steps }]}
+        loading={true}
+      />
+    );
+    expect(screen.getByRole('button', { name: /^✦?\s*已深度思考\s*▸?$/ })).toHaveAttribute('aria-expanded', 'false');
+
+    // T4 completed aggregates count: 2 + 1 = 3 (degraded/count:0 excluded)
+    t4View.rerender(
+      <ChatMessageList
+        messages={[{ id: 't4-a', role: 'assistant', content: '最终深度分析', deepSearch: true, progress: t4Steps }]}
+        loading={false}
+      />
+    );
+    expect(screen.getByRole('button', { name: /已深度思考 · 查阅 3 篇网页/ })).toBeInTheDocument();
+    t4View.unmount();
+
+    // 2. T2 normal mode (deepSearch=false AND deepSearch=undefined): batch read_page count:2 + degraded excluded
+    for (const deepFlag of [false, undefined] as const) {
+      const t2BatchSteps = [
+        { stepId: 'r1-plan', phase: 'decompose', status: 'done', round: 1, title: '已完成意图识别与检索规划（2 条子查询）' },
+        { stepId: 'r1-search', phase: 'search', status: 'done', round: 1, count: 8, title: '多源并行检索完成（命中 8 条资料）' },
+        { stepId: 'r1-fast-read', phase: 'read_page', status: 'done', round: 1, count: 2, title: '高权威网页快速精读完成（成功 2/2 篇）' },
+        { stepId: 'r1-bad', phase: 'read_page', status: 'degraded', round: 1, count: 0, title: '高权威网页正文受限，已保留搜索摘要' }
+      ];
+      const v = render(
+        <ChatMessageList
+          messages={[{ id: 't2-batch', role: 'assistant', content: '', deepSearch: deepFlag, progress: t2BatchSteps }]}
+          loading={true}
+        />
+      );
+      expect(screen.getByLabelText('资料检索过程')).toBeInTheDocument();
+      expect(screen.queryByLabelText('深度思考过程')).toBeNull();
+      expect(screen.getByRole('button', { name: /正在检索资料…/ })).toHaveAttribute('aria-expanded', 'true');
+
+      v.rerender(
+        <ChatMessageList
+          messages={[{ id: 't2-batch', role: 'assistant', content: '正在流式撰写…', deepSearch: deepFlag, progress: t2BatchSteps }]}
+          loading={true}
+        />
+      );
+      expect(screen.getByRole('button', { name: /已联网检索/ })).toHaveAttribute('aria-expanded', 'false');
+
+      v.rerender(
+        <ChatMessageList
+          messages={[{ id: 't2-batch', role: 'assistant', content: '完整回答', deepSearch: deepFlag, progress: t2BatchSteps }]}
+          loading={false}
+        />
+      );
+      expect(screen.getByRole('button', { name: /已联网检索 · 查阅 2 篇网页/ })).toBeInTheDocument();
+      v.unmount();
+    }
+
+    // 3. T2 raw_content happy path (no read_page step, web citation present) -> 已联网检索
+    const t2RawSteps = [
+      { stepId: 'r1-plan', phase: 'decompose', status: 'done', round: 1, title: '已完成意图识别与检索规划（2 条子查询）' },
+      { stepId: 'r1-search', phase: 'search', status: 'done', round: 1, count: 8, title: '多源并行检索完成（命中 8 条资料）' }
+    ];
+    const t2RawView = render(
+      <ChatMessageList
+        messages={[
+          {
+            id: 't2-raw',
+            role: 'assistant',
+            content: '基于官网正文整理 [1]。',
+            deepSearch: false,
+            progress: t2RawSteps,
+            citations: [
+              { index: 1, id: 'ev_1', source: 'web', title: 'EA Official', url: 'https://www.ea.com/news', domain: 'ea.com' }
+            ]
+          }
+        ]}
+        loading={false}
+      />
+    );
+    expect(screen.getByRole('button', { name: /已联网检索/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /查阅/ })).toBeNull();
+    t2RawView.unmount();
+
+    // 4. T1 pure local catalog (t1-catalog, no web citations) -> streaming AND completed both show 已完成资料检索 (no flicker)
+    const t1Steps = [
+      { stepId: 't1-catalog', phase: 'search', status: 'done', round: 1, count: 1, title: '游戏目录与价格核查完成（命中 1 条资料）' }
+    ];
+    const t1View = render(
+      <ChatMessageList
+        messages={[{ id: 't1-a', role: 'assistant', content: '国区现价 268 元…', deepSearch: false, progress: t1Steps }]}
+        loading={true}
+      />
+    );
+    expect(screen.getByLabelText('资料检索过程')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /已完成资料检索/ })).toHaveAttribute('aria-expanded', 'false');
+
+    t1View.rerender(
+      <ChatMessageList
+        messages={[{ id: 't1-a', role: 'assistant', content: '国区现价 268 元。', deepSearch: false, progress: t1Steps }]}
+        loading={false}
+      />
+    );
+    expect(screen.getByRole('button', { name: /已完成资料检索/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /已联网检索/ })).toBeNull();
+  });
 });

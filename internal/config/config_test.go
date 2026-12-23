@@ -33,7 +33,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Address != ":10000" || cfg.DatabaseURL != "xlh:test@tcp(localhost:3306)/xiaolanhe" || cfg.AIAPIKey != "key" || cfg.AIModel != "model" || cfg.AIFastModel != "model" || cfg.AITemperature != 0.35 || cfg.AIStructuredTemperature != 0.0 || cfg.AITimeout != 45*time.Second || cfg.DirectPrompt != "direct prompt" || cfg.AIBaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" || cfg.SearchProvider != "auto" || cfg.SearchTimeout != 5*time.Second || cfg.SearchMaxResults != 5 || !cfg.WebFetch.Enabled || len(cfg.WebFetch.CrawlerImpls) != 2 || cfg.WebFetch.PassthroughChars != 7000 || cfg.WebFetch.RawMaxChars != 50000 || cfg.WebFetch.ExtractTargetChars != 2500 || cfg.DeepSearch.Timeout != 75*time.Second || cfg.DeepSearch.MaxRounds != 3 || cfg.DeepSearch.MaxFetchedPages != 6 {
+	if cfg.Address != ":10000" || cfg.DatabaseURL != "xlh:test@tcp(localhost:3306)/xiaolanhe" || cfg.AIAPIKey != "key" || cfg.AIModel != "model" || cfg.AIFastModel != "model" || cfg.AITemperature != 0.35 || cfg.AIStructuredTemperature != 0.0 || cfg.AITimeout != 45*time.Second || cfg.DirectPrompt != "direct prompt" || cfg.AIBaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" || cfg.SearchProvider != "auto" || cfg.SearchTimeout != 5*time.Second || cfg.SearchMaxResults != 8 || !cfg.WebFetch.Enabled || len(cfg.WebFetch.CrawlerImpls) != 2 || cfg.WebFetch.PassthroughChars != 7000 || cfg.WebFetch.RawMaxChars != 50000 || cfg.WebFetch.ExtractTargetChars != 2500 || cfg.DeepSearch.Timeout != 75*time.Second || cfg.DeepSearch.MaxRounds != 3 || cfg.DeepSearch.MaxFetchedPages != 6 {
 		t.Fatalf("config = %#v", cfg)
 	}
 

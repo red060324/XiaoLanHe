@@ -656,8 +656,8 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		request.Notes = append(request.Notes, fmt.Sprintf("以下方面在本次检索中缺少可靠证据，请在回答中如实说明缺口，不得编造：%s。", strings.Join(outcome.MissingFacets, "、")))
 	}
 	outcome.Evidence = RankAndCapWebEvidenceWithFreshness(outcome.Evidence, 6, 2, preferRecent, a.currentTime())
-	if (a.fastFetcher != nil || (preferRecent && a.fallbackFetcher != nil)) && a.config.WebEnabled {
-		outcome.Evidence = a.enrichTopWebEvidence(runCtx, outcome.Evidence, preferRecent, emitProgress)
+	if (a.fastFetcher != nil || a.fallbackFetcher != nil) && a.config.WebEnabled {
+		outcome.Evidence = a.enrichTopWebEvidence(runCtx, outcome.Evidence, preferRecent, outcome.WebDegraded, emitProgress)
 	}
 	for _, ev := range outcome.Evidence {
 		request.Evidence = append(request.Evidence, legacy.Evidence{
@@ -1012,6 +1012,7 @@ func mergeRetrievalOutcomes(base, retry RetrievalOutcome, requiredFacets []strin
 	if len(merged.SourceErrors) > 0 && !merged.AllSourcesFailed {
 		merged.Partial = true
 	}
+	merged.WebDegraded = base.WebDegraded || retry.WebDegraded
 	_, merged.MissingFacets = EvaluateFacetCoverage(requiredFacets, merged.Evidence)
 	return merged
 }
@@ -1033,18 +1034,26 @@ func unitsPreferRecent(units []entity.QueryUnit) bool {
 	return false
 }
 
-// enrichTopWebEvidence concurrently fetches readable body excerpts for up to 2
-// highest-authority web evidence items in normal research mode using the fast
-// zero-LLM naive fetcher. When preferRecent is true and fast naive fetching
-// yields zero hits, it falls back once to fallbackFetcher on the top
-// non-foreign-locale candidate under an independent 4.5s timeout.
+// enrichTopWebEvidence fills readable body excerpts for up to 2 highest-authority
+// web evidence items whose content is still below fastWebSkipMinExisting (600
+// runes). Under Scheme A:
+//   - When Tavily Extract (fallbackFetcher) is available and web search did not
+//     degrade to SearXNG (!webDegraded), it skips fastNaiveChain completely on
+//     the T2/T3 hot path (across both stable and recent queries), filters out
+//     known full-shield hosts (e.g. steamdb.info) and non-preferred foreign
+//     locales before capping at 2 URLs, and issues a single batch extract call
+//     under fastWebFallbackTimeout (4.5s).
+//   - When fallbackFetcher is unavailable or webDegraded is true, it falls back
+//     to fastNaiveChain concurrently under fastWebEnrichTimeout (2.5s).
 func (a *UnifiedAssistant) enrichTopWebEvidence(
 	ctx context.Context,
 	evidence []entity.Evidence,
-	preferRecent bool,
+	_ bool,
+	webDegraded bool,
 	emit func(legacy.ProgressEvent),
 ) []entity.Evidence {
-	if (a.fastFetcher == nil && !(preferRecent && a.fallbackFetcher != nil)) || len(evidence) == 0 {
+	useTavilyBatch := a.fallbackFetcher != nil && !webDegraded
+	if (!useTavilyBatch && a.fastFetcher == nil) || len(evidence) == 0 {
 		return evidence
 	}
 	targetIndices := make([]int, 0, fastWebEnrichMaxPages)
@@ -1057,6 +1066,12 @@ func (a *UnifiedAssistant) enrichTopWebEvidence(
 		}
 		tier, _, _ := SourceAuthority(ev.URL)
 		if tier >= AuthorityTierLowSEO {
+			continue
+		}
+		if isUnfetchableShieldHost(ev.URL) {
+			continue
+		}
+		if useTavilyBatch && isNonPreferredLocaleURL(ev.URL) {
 			continue
 		}
 		if utf8.RuneCountInString(strings.TrimSpace(ev.Content)) >= fastWebSkipMinExisting {
@@ -1103,7 +1118,36 @@ func (a *UnifiedAssistant) enrichTopWebEvidence(
 		return true
 	}
 
-	if a.fastFetcher != nil {
+	if useTavilyBatch {
+		if ctx.Err() == nil {
+			fbCtx, fbCancel := context.WithTimeout(ctx, fastWebFallbackTimeout)
+			if bf, ok := a.fallbackFetcher.(BatchWebPageFetcher); ok {
+				urls := make([]string, len(targetIndices))
+				for i, idx := range targetIndices {
+					urls[i] = out[idx].URL
+				}
+				docs, err := bf.FetchPages(fbCtx, urls)
+				if err == nil && len(docs) > 0 {
+					for _, idx := range targetIndices {
+						if doc, found := docs[out[idx].URL]; found && strings.TrimSpace(doc.Markdown) != "" {
+							applyExcerpt(idx, doc)
+						}
+					}
+				}
+			} else {
+				for _, idx := range targetIndices {
+					if fbCtx.Err() != nil {
+						break
+					}
+					doc, err := a.fallbackFetcher.FetchPage(fbCtx, out[idx].URL)
+					if err == nil && strings.TrimSpace(doc.Markdown) != "" {
+						applyExcerpt(idx, doc)
+					}
+				}
+			}
+			fbCancel()
+		}
+	} else if a.fastFetcher != nil {
 		fetchCtx, cancel := context.WithTimeout(ctx, fastWebEnrichTimeout)
 		for _, idx := range targetIndices {
 			slot := idx
@@ -1120,24 +1164,6 @@ func (a *UnifiedAssistant) enrichTopWebEvidence(
 		}
 		wg.Wait()
 		cancel()
-	}
-
-	if preferRecent && enriched == 0 && a.fallbackFetcher != nil && ctx.Err() == nil {
-		fallbackSlot := -1
-		for _, idx := range targetIndices {
-			if !isNonPreferredLocaleURL(out[idx].URL) {
-				fallbackSlot = idx
-				break
-			}
-		}
-		if fallbackSlot >= 0 {
-			fbCtx, fbCancel := context.WithTimeout(ctx, fastWebFallbackTimeout)
-			doc, err := a.fallbackFetcher.FetchPage(fbCtx, out[fallbackSlot].URL)
-			fbCancel()
-			if err == nil && strings.TrimSpace(doc.Markdown) != "" {
-				applyExcerpt(fallbackSlot, doc)
-			}
-		}
 	}
 
 	if emit != nil {

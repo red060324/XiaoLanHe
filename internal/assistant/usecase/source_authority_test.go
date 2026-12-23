@@ -120,7 +120,7 @@ func TestEnrichTopWebEvidence(t *testing.T) {
 		{ID: "ev_3", Source: "web", Title: "IGN", URL: "https://www.ign.com/wikis/apex-legends", Content: "ign snippet", Score: 0.5},
 	}
 
-	out := a.enrichTopWebEvidence(context.Background(), in, false, func(ev legacy.ProgressEvent) {
+	out := a.enrichTopWebEvidence(context.Background(), in, false, false, func(ev legacy.ProgressEvent) {
 		events = append(events, ev)
 	})
 
@@ -225,97 +225,191 @@ func TestRankAndCapWebEvidenceWithFreshness(t *testing.T) {
 	})
 }
 
-func TestEnrichTopWebEvidenceRecentFallback(t *testing.T) {
-	t.Run("recent + naive 0 hits skips /pl/ and invokes fallbackFetcher once on top preferred-locale URL", func(t *testing.T) {
-		naiveFail := &stubFastFetcher{
-			errs: map[string]error{
-				"https://www.ea.com/pl/games/apex/s31":    errors.New("403"),
-				"https://www.ea.com/en-us/games/apex/s31": errors.New("403"),
-			},
+type stubBatchFetcher struct {
+	mu         sync.Mutex
+	pages      map[string]WebPageDocument
+	batchCalls [][]string
+	err        error
+}
+
+func (s *stubBatchFetcher) FetchPage(_ context.Context, targetURL string) (WebPageDocument, error) {
+	if s.err != nil {
+		return WebPageDocument{}, s.err
+	}
+	if doc, ok := s.pages[targetURL]; ok {
+		return doc, nil
+	}
+	return WebPageDocument{}, errors.New("not found")
+}
+
+func (s *stubBatchFetcher) FetchPages(_ context.Context, targetURLs []string) (map[string]WebPageDocument, error) {
+	s.mu.Lock()
+	s.batchCalls = append(s.batchCalls, append([]string(nil), targetURLs...))
+	s.mu.Unlock()
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make(map[string]WebPageDocument, len(targetURLs))
+	for _, u := range targetURLs {
+		if doc, ok := s.pages[u]; ok {
+			out[u] = doc
 		}
-		fallback := &stubFastFetcher{
-			pages: map[string]WebPageDocument{
-				"https://www.ea.com/en-us/games/apex/s31": {
-					URL:      "https://www.ea.com/en-us/games/apex/s31",
-					Title:    "EA S31 Patch Notes",
-					Markdown: "## Season 31\nFull official patch notes retrieved via Tavily Extract fallback.",
-				},
-			},
-		}
-		a := &UnifiedAssistant{fastFetcher: naiveFail, fallbackFetcher: fallback}
+	}
+	return out, nil
+}
+
+func TestEnrichTopWebEvidenceSchemeA(t *testing.T) {
+	t.Run("raw_content >= 600 runes skips secondary fetch completely", func(t *testing.T) {
+		naive := &stubFastFetcher{}
+		batch := &stubBatchFetcher{}
+		a := &UnifiedAssistant{fastFetcher: naive, fallbackFetcher: batch}
 		var events []legacy.ProgressEvent
+		longBody := strings.Repeat("Official Apex Legends Season 31 patch notes body content. ", 15)
 		in := []entity.Evidence{
-			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/pl/games/apex/s31", Content: "pl snippet"},
-			{ID: "ev_2", Source: "web", URL: "https://www.ea.com/en-us/games/apex/s31", Content: "en snippet"},
+			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/games/apex/s31", Content: longBody},
 		}
-		out := a.enrichTopWebEvidence(context.Background(), in, true, func(ev legacy.ProgressEvent) {
+		out := a.enrichTopWebEvidence(context.Background(), in, true, false, func(ev legacy.ProgressEvent) {
 			events = append(events, ev)
 		})
-		if len(fallback.calls) != 1 || fallback.calls[0] != "https://www.ea.com/en-us/games/apex/s31" {
-			t.Fatalf("expected fallback called once on en-us URL skipping /pl/, got %v", fallback.calls)
-		}
-		if !strings.Contains(out[1].Content, "Season 31") {
-			t.Fatalf("expected en-us content enriched, got %q", out[1].Content)
-		}
-		if len(events) < 2 || events[len(events)-1].Status != "done" || events[len(events)-1].Count != 1 {
-			t.Fatalf("expected final progress done with count=1, got %+v", events)
+		if len(naive.calls) != 0 || len(batch.batchCalls) != 0 || len(events) != 0 || out[0].Content != longBody {
+			t.Fatalf("expected zero secondary fetch calls and zero read_page events: naive=%v batch=%v events=%+v", naive.calls, batch.batchCalls, events)
 		}
 	})
 
-	t.Run("recent + naive 1 hit does not call fallbackFetcher", func(t *testing.T) {
+	t.Run("Scheme A active (!webDegraded) covers BOTH stable and recent, skips naive, filters steamdb.info and /pl/ before 2-URL cap, and runs single batch extract", func(t *testing.T) {
+		for _, preferRecent := range []bool{false, true} {
+			naive := &stubFastFetcher{}
+			batch := &stubBatchFetcher{
+				pages: map[string]WebPageDocument{
+					"https://www.ea.com/en-us/games/apex/s31": {
+						URL:      "https://www.ea.com/en-us/games/apex/s31",
+						Title:    "EA S31 Patch Notes",
+						Markdown: "## Season 31\nOfficial patch notes via batch Tavily Extract.",
+					},
+					"https://www.ign.com/articles/apex-s31": {
+						URL:      "https://www.ign.com/articles/apex-s31",
+						Title:    "IGN S31 Breakdown",
+						Markdown: "## IGN Breakdown\nSeason 31 ranked and legend changes.",
+					},
+				},
+			}
+			a := &UnifiedAssistant{fastFetcher: naive, fallbackFetcher: batch}
+			var events []legacy.ProgressEvent
+			in := []entity.Evidence{
+				{ID: "ev_steamdb", Source: "web", URL: "https://steamdb.info/app/1172470/patchnotes/", Content: "steamdb snippet"},
+				{ID: "ev_pl", Source: "web", URL: "https://www.ea.com/pl/games/apex/s31", Content: "pl snippet"},
+				{ID: "ev_ea", Source: "web", URL: "https://www.ea.com/en-us/games/apex/s31", Content: "ea snippet"},
+				{ID: "ev_ign", Source: "web", URL: "https://www.ign.com/articles/apex-s31", Content: "ign snippet"},
+				{ID: "ev_extra", Source: "web", URL: "https://www.pcgamer.com/apex-s31", Content: "extra snippet"},
+			}
+			out := a.enrichTopWebEvidence(context.Background(), in, preferRecent, false, func(ev legacy.ProgressEvent) {
+				events = append(events, ev)
+			})
+			if len(naive.calls) != 0 {
+				t.Fatalf("preferRecent=%v: Scheme A must make 0 naive calls when Tavily is active, got %v", preferRecent, naive.calls)
+			}
+			if len(batch.batchCalls) != 1 || len(batch.batchCalls[0]) != 2 ||
+				batch.batchCalls[0][0] != "https://www.ea.com/en-us/games/apex/s31" ||
+				batch.batchCalls[0][1] != "https://www.ign.com/articles/apex-s31" {
+				t.Fatalf("preferRecent=%v: expected single 2-URL batch skipping steamdb.info and /pl/, got %v", preferRecent, batch.batchCalls)
+			}
+			if out[0].Content != "steamdb snippet" || !strings.Contains(out[2].Content, "Season 31") || !strings.Contains(out[3].Content, "IGN Breakdown") {
+				t.Fatalf("preferRecent=%v: unexpected enriched output: %+v", preferRecent, out)
+			}
+			if len(events) < 2 || events[len(events)-1].Status != "done" || events[len(events)-1].Count != 2 {
+				t.Fatalf("preferRecent=%v: expected final progress done with count=2, got %+v", preferRecent, events)
+			}
+		}
+	})
+
+	t.Run("SearXNG webDegraded=true falls back to fastNaiveChain with 0 Tavily calls; fastFetcher==nil emits no phantom degraded event", func(t *testing.T) {
 		naiveHit := &stubFastFetcher{
 			pages: map[string]WebPageDocument{
-				"https://www.ea.com/en-us/games/apex/s31": {Markdown: "Good naive body"},
+				"https://www.ea.com/en-us/games/apex/s31": {Markdown: "Naive fallback body"},
 			},
 		}
-		fallback := &stubFastFetcher{}
-		a := &UnifiedAssistant{fastFetcher: naiveHit, fallbackFetcher: fallback}
+		batch := &stubBatchFetcher{}
+		a := &UnifiedAssistant{fastFetcher: naiveHit, fallbackFetcher: batch}
 		in := []entity.Evidence{
 			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/games/apex/s31", Content: "short"},
 		}
-		_ = a.enrichTopWebEvidence(context.Background(), in, true, nil)
-		if len(fallback.calls) != 0 {
-			t.Fatalf("expected 0 fallback calls when naive succeeded, got %v", fallback.calls)
+		out := a.enrichTopWebEvidence(context.Background(), in, true, true, nil)
+		if len(batch.batchCalls) != 0 || len(naiveHit.calls) != 1 || !strings.Contains(out[0].Content, "Naive fallback body") {
+			t.Fatalf("expected webDegraded=true to fall back to fastNaiveChain: naive=%v batch=%v out=%+v", naiveHit.calls, batch.batchCalls, out)
 		}
-	})
 
-	t.Run("stable + naive 0 hits does not call fallbackFetcher", func(t *testing.T) {
-		naiveFail := &stubFastFetcher{errs: map[string]error{"https://www.ea.com/en-us/guide": errors.New("403")}}
-		fallback := &stubFastFetcher{}
-		a := &UnifiedAssistant{fastFetcher: naiveFail, fallbackFetcher: fallback}
-		in := []entity.Evidence{
-			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/guide", Content: "short"},
-		}
+		// fastFetcher==nil + webDegraded=true must return immediately without emitting phantom degraded read_page progress
+		aNoFast := &UnifiedAssistant{fastFetcher: nil, fallbackFetcher: batch}
 		var events []legacy.ProgressEvent
-		_ = a.enrichTopWebEvidence(context.Background(), in, false, func(ev legacy.ProgressEvent) {
+		_ = aNoFast.enrichTopWebEvidence(context.Background(), in, true, true, func(ev legacy.ProgressEvent) {
 			events = append(events, ev)
 		})
-		if len(fallback.calls) != 0 {
-			t.Fatalf("expected 0 fallback calls for stable query, got %v", fallback.calls)
-		}
-		if len(events) < 2 || events[len(events)-1].Status != "degraded" {
-			t.Fatalf("expected degraded read_page progress, got %+v", events)
+		if len(events) != 0 || len(batch.batchCalls) != 0 {
+			t.Fatalf("expected 0 events and 0 batch calls when webDegraded=true and fastFetcher==nil: events=%+v batch=%v", events, batch.batchCalls)
 		}
 	})
 
-	t.Run("recent fallback failure keeps run degraded=false and reports snippet fallback", func(t *testing.T) {
-		naiveFail := &stubFastFetcher{errs: map[string]error{"https://www.ea.com/en-us/s31": errors.New("403")}}
-		fbFail := &stubFastFetcher{errs: map[string]error{"https://www.ea.com/en-us/s31": errors.New("timeout")}}
-		a := &UnifiedAssistant{fastFetcher: naiveFail, fallbackFetcher: fbFail}
+	t.Run("Scheme A batch failure keeps snippet and emits degraded progress", func(t *testing.T) {
+		fbFail := &stubBatchFetcher{err: errors.New("empty shell")}
+		a := &UnifiedAssistant{fastFetcher: &stubFastFetcher{}, fallbackFetcher: fbFail}
 		var events []legacy.ProgressEvent
 		in := []entity.Evidence{
 			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/s31", Content: "snippet"},
 		}
-		out := a.enrichTopWebEvidence(context.Background(), in, true, func(ev legacy.ProgressEvent) {
+		out := a.enrichTopWebEvidence(context.Background(), in, true, false, func(ev legacy.ProgressEvent) {
 			events = append(events, ev)
 		})
-		if len(fbFail.calls) != 1 || out[0].Content != "snippet" {
-			t.Fatalf("fbCalls=%v out=%+v", fbFail.calls, out)
+		if len(fbFail.batchCalls) != 1 || out[0].Content != "snippet" {
+			t.Fatalf("batchCalls=%v out=%+v", fbFail.batchCalls, out)
 		}
 		if len(events) < 2 || events[len(events)-1].Status != "degraded" || events[len(events)-1].Title != "高权威网页正文受限，已保留搜索摘要" {
 			t.Fatalf("unexpected progress events: %+v", events)
 		}
 	})
+}
+
+type stubSourceWebRetriever struct {
+	source string
+}
+
+func (s stubSourceWebRetriever) SearchWeb(_ context.Context, _ string) ([]legacy.Evidence, error) {
+	return []legacy.Evidence{{Source: s.source, Title: "Result", Content: "snippet", URL: "https://www.ea.com/news", Score: 0.8}}, nil
+}
+
+func TestParallelRetrieverWebDegradedAndMergePropagation(t *testing.T) {
+	for _, tc := range []struct {
+		src          string
+		wantDegraded bool
+	}{
+		{"tavily", false},
+		{"web", false},
+		{"", false},
+		{"bing", true},
+		{"searxng", true},
+	} {
+		pr := NewParallelRetriever(nil, nil, nil, stubSourceWebRetriever{source: tc.src}, ParallelRetrievalConfig{WebEnabled: true})
+		out, err := pr.Execute(context.Background(), []entity.QueryUnit{
+			{ID: "q1", Text: "apex", Sources: []entity.QuerySource{entity.SourceWeb}, Freshness: "recent"},
+		}, entity.EffectiveConstraints{}, 1, nil, nil)
+		if err != nil {
+			t.Fatalf("src=%q err=%v", tc.src, err)
+		}
+		if out.WebDegraded != tc.wantDegraded {
+			t.Fatalf("src=%q WebDegraded=%v, want %v", tc.src, out.WebDegraded, tc.wantDegraded)
+		}
+		if len(out.Evidence) != 1 || out.Evidence[0].Source != "web" {
+			t.Fatalf("src=%q must preserve entity.Evidence.Source==\"web\", got %+v", tc.src, out.Evidence)
+		}
+	}
+
+	merged := mergeRetrievalOutcomes(
+		RetrievalOutcome{WebDegraded: false},
+		RetrievalOutcome{WebDegraded: true},
+		nil,
+	)
+	if !merged.WebDegraded {
+		t.Fatal("mergeRetrievalOutcomes must propagate retry.WebDegraded=true")
+	}
 }
 
 type captureFreshnessWebRetriever struct {

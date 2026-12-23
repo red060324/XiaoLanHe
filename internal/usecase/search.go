@@ -17,6 +17,7 @@ type WebSearchItem struct {
 	URL         string
 	Snippet     string
 	Summary     string
+	RawContent  string
 	SiteName    string
 	PublishedAt string
 	Source      string
@@ -24,8 +25,9 @@ type WebSearchItem struct {
 }
 
 type WebSearchOptions struct {
-	Limit     int
-	Freshness string
+	Limit             int
+	Freshness         string
+	IncludeRawContent bool
 }
 
 func NormalizeSearchFreshness(raw string) string {

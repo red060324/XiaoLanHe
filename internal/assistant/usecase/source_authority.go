@@ -128,7 +128,22 @@ var (
 		"sohu.com",
 		"sina.com.cn",
 	}
+
+	unfetchableShieldDomains = []string{
+		"steamdb.info",
+	}
 )
+
+// isUnfetchableShieldHost reports domains known to block all non-human fetchers
+// (both naive HTTP and Tavily Extract) with anti-bot shells while offering
+// little long-form guide prose beyond their search snippet.
+func isUnfetchableShieldHost(rawURL string) bool {
+	host := extractNormalizedHost(rawURL)
+	if host == "" {
+		return false
+	}
+	return matchesAnyDomain(host, unfetchableShieldDomains)
+}
 
 // SourceAuthority evaluates a web URL's domain authority tier (1=highest, 5=lowest)
 // and normalized authority score in (0, 1].

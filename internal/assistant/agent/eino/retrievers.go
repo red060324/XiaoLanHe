@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	assistant "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
@@ -57,7 +58,8 @@ func (a *WebAdapter) SearchWebWithOptions(ctx context.Context, query, freshness 
 		return nil, nil
 	}
 	resp, err := a.search.RunWithOptions(ctx, query, legacy.WebSearchOptions{
-		Freshness: freshness,
+		Freshness:         freshness,
+		IncludeRawContent: true,
 	})
 	if err != nil {
 		return nil, err
@@ -72,10 +74,14 @@ func (a *WebAdapter) SearchWebWithOptions(ctx context.Context, query, freshness 
 		if score <= 0 {
 			score = 0.5
 		}
+		content := strings.TrimSpace(item.RawContent)
+		if content == "" {
+			content = item.EffectiveExcerpt()
+		}
 		items = append(items, legacy.Evidence{
 			Source:      src,
 			Title:       item.Title,
-			Content:     item.EffectiveExcerpt(),
+			Content:     content,
 			URL:         item.URL,
 			PublishedAt: item.PublishedAt,
 			Score:       score,
@@ -138,7 +144,51 @@ func (a *WebPageFetchAdapter) FetchPage(ctx context.Context, targetURL string) (
 	}, nil
 }
 
+func (a *WebPageFetchAdapter) FetchPages(ctx context.Context, targetURLs []string) (map[string]assistant.WebPageDocument, error) {
+	if a == nil || a.fetcher == nil {
+		return nil, webfetch.ErrFetchUnavailable
+	}
+	if bf, ok := a.fetcher.(webfetch.BatchFetcher); ok {
+		docs, err := bf.FetchBatch(ctx, targetURLs)
+		if err != nil {
+			if errors.Is(err, webfetch.ErrBlockedURL) {
+				return nil, assistant.ErrBlockedWebPageURL
+			}
+			return nil, err
+		}
+		out := make(map[string]assistant.WebPageDocument, len(docs))
+		for k, doc := range docs {
+			out[k] = assistant.WebPageDocument{
+				URL:       doc.URL,
+				Title:     doc.Title,
+				Markdown:  doc.Markdown,
+				Provider:  doc.Provider,
+				Truncated: doc.Truncated,
+			}
+		}
+		return out, nil
+	}
+	out := make(map[string]assistant.WebPageDocument, len(targetURLs))
+	var lastErr error
+	for _, targetURL := range targetURLs {
+		doc, err := a.FetchPage(ctx, targetURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		out[targetURL] = doc
+	}
+	if len(out) == 0 {
+		if lastErr == nil {
+			lastErr = webfetch.ErrInsufficientContent
+		}
+		return nil, lastErr
+	}
+	return out, nil
+}
+
 var _ assistant.ForumRetriever = (*ForumAdapter)(nil)
 var _ assistant.WebRetriever = (*WebAdapter)(nil)
 var _ assistant.DeepWebSearcher = (*WebAdapter)(nil)
 var _ assistant.WebPageFetcher = (*WebPageFetchAdapter)(nil)
+var _ assistant.BatchWebPageFetcher = (*WebPageFetchAdapter)(nil)

@@ -24,13 +24,15 @@ type SearXNG struct {
 const providerName = "searxng"
 const maxResponseBytes = 1 << 20
 
+const defaultSearXNGMaxResults = 8
+
 func NewSearXNG(enabled bool, endpoint string, timeout time.Duration) *SearXNG {
-	return NewSearXNGWithLimit(enabled, endpoint, timeout, 5)
+	return NewSearXNGWithLimit(enabled, endpoint, timeout, defaultSearXNGMaxResults)
 }
 
 func NewSearXNGWithLimit(enabled bool, endpoint string, timeout time.Duration, maxResults int) *SearXNG {
 	if maxResults <= 0 {
-		maxResults = 5
+		maxResults = defaultSearXNGMaxResults
 	}
 	return &SearXNG{
 		enabled:    enabled,

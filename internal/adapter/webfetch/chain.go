@@ -13,7 +13,11 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-const defaultSingleflightTimeout = 25 * time.Second
+const (
+	defaultSingleflightTimeout = 25 * time.Second
+	maxChainBatchURLs          = 2
+	batchCacheWriteTimeout     = 2 * time.Second
+)
 
 type PageContent struct {
 	URL       string
@@ -25,6 +29,10 @@ type PageContent struct {
 
 type Fetcher interface {
 	Fetch(ctx context.Context, targetURL string) (PageContent, error)
+}
+
+type BatchFetcher interface {
+	FetchBatch(ctx context.Context, targetURLs []string) (map[string]PageContent, error)
 }
 
 type ChainConfig struct {
@@ -201,4 +209,178 @@ func (c *ChainFetcher) fetchLive(ctx context.Context, normalizedURL string) (Pag
 		lastErr = fetchErr
 	}
 	return PageContent{}, lastErr
+}
+
+// FetchBatch resolves up to 2 validated URLs using the shared PageCache (keyed
+// by parsed.String() so entries are shared with Fetch) and sends deduplicated
+// cache misses through configured stages (using BatchFetcher when supported and
+// falling back to per-URL Fetch otherwise). Returned map keys preserve caller
+// rawURLs; partial success returns non-empty results with nil error.
+func (c *ChainFetcher) FetchBatch(ctx context.Context, targetURLs []string) (docs map[string]PageContent, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "assistant.web_fetch")
+	cacheHit := false
+	truncated := false
+	provider := ""
+	defer func() {
+		span.SetAttributes(
+			attribute.String("fetch.provider", provider),
+			attribute.Bool("fetch.truncated", truncated),
+			attribute.Bool("fetch.cache_hit", cacheHit),
+		)
+		telemetry.RecordError(span, err)
+		span.End()
+	}()
+	if c == nil || !c.enabled || len(c.stages) == 0 {
+		return nil, ErrFetchUnavailable
+	}
+	if len(targetURLs) == 0 {
+		return nil, ErrInsufficientContent
+	}
+
+	type validatedItem struct {
+		rawURL        string
+		normalizedURL string
+	}
+	validated := make([]validatedItem, 0, len(targetURLs))
+	blockedCount := 0
+	for _, rawURL := range targetURLs {
+		parsed, _, validateErr := ValidatePublicURL(ctx, rawURL, c.resolver, c.allowLoopbackForTest)
+		if validateErr != nil {
+			blockedCount++
+			continue
+		}
+		validated = append(validated, validatedItem{
+			rawURL:        rawURL,
+			normalizedURL: parsed.String(),
+		})
+	}
+	if len(validated) == 0 {
+		if blockedCount > 0 {
+			return nil, ErrBlockedURL
+		}
+		return nil, ErrInsufficientContent
+	}
+
+	docs = make(map[string]PageContent, len(validated))
+	missOrder := make([]string, 0, min(len(validated), maxChainBatchURLs))
+	missOrigURLs := make(map[string][]string, min(len(validated), maxChainBatchURLs))
+
+	for _, item := range validated {
+		if c.cache != nil {
+			cached, ok, cacheErr := c.cache.Get(ctx, item.normalizedURL)
+			if cacheErr != nil {
+				slog.WarnContext(ctx, "webfetch batch cache get failed; falling back to live fetch",
+					"event", "assistant.web_fetch.cache",
+					"error", cacheErr.Error(),
+				)
+			} else if ok {
+				cacheHit = true
+				if provider == "" {
+					provider = cached.Provider
+				}
+				if cached.Truncated {
+					truncated = true
+				}
+				docs[item.rawURL] = cached
+				continue
+			}
+		}
+		if _, exists := missOrigURLs[item.normalizedURL]; exists {
+			missOrigURLs[item.normalizedURL] = append(missOrigURLs[item.normalizedURL], item.rawURL)
+			continue
+		}
+		if len(missOrder) >= maxChainBatchURLs {
+			continue
+		}
+		missOrder = append(missOrder, item.normalizedURL)
+		missOrigURLs[item.normalizedURL] = []string{item.rawURL}
+	}
+
+	if len(missOrder) > 0 {
+		// Batch misses are already collapsed into a single <=2 URL request; skip
+		// per-URL singleflight and immediately populate the shared PageCache on hits.
+		remaining := append([]string(nil), missOrder...)
+		var lastErr error = ErrInsufficientContent
+		for _, stage := range c.stages {
+			if len(remaining) == 0 {
+				break
+			}
+			if ctx.Err() != nil {
+				lastErr = ctx.Err()
+				break
+			}
+			var (
+				stageHits map[string]PageContent
+				stageErr  error
+			)
+			if bf, ok := stage.fetcher.(BatchFetcher); ok {
+				stageHits, stageErr = bf.FetchBatch(ctx, remaining)
+			} else {
+				stageHits = make(map[string]PageContent, len(remaining))
+				for _, normURL := range remaining {
+					if ctx.Err() != nil {
+						stageErr = ctx.Err()
+						break
+					}
+					doc, fetchErr := stage.fetcher.Fetch(ctx, normURL)
+					if fetchErr == nil {
+						stageHits[normURL] = doc
+					} else {
+						stageErr = fetchErr
+					}
+				}
+			}
+			if stageErr != nil {
+				lastErr = stageErr
+			}
+
+			nextRemaining := make([]string, 0, len(remaining))
+			for _, normURL := range remaining {
+				content, ok := stageHits[normURL]
+				if !ok || strings.TrimSpace(content.Markdown) == "" {
+					nextRemaining = append(nextRemaining, normURL)
+					continue
+				}
+				if utf8.RuneCountInString(content.Markdown) > c.rawMaxChars {
+					runes := []rune(content.Markdown)
+					content.Markdown = strings.TrimSpace(string(runes[:c.rawMaxChars]))
+					content.Truncated = true
+				}
+				if content.Provider == "" {
+					content.Provider = stage.name
+				}
+				if provider == "" {
+					provider = content.Provider
+				}
+				if content.Truncated {
+					truncated = true
+				}
+				if c.cache != nil {
+					writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), batchCacheWriteTimeout)
+					if setErr := c.cache.Set(writeCtx, normURL, content); setErr != nil {
+						slog.WarnContext(ctx, "webfetch batch cache set failed",
+							"event", "assistant.web_fetch.cache",
+							"error", setErr.Error(),
+						)
+					}
+					cancelWrite()
+				}
+				for _, origRawURL := range missOrigURLs[normURL] {
+					docs[origRawURL] = content
+				}
+			}
+			remaining = nextRemaining
+		}
+		if len(docs) == 0 {
+			if lastErr == nil {
+				lastErr = ErrInsufficientContent
+			}
+			return nil, lastErr
+		}
+	}
+
+	if len(docs) == 0 {
+		return nil, ErrInsufficientContent
+	}
+	return docs, nil
 }
