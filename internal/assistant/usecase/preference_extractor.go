@@ -84,32 +84,42 @@ func (e *PreferenceExtractor) ExtractForSession(ctx context.Context, sessionDBID
 
 	userID, summary, recent, err := e.sessions.LoadSessionContextForExtraction(extractCtx, sessionDBID, e.config.RecentLimit)
 	if err != nil {
-		RecordL3Extraction("error")
-		slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "load_session", "latency_ms", time.Since(started).Milliseconds())
+		RecordL3ExtractionContext(extractCtx, "error")
+		if !IsTelemetrySuppressed(extractCtx) {
+			slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "load_session", "latency_ms", time.Since(started).Milliseconds())
+		}
 		return err
 	}
 	if userID <= 0 || len(recent) == 0 {
-		RecordL3Extraction("skipped_anonymous")
-		slog.InfoContext(extractCtx, "assistant l3 preference extraction skipped", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "skipped_anonymous", "latency_ms", time.Since(started).Milliseconds())
+		RecordL3ExtractionContext(extractCtx, "skipped_anonymous")
+		if !IsTelemetrySuppressed(extractCtx) {
+			slog.InfoContext(extractCtx, "assistant l3 preference extraction skipped", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "skipped_anonymous", "latency_ms", time.Since(started).Milliseconds())
+		}
 		return nil
 	}
 
 	profile, found, err := e.profiles.LoadAssistantProfile(extractCtx, userID)
 	if err != nil {
-		RecordL3Extraction("error")
-		slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "load_profile", "latency_ms", time.Since(started).Milliseconds())
+		RecordL3ExtractionContext(extractCtx, "error")
+		if !IsTelemetrySuppressed(extractCtx) {
+			slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "load_profile", "latency_ms", time.Since(started).Milliseconds())
+		}
 		return err
 	}
 	if !found || !profile.AutoMemoryEnabled {
-		RecordL3Extraction("skipped_opt_out")
-		slog.InfoContext(extractCtx, "assistant l3 preference extraction skipped", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "skipped_opt_out", "latency_ms", time.Since(started).Milliseconds())
+		RecordL3ExtractionContext(extractCtx, "skipped_opt_out")
+		if !IsTelemetrySuppressed(extractCtx) {
+			slog.InfoContext(extractCtx, "assistant l3 preference extraction skipped", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "skipped_opt_out", "latency_ms", time.Since(started).Milliseconds())
+		}
 		return nil
 	}
 
 	extracted, err := e.node.Extract(extractCtx, profile.Inferred, summary, recent)
 	if err != nil {
-		RecordL3Extraction("error")
-		slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "extract_model", "latency_ms", time.Since(started).Milliseconds())
+		RecordL3ExtractionContext(extractCtx, "error")
+		if !IsTelemetrySuppressed(extractCtx) {
+			slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "extract_model", "latency_ms", time.Since(started).Milliseconds())
+		}
 		return err
 	}
 
@@ -117,16 +127,20 @@ func (e *PreferenceExtractor) ExtractForSession(ctx context.Context, sessionDBID
 	merged := mergeInferredPreferences(profile.Inferred, extracted, e.config, now)
 	saved, err := e.profiles.SaveInferredPreferences(extractCtx, userID, merged)
 	if err != nil {
-		RecordL3Extraction("error")
-		slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "save", "latency_ms", time.Since(started).Milliseconds())
+		RecordL3ExtractionContext(extractCtx, "error")
+		if !IsTelemetrySuppressed(extractCtx) {
+			slog.WarnContext(extractCtx, "assistant l3 preference extraction failed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", "error", "stage", "save", "latency_ms", time.Since(started).Milliseconds())
+		}
 		return err
 	}
 	outcome := "skipped_opt_out_race"
 	if saved {
 		outcome = "saved"
 	}
-	RecordL3Extraction(outcome)
-	slog.InfoContext(extractCtx, "assistant l3 preference extraction completed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", outcome, "latency_ms", time.Since(started).Milliseconds())
+	RecordL3ExtractionContext(extractCtx, outcome)
+	if !IsTelemetrySuppressed(extractCtx) {
+		slog.InfoContext(extractCtx, "assistant l3 preference extraction completed", "event", "assistant.l3_extract", "session_id", sessionDBID, "outcome", outcome, "latency_ms", time.Since(started).Milliseconds())
+	}
 	return nil
 }
 

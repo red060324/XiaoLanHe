@@ -1228,3 +1228,257 @@ export function getAdminObservabilityTrace(traceId: string, signal?: AbortSignal
     { signal },
   );
 }
+
+// --- Admin Eval Workbench (/api/admin/eval/*) ---
+
+export type AdminEvalCaseType = 'assistant_e2e' | 'kb_recall' | 'web_extract' | 'preference_extract';
+export type AdminEvalRunType = 'offline_suite' | 'live_batch' | 'live_single';
+export type AdminEvalRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+export type AdminEvalBadcaseWindow = 'today' | '7d' | '30d';
+export type AdminEvalBadcaseKind = 'all' | 'thumbs_down' | 'degraded';
+
+export type AdminEvalCaseInput = {
+  prompt?: string;
+  deepSearch?: boolean;
+  kbMode?: string;
+  kbLimit?: number;
+  gameCode?: string;
+  regionCode?: string;
+  url?: string;
+  extractQuery?: string;
+  dialogText?: string;
+  summary?: string;
+  priorGenres?: string[];
+};
+
+export type AdminEvalCaseExpected = {
+  expectedTier?: string;
+  expectedRoute?: string;
+  expectedKeywords?: string[];
+  minHits?: number;
+  minChars?: number;
+  expectedGenres?: string[];
+  expectedPlatforms?: string[];
+  expectedDisliked?: string[];
+};
+
+export type AdminEvalCase = {
+  id: number;
+  caseKey: string;
+  title: string;
+  caseType: AdminEvalCaseType;
+  source: 'manual' | 'badcase' | 'seed';
+  sourceRef?: string;
+  input: AdminEvalCaseInput;
+  expected: AdminEvalCaseExpected;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminEvalJudgeScore = {
+  faithfulness: number;
+  relevance: number;
+  completeness: number;
+  average: number;
+  rationale?: string;
+  model?: string;
+  error?: string;
+};
+
+export type AdminEvalRunItem = {
+  id: number;
+  runId: number;
+  caseId?: number;
+  caseKey: string;
+  caseType: string;
+  title: string;
+  passed: boolean;
+  latencyMs: number;
+  metrics: Record<string, unknown>;
+  judge?: AdminEvalJudgeScore;
+  outputPreview?: string;
+  errorClass?: string;
+  createdAt: string;
+};
+
+export type AdminEvalRun = {
+  id: number;
+  runType: AdminEvalRunType;
+  status: AdminEvalRunStatus;
+  label: string;
+  gitSha?: string;
+  modelName?: string;
+  enableJudge: boolean;
+  totalCases: number;
+  passedCases: number;
+  passRate: number;
+  summary: Record<string, unknown>;
+  startedAt: string;
+  finishedAt?: string;
+  items?: AdminEvalRunItem[];
+};
+
+export type AdminEvalBadcaseSummary = {
+  window: AdminEvalBadcaseWindow;
+  rangeStart: string;
+  rangeEnd: string;
+  feedbackUp: number;
+  feedbackDown: number;
+  reasonCounts: Record<string, number>;
+  totalAnswers: number;
+  trackedAnswers: number;
+  degradedAnswers: number;
+  degradedRate: number | null;
+};
+
+export type AdminEvalBadcaseItem = {
+  sourceRef: string;
+  kind: string;
+  feedbackId?: number;
+  assistantMessageId?: number;
+  reason?: string;
+  comment?: string;
+  degraded: boolean;
+  degradeReasons?: string[];
+  deepSearch: boolean;
+  modelName?: string;
+  citationCount: number;
+  userPrompt: string;
+  answerPreview: string;
+  createdAt: string;
+};
+
+export type AdminEvalBadcaseList = {
+  summary: AdminEvalBadcaseSummary;
+  items: AdminEvalBadcaseItem[];
+};
+
+export type AdminEvalCompareItemDiff = {
+  matchKey: string;
+  caseKey: string;
+  title: string;
+  caseType: string;
+  status: 'regressed' | 'improved' | 'unchanged' | 'added' | 'removed';
+  basePassed?: boolean;
+  targetPassed?: boolean;
+  baseLatencyMs?: number;
+  targetLatencyMs?: number;
+  baseJudgeAvg?: number;
+  targetJudgeAvg?: number;
+};
+
+export type AdminEvalComparison = {
+  baseRun: AdminEvalRun;
+  targetRun: AdminEvalRun;
+  passRateDelta: number;
+  avgLatencyMsDelta: number;
+  judgeAvgDelta: number | null;
+  regressedCount: number;
+  improvedCount: number;
+  unchangedCount: number;
+  addedCount: number;
+  removedCount: number;
+  items: AdminEvalCompareItemDiff[];
+};
+
+export function listAdminEvalBadcases(
+  params: { window?: AdminEvalBadcaseWindow; kind?: AdminEvalBadcaseKind; reason?: string; limit?: number } = {},
+  signal?: AbortSignal,
+) {
+  const qs = new URLSearchParams();
+  if (params.window) qs.set('window', params.window);
+  if (params.kind) qs.set('kind', params.kind);
+  if (params.reason?.trim()) qs.set('reason', params.reason.trim());
+  if (params.limit && params.limit > 0) qs.set('limit', String(params.limit));
+  const suffix = qs.toString();
+  return requestJSON<AdminEvalBadcaseList>(`/api/admin/eval/badcases${suffix ? `?${suffix}` : ''}`, { signal });
+}
+
+export function promoteAdminEvalBadcase(input: {
+  sourceRef: string;
+  title?: string;
+  prompt: string;
+  deepSearch?: boolean;
+  expectedKeywords?: string[];
+  tags?: string[];
+}) {
+  return requestJSON<{ item: AdminEvalCase; alreadyExists: boolean }>('/api/admin/eval/badcases/promote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export function listAdminEvalCases(caseType?: AdminEvalCaseType | '', limit = 50, signal?: AbortSignal) {
+  const qs = new URLSearchParams();
+  if (caseType) qs.set('caseType', caseType);
+  if (limit > 0) qs.set('limit', String(limit));
+  const suffix = qs.toString();
+  return requestJSON<{ items: AdminEvalCase[] }>(`/api/admin/eval/cases${suffix ? `?${suffix}` : ''}`, { signal });
+}
+
+export function createAdminEvalCase(input: {
+  title: string;
+  caseType: AdminEvalCaseType;
+  input: AdminEvalCaseInput;
+  expected?: AdminEvalCaseExpected;
+  tags?: string[];
+}) {
+  return requestJSON<{ item: AdminEvalCase }>('/api/admin/eval/cases', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteAdminEvalCase(caseId: number) {
+  return request(`/api/admin/eval/cases/${caseId}`, { method: 'DELETE' });
+}
+
+export function runAdminEvalOffline(label?: string) {
+  return requestJSON<{ run: AdminEvalRun }>('/api/admin/eval/runs/offline', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: label ?? '' }),
+  });
+}
+
+export function runAdminEvalLive(input: {
+  mode: 'single' | 'batch';
+  label?: string;
+  enableJudge?: boolean;
+  caseId?: number;
+  caseType?: AdminEvalCaseType;
+  title?: string;
+  input?: AdminEvalCaseInput;
+  expected?: AdminEvalCaseExpected;
+  caseIds?: number[];
+  filterCaseType?: AdminEvalCaseType;
+}) {
+  return requestJSON<{ run: AdminEvalRun }>('/api/admin/eval/runs/live', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export function listAdminEvalRuns(runType?: AdminEvalRunType | '', limit = 20, signal?: AbortSignal) {
+  const qs = new URLSearchParams();
+  if (runType) qs.set('runType', runType);
+  if (limit > 0) qs.set('limit', String(limit));
+  const suffix = qs.toString();
+  return requestJSON<{ items: AdminEvalRun[]; liveRunActive: boolean }>(
+    `/api/admin/eval/runs${suffix ? `?${suffix}` : ''}`,
+    { signal },
+  );
+}
+
+export function getAdminEvalRun(runId: number, signal?: AbortSignal) {
+  return requestJSON<{ run: AdminEvalRun }>(`/api/admin/eval/runs/${runId}`, { signal });
+}
+
+export function compareAdminEvalRuns(baseRunId: number, targetRunId: number, signal?: AbortSignal) {
+  const qs = new URLSearchParams({ baseRunId: String(baseRunId), targetRunId: String(targetRunId) });
+  return requestJSON<{ comparison: AdminEvalComparison }>(`/api/admin/eval/compare?${qs}`, { signal });
+}

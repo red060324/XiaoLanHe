@@ -75,13 +75,14 @@ afterEach(() => {
 });
 
 describe('adminRoute 管理后台路由解析与生成', () => {
-  it('导出 5 个固定管理工具且包含中文标题与用途说明（不含已下线的秒杀入口）', () => {
+  it('导出 6 个固定管理工具且包含中文标题与用途说明（不含已下线的秒杀入口）', () => {
     expect(adminTools.map((tool) => tool.key)).toEqual([
       'channels',
       'topics',
       'knowledge',
       'graph',
       'observability',
+      'eval',
     ]);
     expect(adminTools.map((tool) => tool.title)).toEqual([
       '分区管理',
@@ -89,6 +90,7 @@ describe('adminRoute 管理后台路由解析与生成', () => {
       '知识文档',
       '知识图谱',
       '系统观测',
+      '效果评测',
     ]);
     for (const tool of adminTools) {
       expect(tool.description.trim().length).toBeGreaterThan(0);
@@ -101,7 +103,7 @@ describe('adminRoute 管理后台路由解析与生成', () => {
     expect(parseRoute('/admin/')).toEqual(expected);
   });
 
-  it('精确解析全部 5 个子页面并兼容尾斜线', () => {
+  it('精确解析全部 6 个子页面并兼容尾斜线', () => {
     for (const tool of adminTools) {
       const expected: AdminRoute = { page: tool.key, game: '' };
       expect(parseRoute(`/admin/${tool.key}`)).toEqual(expected);
@@ -165,12 +167,15 @@ describe('adminRoute 管理后台路由解析与生成', () => {
     expect(adminPath('graph')).toBe('/admin/graph');
     expect(adminPath('observability')).toBe('/admin/observability');
     expect(adminPath('observability', 'elden-ring')).toBe('/admin/observability');
+    expect(adminPath('eval')).toBe('/admin/eval');
+    expect(adminPath('eval', 'elden-ring')).toBe('/admin/eval');
+    expect(parseRoute('/admin/eval?game=elden-ring')).toEqual({ page: 'eval', game: '' });
     expect(parseRoute(adminPath('graph', ''))).toEqual({ page: 'graph', game: '' });
   });
 });
 
 describe('AdminWorkspace 管理后台工作区布局与导航交互', () => {
-  it('首页展示标题、操作人名称以及 5 个管理入口和用途说明', () => {
+  it('首页展示标题、操作人名称以及 6 个管理入口和用途说明', () => {
     renderWorkspace({ page: 'home', name: '运营小蓝' });
 
     expect(screen.getAllByText('管理后台').length).toBeGreaterThan(0);

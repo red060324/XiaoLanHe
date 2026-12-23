@@ -6,6 +6,7 @@ import { CommunityAdmin } from './ChannelPicker';
 const KnowledgeAdmin = lazy(() => import('./KnowledgeAdmin'));
 const KnowledgeGraphPage = lazy(() => import('./KnowledgeGraphPage'));
 const AdminObservabilityPage = lazy(() => import('./AdminObservabilityPage'));
+const AdminEvalPage = lazy(() => import('./AdminEvalPage'));
 
 type Props = AdminRoute & { onAskAssistant: (prompt: string) => void };
 
@@ -42,6 +43,7 @@ export default function AdminTools({ page, game, onAskAssistant }: Props) {
       {page === 'knowledge' && <KnowledgeAdmin />}
       {page === 'graph' && <GameGraph key={game} game={game} onAskAssistant={onAskAssistant} />}
       {page === 'observability' && <AdminObservabilityPage />}
+      {page === 'eval' && <AdminEvalPage />}
     </Suspense>
   );
 }

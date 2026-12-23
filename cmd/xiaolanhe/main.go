@@ -18,6 +18,9 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/adapter/steamprice"
 	"github.com/red060324/XiaoLanHe/internal/adapter/webfetch"
 	"github.com/red060324/XiaoLanHe/internal/adapter/websearch"
+	adminevalentry "github.com/red060324/XiaoLanHe/internal/admineval/entry"
+	adminevalruntime "github.com/red060324/XiaoLanHe/internal/admineval/repository/runtime"
+	admineval "github.com/red060324/XiaoLanHe/internal/admineval/usecase"
 	adminobsentry "github.com/red060324/XiaoLanHe/internal/adminobs/entry"
 	adminobsruntime "github.com/red060324/XiaoLanHe/internal/adminobs/repository/runtime"
 	adminobs "github.com/red060324/XiaoLanHe/internal/adminobs/usecase"
@@ -397,10 +400,11 @@ func main() {
 		slog.Error("configure conversation memory", "outcome", "invalid_configuration")
 		os.Exit(1)
 	}
+	prefExtractorNode := assistantagent.NewPreferenceExtractorNode(structuredChatModel)
 	preferenceExtractor := assistantuc.NewPreferenceExtractor(
 		stores.MemoryExtractor,
 		assistantProfileStore,
-		assistantagent.NewPreferenceExtractorNode(structuredChatModel),
+		prefExtractorNode,
 		assistantuc.PreferenceExtractorConfig{Timeout: cfg.AdvancedAI.SummaryTimeout},
 	)
 	asyncMemory := assistantuc.NewAsyncMemoryQueue(memory, assistantRedis, assistantuc.AsyncMemoryConfig{}).
@@ -505,6 +509,26 @@ func main() {
 		adminobs.Config{OTelExportEnabled: otelExportActive},
 	)
 	adminobsentry.NewHTTP(adminobsService, accountService).Register(server.Router())
+	adminEvalService := admineval.NewService(stores.AdminEval, admineval.ServiceConfig{
+		GitSHA:    strings.TrimSpace(os.Getenv("XLH_GIT_SHA")),
+		ModelName: cfg.AIModel,
+	}).
+		WithOfflineEvaluator(adminevalruntime.NewOfflineRunner()).
+		WithAssistantRunner(adminevalruntime.NewAssistantRunner(unifiedAssistant)).
+		WithKnowledgeRunner(adminevalruntime.NewKnowledgeRunner(knowledgeService)).
+		WithWebFetchRunner(adminevalruntime.NewWebFetchRunner(chainFetcher)).
+		WithPageExtractor(adminevalruntime.NewPageExtractorAdapter(deepSearchNodes)).
+		WithPreferenceRunner(adminevalruntime.NewPreferenceRunner(prefExtractorNode)).
+		WithJudgeRunner(adminevalruntime.NewEinoJudgeRunner(structuredChatModel, structuredModelName))
+	if recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 5*time.Second); true {
+		if recovered, recoverErr := adminEvalService.RecoverStaleRuns(recoverCtx); recoverErr != nil {
+			slog.Warn("recover stale admin eval runs failed", "error_class", telemetry.ErrorClass(recoverErr))
+		} else if recovered > 0 {
+			slog.Info("recovered stale admin eval runs", "count", recovered)
+		}
+		recoverCancel()
+	}
+	adminevalentry.NewHTTP(adminEvalService, accountService, cfg.PublicOrigin).Register(server.Router())
 	slog.Info("xiaolanhe started", "address", cfg.Address, "model", cfg.AIModel)
 	server.Spin()
 }
