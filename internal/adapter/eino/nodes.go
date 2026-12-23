@@ -116,10 +116,19 @@ func (m *ModelNodes) answerMessages(request usecase.AnswerRequest) []*schema.Mes
 	}
 	var evidence strings.Builder
 	for i, item := range citable {
+		published := strings.TrimSpace(item.PublishedAt)
 		if item.ID != "" {
-			fmt.Fprintf(&evidence, "[%d] id=%q source=%q title=%q content=%q url=%q\n", i+1, item.ID, item.Source, escapeBoundaryTags(item.Title), escapeBoundaryTags(item.Content), item.URL)
+			if published != "" {
+				fmt.Fprintf(&evidence, "[%d] id=%q source=%q published_at=%q title=%q content=%q url=%q\n", i+1, item.ID, item.Source, escapeBoundaryTags(published), escapeBoundaryTags(item.Title), escapeBoundaryTags(item.Content), item.URL)
+			} else {
+				fmt.Fprintf(&evidence, "[%d] id=%q source=%q title=%q content=%q url=%q\n", i+1, item.ID, item.Source, escapeBoundaryTags(item.Title), escapeBoundaryTags(item.Content), item.URL)
+			}
 		} else {
-			fmt.Fprintf(&evidence, "[%d] source=%q title=%q content=%q url=%q\n", i+1, item.Source, escapeBoundaryTags(item.Title), escapeBoundaryTags(item.Content), item.URL)
+			if published != "" {
+				fmt.Fprintf(&evidence, "[%d] source=%q published_at=%q title=%q content=%q url=%q\n", i+1, item.Source, escapeBoundaryTags(published), escapeBoundaryTags(item.Title), escapeBoundaryTags(item.Content), item.URL)
+			} else {
+				fmt.Fprintf(&evidence, "[%d] source=%q title=%q content=%q url=%q\n", i+1, item.Source, escapeBoundaryTags(item.Title), escapeBoundaryTags(item.Content), item.URL)
+			}
 		}
 	}
 	var internalBuf strings.Builder

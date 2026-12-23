@@ -6,8 +6,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
+	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
+	catalogentity "github.com/red060324/XiaoLanHe/internal/catalog/entity"
+	catalog "github.com/red060324/XiaoLanHe/internal/catalog/usecase"
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
@@ -116,7 +120,7 @@ func TestEnrichTopWebEvidence(t *testing.T) {
 		{ID: "ev_3", Source: "web", Title: "IGN", URL: "https://www.ign.com/wikis/apex-legends", Content: "ign snippet", Score: 0.5},
 	}
 
-	out := a.enrichTopWebEvidence(context.Background(), in, func(ev legacy.ProgressEvent) {
+	out := a.enrichTopWebEvidence(context.Background(), in, false, func(ev legacy.ProgressEvent) {
 		events = append(events, ev)
 	})
 
@@ -134,5 +138,284 @@ func TestEnrichTopWebEvidence(t *testing.T) {
 	}
 	if len(events) < 2 || events[len(events)-1].Status != "done" || events[len(events)-1].Count != 1 {
 		t.Fatalf("unexpected progress events: %+v", events)
+	}
+}
+
+func TestIsNonPreferredLocaleURL(t *testing.T) {
+	cases := []struct {
+		url  string
+		want bool
+	}{
+		{"https://www.ea.com/pl/games/apex-legends/news/amped", true},
+		{"https://www.ea.com/PL/games/apex-legends/news/amped", true},
+		{"https://www.ea.com/pt_br/games/apex-legends", true},
+		{"https://www.ea.com/de-de/games/apex-legends", true},
+		{"https://www.ea.com/play/apex-legends", false},
+		{"https://www.ea.com/platform/apex-legends", false},
+		{"https://www.ea.com/en-us/games/apex-legends", false},
+		{"https://www.ea.com/zh-cn/games/apex-legends", false},
+		{"https://www.ea.com/games/pl/apex-legends", false},
+		{"https://store.steampowered.com/app/1172470/Apex_Legends/", false},
+	}
+	for _, tc := range cases {
+		if got := isNonPreferredLocaleURL(tc.url); got != tc.want {
+			t.Fatalf("isNonPreferredLocaleURL(%q)=%v, want %v", tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestRankAndCapWebEvidenceWithFreshness(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	t.Run("preferRecent ranks fresh EN/ZH above stale and /pl/, drops >365d stale once >=2 fresh exist, protects /play/ /en-us/ /zh-cn/", func(t *testing.T) {
+		input := []entity.Evidence{
+			{ID: "ev_pl_old", Source: "web", Title: "EA PL S27", URL: "https://www.ea.com/pl/games/apex/news/s27", PublishedAt: "2025-11-10", Content: "old polish", Score: 0.9},
+			{ID: "ev_s17", Source: "web", Title: "DotEsports S17", URL: "https://dotesports.com/apex/s17", PublishedAt: "2023-05-10", Content: "2023 stale", Score: 0.85},
+			{ID: "ev_fresh_ign", Source: "web", Title: "IGN S31", URL: "https://www.ign.com/articles/apex-s31", PublishedAt: "2026-11-20T10:00:00Z", Content: "fresh rfc3339", Score: 0.85},
+			{ID: "ev_fresh_ea_en", Source: "web", Title: "EA EN-US S31", URL: "https://www.ea.com/en-us/games/apex/news/s31", PublishedAt: "Tue, 01 Dec 2026 12:00:00 GMT", Content: "fresh rfc1123", Score: 0.80},
+			{ID: "ev_fresh_zh", Source: "web", Title: "EA ZH-CN", URL: "https://help.ea.com/zh-cn/apex/latest", PublishedAt: "2026-12-24", Content: "tz skew fresh", Score: 0.78},
+			{ID: "ev_play_path", Source: "web", Title: "EA Play Path", URL: "https://www.ea.com/play/apex-updates", PublishedAt: "", Content: "no date", Score: 0.75},
+		}
+
+		ranked := RankAndCapWebEvidenceWithFreshness(input, 6, 3, true, fixedNow)
+		if len(ranked) < 4 {
+			t.Fatalf("unexpected ranked length: %+v", ranked)
+		}
+		// Top 3 must be the 3 fresh preferred-locale items (EA EN-US, EA ZH-CN, IGN S31).
+		top3 := map[string]bool{ranked[0].ID: true, ranked[1].ID: true, ranked[2].ID: true}
+		if !top3["ev_fresh_ea_en"] || !top3["ev_fresh_ign"] || !top3["ev_fresh_zh"] {
+			t.Fatalf("expected 3 fresh EN/ZH items in top 3, got %+v", ranked[:3])
+		}
+		// >365d stale items (2023-05-10 and 2025-11-10 > 365d before 2026-12-23) must be dropped once >=2 fresh preferred-locale non-SEO sources exist.
+		for _, ev := range ranked {
+			if ev.ID == "ev_s17" || ev.ID == "ev_pl_old" {
+				t.Fatalf("stale item %s should have been dropped when >=2 fresh preferred sources exist: %+v", ev.ID, ranked)
+			}
+			if ev.Score < 0 || ev.Score > 1 {
+				t.Fatalf("ev.Score out of [0,1]: %+v", ev)
+			}
+		}
+	})
+
+	t.Run("missing, malformed, and far-future PublishedAt are neutral and rank above >365d stale items", func(t *testing.T) {
+		input := []entity.Evidence{
+			{ID: "ev_stale", Source: "web", Title: "2023", URL: "https://www.ign.com/s17", PublishedAt: "2023-05-10", Content: "old", Score: 0.8},
+			{ID: "ev_missing", Source: "web", Title: "NoDate", URL: "https://www.pcgamer.com/apex", PublishedAt: "", Content: "undated", Score: 0.8},
+			{ID: "ev_malformed", Source: "web", Title: "BadDate", URL: "https://www.gamespot.com/apex", PublishedAt: "not-a-date", Content: "bad", Score: 0.8},
+			{ID: "ev_future", Source: "web", Title: "Future", URL: "https://www.eurogamer.net/apex", PublishedAt: "2027-06-01", Content: "bogus future", Score: 0.8},
+		}
+		ranked := RankAndCapWebEvidenceWithFreshness(input, 6, 2, true, fixedNow)
+		if len(ranked) != 4 {
+			t.Fatalf("expected all 4 kept when <2 fresh items, got %+v", ranked)
+		}
+		if ranked[3].ID != "ev_stale" {
+			t.Fatalf("expected >365d stale item ranked last below neutral missing/malformed/far-future items, got %+v", ranked)
+		}
+	})
+
+	t.Run("preferRecent=false keeps existing tier-first authority ordering", func(t *testing.T) {
+		input := []entity.Evidence{
+			{ID: "ev_fresh_ign", Source: "web", Title: "IGN Fresh", URL: "https://www.ign.com/s31", PublishedAt: "2026-12-10", Content: "fresh", Score: 0.9},
+			{ID: "ev_ea_old", Source: "web", Title: "EA Old", URL: "https://www.ea.com/pl/s27", PublishedAt: "2025-11-10", Content: "old", Score: 0.7},
+		}
+		ranked := RankAndCapWebEvidenceWithFreshness(input, 6, 2, false, fixedNow)
+		if ranked[0].ID != "ev_ea_old" {
+			t.Fatalf("stable mode should preserve tier-first ordering (EA Official before IGN), got %+v", ranked)
+		}
+	})
+}
+
+func TestEnrichTopWebEvidenceRecentFallback(t *testing.T) {
+	t.Run("recent + naive 0 hits skips /pl/ and invokes fallbackFetcher once on top preferred-locale URL", func(t *testing.T) {
+		naiveFail := &stubFastFetcher{
+			errs: map[string]error{
+				"https://www.ea.com/pl/games/apex/s31":    errors.New("403"),
+				"https://www.ea.com/en-us/games/apex/s31": errors.New("403"),
+			},
+		}
+		fallback := &stubFastFetcher{
+			pages: map[string]WebPageDocument{
+				"https://www.ea.com/en-us/games/apex/s31": {
+					URL:      "https://www.ea.com/en-us/games/apex/s31",
+					Title:    "EA S31 Patch Notes",
+					Markdown: "## Season 31\nFull official patch notes retrieved via Tavily Extract fallback.",
+				},
+			},
+		}
+		a := &UnifiedAssistant{fastFetcher: naiveFail, fallbackFetcher: fallback}
+		var events []legacy.ProgressEvent
+		in := []entity.Evidence{
+			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/pl/games/apex/s31", Content: "pl snippet"},
+			{ID: "ev_2", Source: "web", URL: "https://www.ea.com/en-us/games/apex/s31", Content: "en snippet"},
+		}
+		out := a.enrichTopWebEvidence(context.Background(), in, true, func(ev legacy.ProgressEvent) {
+			events = append(events, ev)
+		})
+		if len(fallback.calls) != 1 || fallback.calls[0] != "https://www.ea.com/en-us/games/apex/s31" {
+			t.Fatalf("expected fallback called once on en-us URL skipping /pl/, got %v", fallback.calls)
+		}
+		if !strings.Contains(out[1].Content, "Season 31") {
+			t.Fatalf("expected en-us content enriched, got %q", out[1].Content)
+		}
+		if len(events) < 2 || events[len(events)-1].Status != "done" || events[len(events)-1].Count != 1 {
+			t.Fatalf("expected final progress done with count=1, got %+v", events)
+		}
+	})
+
+	t.Run("recent + naive 1 hit does not call fallbackFetcher", func(t *testing.T) {
+		naiveHit := &stubFastFetcher{
+			pages: map[string]WebPageDocument{
+				"https://www.ea.com/en-us/games/apex/s31": {Markdown: "Good naive body"},
+			},
+		}
+		fallback := &stubFastFetcher{}
+		a := &UnifiedAssistant{fastFetcher: naiveHit, fallbackFetcher: fallback}
+		in := []entity.Evidence{
+			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/games/apex/s31", Content: "short"},
+		}
+		_ = a.enrichTopWebEvidence(context.Background(), in, true, nil)
+		if len(fallback.calls) != 0 {
+			t.Fatalf("expected 0 fallback calls when naive succeeded, got %v", fallback.calls)
+		}
+	})
+
+	t.Run("stable + naive 0 hits does not call fallbackFetcher", func(t *testing.T) {
+		naiveFail := &stubFastFetcher{errs: map[string]error{"https://www.ea.com/en-us/guide": errors.New("403")}}
+		fallback := &stubFastFetcher{}
+		a := &UnifiedAssistant{fastFetcher: naiveFail, fallbackFetcher: fallback}
+		in := []entity.Evidence{
+			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/guide", Content: "short"},
+		}
+		var events []legacy.ProgressEvent
+		_ = a.enrichTopWebEvidence(context.Background(), in, false, func(ev legacy.ProgressEvent) {
+			events = append(events, ev)
+		})
+		if len(fallback.calls) != 0 {
+			t.Fatalf("expected 0 fallback calls for stable query, got %v", fallback.calls)
+		}
+		if len(events) < 2 || events[len(events)-1].Status != "degraded" {
+			t.Fatalf("expected degraded read_page progress, got %+v", events)
+		}
+	})
+
+	t.Run("recent fallback failure keeps run degraded=false and reports snippet fallback", func(t *testing.T) {
+		naiveFail := &stubFastFetcher{errs: map[string]error{"https://www.ea.com/en-us/s31": errors.New("403")}}
+		fbFail := &stubFastFetcher{errs: map[string]error{"https://www.ea.com/en-us/s31": errors.New("timeout")}}
+		a := &UnifiedAssistant{fastFetcher: naiveFail, fallbackFetcher: fbFail}
+		var events []legacy.ProgressEvent
+		in := []entity.Evidence{
+			{ID: "ev_1", Source: "web", URL: "https://www.ea.com/en-us/s31", Content: "snippet"},
+		}
+		out := a.enrichTopWebEvidence(context.Background(), in, true, func(ev legacy.ProgressEvent) {
+			events = append(events, ev)
+		})
+		if len(fbFail.calls) != 1 || out[0].Content != "snippet" {
+			t.Fatalf("fbCalls=%v out=%+v", fbFail.calls, out)
+		}
+		if len(events) < 2 || events[len(events)-1].Status != "degraded" || events[len(events)-1].Title != "高权威网页正文受限，已保留搜索摘要" {
+			t.Fatalf("unexpected progress events: %+v", events)
+		}
+	})
+}
+
+type captureFreshnessWebRetriever struct {
+	mu          sync.Mutex
+	freshnesses []string
+}
+
+func (r *captureFreshnessWebRetriever) SearchWeb(_ context.Context, _ string) ([]legacy.Evidence, error) {
+	return r.SearchWebWithOptions(context.Background(), "", "")
+}
+
+func (r *captureFreshnessWebRetriever) SearchWebWithOptions(_ context.Context, _ string, freshness string) ([]legacy.Evidence, error) {
+	r.mu.Lock()
+	r.freshnesses = append(r.freshnesses, freshness)
+	r.mu.Unlock()
+	return []legacy.Evidence{{Source: "web", Title: "Web Result", Content: "content", URL: "https://example.com/1", PublishedAt: "2026-12-01", Score: 0.8}}, nil
+}
+
+type stubEmptyCatalog struct{}
+
+func (stubEmptyCatalog) SearchDetailed(_ context.Context, _ catalog.DetailedSearchInput) (catalog.DetailedSearchResult, error) {
+	return catalog.DetailedSearchResult{}, nil
+}
+func (stubEmptyCatalog) Get(_ context.Context, _, _, _ string, _ int64) (catalogentity.Game, error) {
+	return catalogentity.Game{}, errors.New("not found")
+}
+
+type stubEmptyProfileStore struct{}
+
+func (stubEmptyProfileStore) LoadAssistantProfile(_ context.Context, _ int64) (entity.Profile, bool, error) {
+	return entity.Profile{}, false, nil
+}
+func (stubEmptyProfileStore) ReplaceAssistantProfile(_ context.Context, _ int64, p entity.Profile) (entity.Profile, error) {
+	return p, nil
+}
+func (stubEmptyProfileStore) ClearAssistantProfile(_ context.Context, _ int64) error {
+	return nil
+}
+
+type stubStaticTriage struct{ decision entity.TriageDecision }
+
+func (s stubStaticTriage) Triage(_ context.Context, _, _ string, _ entity.WorkingState, _ map[entity.QuerySource]bool, _ map[entity.LightRAGMode]bool, _ bool, _ *Budget) (entity.TriageDecision, string, error) {
+	return s.decision, "", nil
+}
+
+type stubOKAnswerer struct{}
+
+func (stubOKAnswerer) GenerateAnswer(_ context.Context, req legacy.AnswerRequest) (legacy.Answer, error) {
+	return legacy.Answer{Text: "ok", Route: string(req.Route)}, nil
+}
+func (stubOKAnswerer) StreamAnswer(_ context.Context, _ legacy.AnswerRequest) (legacy.AnswerStream, error) {
+	return nil, errors.New("unused")
+}
+
+func TestWebFallbackFreshnessInheritance(t *testing.T) {
+	limit := entity.BudgetLimit{ModelCalls: 12, ToolCalls: 12, Delegations: 3, TimeoutMilliseconds: 45_000}
+	skills, err := skill.Load(limit)
+	if err != nil {
+		t.Fatalf("load skills: %v", err)
+	}
+	for _, tc := range []struct {
+		name          string
+		unitFreshness string
+		wantFallback  string
+	}{
+		{"stable query inherits stable on local miss", "stable", "stable"},
+		{"recent query inherits recent on local miss", "recent", "recent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			web := &captureFreshnessWebRetriever{}
+			pr := NewParallelRetriever(stubEmptyCatalog{}, nil, nil, web, ParallelRetrievalConfig{WebEnabled: true})
+			asst, err := NewUnifiedAssistant(
+				stubStaticTriage{decision: entity.TriageDecision{
+					SchemaVersion: 2,
+					Tier:          entity.TierResearch,
+					Intent:        "game_guide",
+					SkillID:       "research_guide",
+					SkillVersion:  "1.0.0",
+					ResponseMode:  "guide",
+					ResolvedQuery: "test game",
+					Units: []entity.QueryUnit{
+						{ID: "q1", Text: "test game", Sources: []entity.QuerySource{entity.SourceCatalog}, Freshness: tc.unitFreshness},
+					},
+				}},
+				pr,
+				stubEmptyCatalog{},
+				stubOKAnswerer{},
+				skills,
+				stubEmptyProfileStore{},
+				UnifiedConfig{Limit: limit, WebEnabled: true},
+			)
+			if err != nil {
+				t.Fatalf("NewUnifiedAssistant: %v", err)
+			}
+			if _, err := asst.Generate(context.Background(), legacy.AssistantInput{Message: "test game"}); err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if len(web.freshnesses) != 1 || web.freshnesses[0] != tc.wantFallback {
+				t.Fatalf("fallback freshness=%v, want [%s]", web.freshnesses, tc.wantFallback)
+			}
+		})
 	}
 }

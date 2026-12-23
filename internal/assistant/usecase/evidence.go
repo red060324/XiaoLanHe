@@ -27,6 +27,7 @@ func (s *EvidenceStore) Add(value entity.Evidence) entity.Evidence {
 	value.Title = strings.TrimSpace(value.Title)
 	value.Content = strings.TrimSpace(value.Content)
 	value.URL = strings.TrimSpace(value.URL)
+	value.PublishedAt = strings.TrimSpace(value.PublishedAt)
 	s.values[value.ID] = value
 	return value
 }

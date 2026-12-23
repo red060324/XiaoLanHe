@@ -123,3 +123,31 @@ func TestModelNodesEscapesXMLBoundaryBreakoutAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestModelNodesIncludesPublishedAtOnWebEvidence(t *testing.T) {
+	fake := &fakeChatModel{generate: func(messages []*schema.Message) (*schema.Message, error) {
+		userMsg := messages[1].Content
+		if !strings.Contains(userMsg, `published_at="2026-11-20"`) {
+			t.Fatalf("expected published_at attribute in web evidence: %s", userMsg)
+		}
+		if strings.Contains(userMsg, `published_at=""`) {
+			t.Fatalf("empty published_at should be omitted: %s", userMsg)
+		}
+		return schema.AssistantMessage("最新赛季已确认 [ev_1]。", nil), nil
+	}}
+	ans, err := NewModelNodes(fake, "m", "direct", "synthesis").GenerateAnswer(context.Background(), usecase.AnswerRequest{
+		Route:   usecase.RouteEvidence,
+		Message: "apex最新赛季情况",
+		Evidence: []usecase.Evidence{
+			{ID: "ev_1", Source: "web", Title: "EA S31", Content: "patch notes", URL: "https://www.ea.com/en-us/s31", PublishedAt: "2026-11-20"},
+			{ID: "ev_2", Source: "web", Title: "Undated", Content: "guide", URL: "https://example.com/guide"},
+			{ID: "ev_3", Source: "catalog", Title: "Apex", Content: "free", URL: "/api/games/apex"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ans.Text, "[1]") || len(ans.Citations) != 1 || ans.Citations[0].URL != "https://www.ea.com/en-us/s31" {
+		t.Fatalf("unexpected renumbered citations: %+v", ans)
+	}
+}

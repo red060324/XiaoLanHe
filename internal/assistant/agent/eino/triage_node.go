@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -35,6 +37,7 @@ const triageInstruction = `<role>
 
 <query_strategy>
 - 先短后宽：每条 unit.text 控制在 3~5 个核心关键词（<= 100 字符），保留官方游戏名与核心维度词，避免 8 词以上整句堆砌导致零召回。
+- 时效锚点：涉及“最新赛季/最新补丁/当前版本/近期更新/发售日”等动态信息时，必须设置 freshness="recent"，并结合【当前日期】在 unit.text 中带上当前年份（例如 2026），避免仅用无时间锚点的宽泛词（如纯 latest season）。
 - 对比题正交拆解：比较 A 与 B 两款及以上作品时，按实体拆分为互不重叠的独立子查询（例如 q1 查 A 核心机制与现状，q2 查 B 核心机制与现状；确需玩家横向体感时最多补 1 条简短 "A B 对比"），不要生成重复的 "A vs B"。
 - 字段契约：requiredFacets 只能使用简短 ASCII snake_case 英文词（如 ["mechanics", "modes", "price"]）或空数组 []，不得填入中文。
 </query_strategy>
@@ -66,10 +69,25 @@ const triageInstruction = `<role>
 
 type TriageNode struct {
 	model model.BaseChatModel
+	now   func() time.Time
 }
 
 func NewTriageNode(chatModel model.BaseChatModel) *TriageNode {
-	return &TriageNode{model: chatModel}
+	return &TriageNode{model: chatModel, now: time.Now}
+}
+
+func (n *TriageNode) WithClock(fn func() time.Time) *TriageNode {
+	if fn != nil {
+		n.now = fn
+	}
+	return n
+}
+
+func (n *TriageNode) currentTime() time.Time {
+	if n != nil && n.now != nil {
+		return n.now()
+	}
+	return time.Now()
 }
 
 func (n *TriageNode) Triage(
@@ -95,6 +113,7 @@ func (n *TriageNode) Triage(
 	if err = budget.TakeModel(ctx); err != nil {
 		return entity.TriageDecision{}, "", err
 	}
+	now := n.currentTime()
 	stateJSON, _ := json.Marshal(workingState)
 	policyJSON, _ := json.Marshal(map[string]any{
 		"allowedSources": sourceList(allowedSources),
@@ -102,7 +121,8 @@ func (n *TriageNode) Triage(
 		"webEnabled":     webEnabled,
 	})
 	input := fmt.Sprintf(
-		"【用户本轮输入】\n%s\n\n【会话历史与摘要】\n%s\n\n【L1会话工作态】\n%s\n\n【可信策略】\n%s",
+		"【当前日期】\n%s\n\n【用户本轮输入】\n%s\n\n【会话历史与摘要】\n%s\n\n【L1会话工作态】\n%s\n\n【可信策略】\n%s",
+		now.Format("2006-01-02"),
 		strings.TrimSpace(message),
 		fallbackText(contextText, "无"),
 		string(stateJSON),
@@ -113,14 +133,14 @@ func (n *TriageNode) Triage(
 		schema.UserMessage(input),
 	})
 	if err != nil {
-		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "model_error", nil
+		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled, now), "model_error", nil
 	}
 	if decodeErr := decodeTriageJSON(response.Content, &decision); decodeErr != nil {
-		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_json", nil
+		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled, now), "invalid_json", nil
 	}
 	normalizeTriageDecision(&decision, allowedSources, allowedModes, webEnabled)
 	if validateErr := decision.Validate(allowedSources, allowedModes, webEnabled); validateErr != nil {
-		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled), "invalid_contract", nil
+		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled, now), "invalid_contract", nil
 	}
 	return decision, "", nil
 }
@@ -316,12 +336,15 @@ func decodeTriageJSON(raw string, destination any) error {
 	return nil
 }
 
+var fourDigitYearRegex = regexp.MustCompile(`20\d{2}`)
+
 func fallbackTriage(
 	message string,
 	workingState entity.WorkingState,
 	allowedSources map[entity.QuerySource]bool,
 	allowedModes map[entity.LightRAGMode]bool,
 	webEnabled bool,
+	now time.Time,
 ) entity.TriageDecision {
 	trimmed := strings.TrimSpace(message)
 	lower := strings.ToLower(trimmed)
@@ -373,7 +396,7 @@ func fallbackTriage(
 			SkillVersion:  "1.0.0",
 			ResponseMode:  "ranked_recommendation",
 			ResolvedQuery: trimmed,
-			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, false),
+			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, false, now),
 		}
 	case containsAny(lower, "组队", "阵容", "配队", "team", "party"):
 		return entity.TriageDecision{
@@ -384,10 +407,10 @@ func fallbackTriage(
 			SkillVersion:  "1.0.0",
 			ResponseMode:  "team_plan",
 			ResolvedQuery: trimmed,
-			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, false),
+			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, false, now),
 		}
 	default:
-		isRecent := containsAny(lower, "最新", "补丁", "热修", "更新", "今日", "发售", "patch", "latest", "update")
+		isRecent := containsAny(lower, "最新", "补丁", "热修", "更新", "今日", "发售", "赛季", "当前版本", "patch", "latest", "update", "season")
 		return entity.TriageDecision{
 			SchemaVersion: 2,
 			Tier:          entity.TierResearch,
@@ -396,12 +419,12 @@ func fallbackTriage(
 			SkillVersion:  "1.0.0",
 			ResponseMode:  "guide",
 			ResolvedQuery: trimmed,
-			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, isRecent),
+			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, isRecent, now),
 		}
 	}
 }
 
-func defaultUnits(query string, allowedSources map[entity.QuerySource]bool, allowedModes map[entity.LightRAGMode]bool, webEnabled, isRecent bool) []entity.QueryUnit {
+func defaultUnits(query string, allowedSources map[entity.QuerySource]bool, allowedModes map[entity.LightRAGMode]bool, webEnabled, isRecent bool, now time.Time) []entity.QueryUnit {
 	sources := make([]entity.QuerySource, 0, 4)
 	for _, src := range []entity.QuerySource{entity.SourceLightRAG, entity.SourceCatalog, entity.SourceForum} {
 		if allowedSources[src] {
@@ -414,9 +437,22 @@ func defaultUnits(query string, allowedSources map[entity.QuerySource]bool, allo
 	if len(sources) == 0 && webEnabled && allowedSources[entity.SourceWeb] {
 		sources = append(sources, entity.SourceWeb)
 	}
+	text := strings.TrimSpace(query)
+	if isRecent && !fourDigitYearRegex.MatchString(text) {
+		if now.IsZero() {
+			now = time.Now()
+		}
+		year := now.Format("2006")
+		base := strings.TrimSpace(truncateRunes(text, 95))
+		if base != "" {
+			text = base + " " + year
+		} else {
+			text = year
+		}
+	}
 	unit := entity.QueryUnit{
 		ID:             "q1",
-		Text:           truncateRunes(strings.TrimSpace(query), 100),
+		Text:           truncateRunes(text, 100),
 		Sources:        sources,
 		Freshness:      "stable",
 		RequiredFacets: []string{},

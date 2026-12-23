@@ -58,19 +58,21 @@ type UnifiedConfig struct {
 }
 
 type UnifiedAssistant struct {
-	triage       TriageAndPlanNode
-	replan       CorrectiveReplanNode
-	deepSearch   DeepSearchRunner
-	fastFetcher  WebPageFetcher
-	livePrice    LivePriceSearcher
-	retriever    *ParallelRetriever
-	catalog      CatalogRetriever
-	answerer     legacy.AnswerNode
-	skills       *skill.Registry
-	profiles     ProfileStore
-	workingState WorkingStateStore
-	config       UnifiedConfig
-	newRunID     func() (string, error)
+	triage          TriageAndPlanNode
+	replan          CorrectiveReplanNode
+	deepSearch      DeepSearchRunner
+	fastFetcher     WebPageFetcher
+	fallbackFetcher WebPageFetcher
+	livePrice       LivePriceSearcher
+	retriever       *ParallelRetriever
+	catalog         CatalogRetriever
+	answerer        legacy.AnswerNode
+	skills          *skill.Registry
+	profiles        ProfileStore
+	workingState    WorkingStateStore
+	config          UnifiedConfig
+	newRunID        func() (string, error)
+	now             func() time.Time
 }
 
 func NewUnifiedAssistant(
@@ -97,6 +99,7 @@ func NewUnifiedAssistant(
 		profiles:  profiles,
 		config:    cfg,
 		newRunID:  newAgentRunID,
+		now:       time.Now,
 	}, nil
 }
 
@@ -121,6 +124,29 @@ func (a *UnifiedAssistant) WithDeepSearch(runner DeepSearchRunner) *UnifiedAssis
 func (a *UnifiedAssistant) WithFastWebFetcher(fetcher WebPageFetcher) *UnifiedAssistant {
 	a.fastFetcher = fetcher
 	return a
+}
+
+// WithFallbackWebFetcher attaches a bounded single-page fallback fetcher
+// (typically a tavily-only chain sharing Redis PageCache) invoked only for
+// recency-sensitive queries when fast naive enrichment yields zero hits.
+func (a *UnifiedAssistant) WithFallbackWebFetcher(fetcher WebPageFetcher) *UnifiedAssistant {
+	a.fallbackFetcher = fetcher
+	return a
+}
+
+// WithClock overrides the clock used for recency-aware evidence ranking in tests.
+func (a *UnifiedAssistant) WithClock(fn func() time.Time) *UnifiedAssistant {
+	if fn != nil {
+		a.now = fn
+	}
+	return a
+}
+
+func (a *UnifiedAssistant) currentTime() time.Time {
+	if a != nil && a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 // WithLivePriceSearcher attaches an external storefront multi-region price
@@ -309,12 +335,13 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		request.Notes = append(request.Notes, dsOutcome.Notes...)
 		for _, ev := range dsOutcome.Evidence {
 			request.Evidence = append(request.Evidence, legacy.Evidence{
-				ID:      ev.ID,
-				Source:  ev.Source,
-				Title:   ev.Title,
-				Content: ev.Content,
-				URL:     ev.URL,
-				Score:   ev.Score,
+				ID:          ev.ID,
+				Source:      ev.Source,
+				Title:       ev.Title,
+				Content:     ev.Content,
+				URL:         ev.URL,
+				PublishedAt: ev.PublishedAt,
+				Score:       ev.Score,
 			})
 		}
 		RecordAssistantEvent("assistant.deep_search", "deep_search", "multi_round", "ok", "complete", string(entity.TierDeepSearch), "research_guide", dsStarted)
@@ -485,6 +512,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		cancel()
 		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, nil, nil, err
 	}
+	preferRecent := unitsPreferRecent(decision.Units)
 	// If local sources yielded zero evidence on a research query and web search is enabled
 	// but was not queried yet, automatically broaden once to web search so valid questions
 	// about games outside the local catalog/KB still get grounded answers.
@@ -496,11 +524,15 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			Round:  1,
 			Title:  "站内暂无对应记录，正在自动补充联网检索…",
 		})
+		fallbackFreshness := "stable"
+		if preferRecent {
+			fallbackFreshness = "recent"
+		}
 		webUnit := entity.QueryUnit{
 			ID:        "q_web_fallback",
 			Text:      firstNonEmpty(decision.ResolvedQuery, input.Message),
 			Sources:   []entity.QuerySource{entity.SourceWeb},
-			Freshness: "recent",
+			Freshness: fallbackFreshness,
 		}
 		if webOut, webErr := a.retriever.Execute(runCtx, []entity.QueryUnit{webUnit}, eff, input.UserID, budget, evidenceStore); webErr == nil && len(webOut.Evidence) > 0 {
 			outcome.AllSourcesFailed = false
@@ -623,18 +655,19 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	if len(outcome.MissingFacets) > 0 {
 		request.Notes = append(request.Notes, fmt.Sprintf("以下方面在本次检索中缺少可靠证据，请在回答中如实说明缺口，不得编造：%s。", strings.Join(outcome.MissingFacets, "、")))
 	}
-	outcome.Evidence = RankAndCapWebEvidence(outcome.Evidence, 6, 2)
-	if a.fastFetcher != nil && a.config.WebEnabled {
-		outcome.Evidence = a.enrichTopWebEvidence(runCtx, outcome.Evidence, emitProgress)
+	outcome.Evidence = RankAndCapWebEvidenceWithFreshness(outcome.Evidence, 6, 2, preferRecent, a.currentTime())
+	if (a.fastFetcher != nil || (preferRecent && a.fallbackFetcher != nil)) && a.config.WebEnabled {
+		outcome.Evidence = a.enrichTopWebEvidence(runCtx, outcome.Evidence, preferRecent, emitProgress)
 	}
 	for _, ev := range outcome.Evidence {
 		request.Evidence = append(request.Evidence, legacy.Evidence{
-			ID:      ev.ID,
-			Source:  ev.Source,
-			Title:   ev.Title,
-			Content: ev.Content,
-			URL:     ev.URL,
-			Score:   ev.Score,
+			ID:          ev.ID,
+			Source:      ev.Source,
+			Title:       ev.Title,
+			Content:     ev.Content,
+			URL:         ev.URL,
+			PublishedAt: ev.PublishedAt,
+			Score:       ev.Score,
 		})
 	}
 
@@ -756,12 +789,13 @@ func (a *UnifiedAssistant) fallbackCatalogWebPriceSearch(
 	out := make([]legacy.Evidence, 0, len(ranked))
 	for _, ev := range ranked {
 		out = append(out, legacy.Evidence{
-			ID:      ev.ID,
-			Source:  ev.Source,
-			Title:   ev.Title,
-			Content: ev.Content,
-			URL:     ev.URL,
-			Score:   ev.Score,
+			ID:          ev.ID,
+			Source:      ev.Source,
+			Title:       ev.Title,
+			Content:     ev.Content,
+			URL:         ev.URL,
+			PublishedAt: ev.PublishedAt,
+			Score:       ev.Score,
 		})
 	}
 	return out
@@ -985,19 +1019,32 @@ func mergeRetrievalOutcomes(base, retry RetrievalOutcome, requiredFacets []strin
 const (
 	fastWebEnrichMaxPages  = 2
 	fastWebEnrichTimeout   = 2500 * time.Millisecond
+	fastWebFallbackTimeout = 4500 * time.Millisecond
 	fastWebEnrichMaxRunes  = 2500
 	fastWebSkipMinExisting = 600
 )
 
+func unitsPreferRecent(units []entity.QueryUnit) bool {
+	for _, u := range units {
+		if strings.EqualFold(strings.TrimSpace(u.Freshness), "recent") {
+			return true
+		}
+	}
+	return false
+}
+
 // enrichTopWebEvidence concurrently fetches readable body excerpts for up to 2
 // highest-authority web evidence items in normal research mode using the fast
-// zero-LLM naive fetcher. Failures or timeouts silently keep the search snippet.
+// zero-LLM naive fetcher. When preferRecent is true and fast naive fetching
+// yields zero hits, it falls back once to fallbackFetcher on the top
+// non-foreign-locale candidate under an independent 4.5s timeout.
 func (a *UnifiedAssistant) enrichTopWebEvidence(
 	ctx context.Context,
 	evidence []entity.Evidence,
+	preferRecent bool,
 	emit func(legacy.ProgressEvent),
 ) []entity.Evidence {
-	if a.fastFetcher == nil || len(evidence) == 0 {
+	if (a.fastFetcher == nil && !(preferRecent && a.fallbackFetcher != nil)) || len(evidence) == 0 {
 		return evidence
 	}
 	targetIndices := make([]int, 0, fastWebEnrichMaxPages)
@@ -1032,42 +1079,66 @@ func (a *UnifiedAssistant) enrichTopWebEvidence(
 		})
 	}
 
-	fetchCtx, cancel := context.WithTimeout(ctx, fastWebEnrichTimeout)
-	defer cancel()
-
 	out := append([]entity.Evidence(nil), evidence...)
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex
 		enriched int
 	)
-	for _, idx := range targetIndices {
-		slot := idx
-		targetURL := out[slot].URL
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			doc, err := a.fastFetcher.FetchPage(fetchCtx, targetURL)
-			if err != nil || strings.TrimSpace(doc.Markdown) == "" {
-				return
-			}
-			excerpt := truncateMarkdownRunes(doc.Markdown, fastWebEnrichMaxRunes)
-			if excerpt == "" {
-				return
-			}
-			mu.Lock()
-			if strings.TrimSpace(doc.Title) != "" && strings.TrimSpace(out[slot].Title) == "" {
-				out[slot].Title = strings.TrimSpace(doc.Title)
-			}
-			out[slot].Content = "[外网权威正文，非站内售价] " + excerpt
-			if out[slot].Score < 0.9 {
-				out[slot].Score = 0.9
-			}
-			enriched++
-			mu.Unlock()
-		}()
+	applyExcerpt := func(slot int, doc WebPageDocument) bool {
+		excerpt := truncateMarkdownRunes(doc.Markdown, fastWebEnrichMaxRunes)
+		if excerpt == "" {
+			return false
+		}
+		mu.Lock()
+		if strings.TrimSpace(doc.Title) != "" && strings.TrimSpace(out[slot].Title) == "" {
+			out[slot].Title = strings.TrimSpace(doc.Title)
+		}
+		out[slot].Content = "[外网权威正文，非站内售价] " + excerpt
+		if out[slot].Score < 0.9 {
+			out[slot].Score = 0.9
+		}
+		enriched++
+		mu.Unlock()
+		return true
 	}
-	wg.Wait()
+
+	if a.fastFetcher != nil {
+		fetchCtx, cancel := context.WithTimeout(ctx, fastWebEnrichTimeout)
+		for _, idx := range targetIndices {
+			slot := idx
+			targetURL := out[slot].URL
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				doc, err := a.fastFetcher.FetchPage(fetchCtx, targetURL)
+				if err != nil || strings.TrimSpace(doc.Markdown) == "" {
+					return
+				}
+				applyExcerpt(slot, doc)
+			}()
+		}
+		wg.Wait()
+		cancel()
+	}
+
+	if preferRecent && enriched == 0 && a.fallbackFetcher != nil && ctx.Err() == nil {
+		fallbackSlot := -1
+		for _, idx := range targetIndices {
+			if !isNonPreferredLocaleURL(out[idx].URL) {
+				fallbackSlot = idx
+				break
+			}
+		}
+		if fallbackSlot >= 0 {
+			fbCtx, fbCancel := context.WithTimeout(ctx, fastWebFallbackTimeout)
+			doc, err := a.fallbackFetcher.FetchPage(fbCtx, out[fallbackSlot].URL)
+			fbCancel()
+			if err == nil && strings.TrimSpace(doc.Markdown) != "" {
+				applyExcerpt(fallbackSlot, doc)
+			}
+		}
+	}
 
 	if emit != nil {
 		status := "done"

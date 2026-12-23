@@ -3,6 +3,7 @@ package websearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,20 +41,59 @@ func NewSearXNGWithLimit(enabled bool, endpoint string, timeout time.Duration, m
 }
 
 func (s *SearXNG) Search(ctx context.Context, query string) (usecase.WebSearchResult, error) {
-	return s.SearchWithLimit(ctx, query, s.maxResults)
+	return s.SearchWithOptions(ctx, query, usecase.WebSearchOptions{Limit: s.maxResults})
 }
 
 func (s *SearXNG) SearchWithLimit(ctx context.Context, query string, limit int) (usecase.WebSearchResult, error) {
+	return s.SearchWithOptions(ctx, query, usecase.WebSearchOptions{Limit: limit})
+}
+
+func (s *SearXNG) SearchWithOptions(ctx context.Context, query string, opts usecase.WebSearchOptions) (usecase.WebSearchResult, error) {
 	if !s.enabled {
 		return usecase.WebSearchResult{Provider: providerName, Query: query, Note: "Web search is disabled in the current profile."}, nil
 	}
 	if s.endpoint == "" {
 		return usecase.WebSearchResult{Enabled: true, Provider: providerName, Query: query, Note: "SearXNG endpoint is not configured."}, nil
 	}
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = s.maxResults
 	}
+	freshness := usecase.NormalizeSearchFreshness(opts.Freshness)
+	if freshness != "recent" {
+		return s.searchOnce(ctx, query, limit, "")
+	}
+	res, err := s.searchOnce(ctx, query, limit, "month")
+	if err != nil {
+		return usecase.WebSearchResult{}, err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return usecase.WebSearchResult{}, ctx.Err()
+	}
+	if len(res.Items) >= 2 || ctx.Err() != nil {
+		return res, nil
+	}
+	widened, widenErr := s.searchOnce(ctx, query, limit, "year")
+	if widenErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return usecase.WebSearchResult{}, ctx.Err()
+		}
+		return res, nil
+	}
+	res.Items = mergeWebSearchItems(res.Items, widened.Items, limit)
+	if len(res.Items) == 0 {
+		res.Note = "SearXNG returned no results."
+	} else {
+		res.Note = fmt.Sprintf("SearXNG returned %d results.", len(res.Items))
+	}
+	return res, nil
+}
+
+func (s *SearXNG) searchOnce(ctx context.Context, query string, limit int, timeRange string) (usecase.WebSearchResult, error) {
 	requestURL := s.endpoint + "/search?q=" + url.QueryEscape(query) + "&format=json&language=zh-CN"
+	if timeRange != "" {
+		requestURL += "&time_range=" + url.QueryEscape(timeRange)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return usecase.WebSearchResult{}, err

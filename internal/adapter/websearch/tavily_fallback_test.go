@@ -3,11 +3,19 @@ package websearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
+	"github.com/red060324/XiaoLanHe/internal/usecase"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestTavilySearchAndFallback(t *testing.T) {
@@ -106,6 +114,181 @@ func TestTavilySearchAndFallback(t *testing.T) {
 
 		if _, err := chain.Search(context.Background(), "test"); err == nil {
 			t.Fatal("expected error when tavily fails in explicit tavily mode")
+		}
+	})
+
+	t.Run("recent freshness passes time_range=month, widens once to year on <2 hits with dedup, and omits time_range on stable", func(t *testing.T) {
+		// 1. >=2 hits on month: exactly 1 request, Limit==0 passes through WebSearch.RunWithOptions
+		var monthOnlyCalls atomic.Int32
+		srvEnough := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			monthOnlyCalls.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["time_range"] != "month" {
+				t.Fatalf("expected time_range=month, got %+v", body)
+			}
+			_, _ = w.Write([]byte(`{"results":[
+				{"title":"A","url":"https://a.example/1","content":"c1","score":0.92,"published_date":"2026-12-10"},
+				{"title":"B","url":"https://b.example/2","content":"c2","score":0.81,"published_date":"2026-12-05"}
+			]}`))
+		}))
+		defer srvEnough.Close()
+
+		tavEnough := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvEnough.URL, APIKey: "tvly-k", Timeout: time.Second, MaxResults: 5})
+		ws := usecase.NewWebSearch(NewFallbackSearch(true, "auto", tavEnough, nil))
+		res, err := ws.RunWithOptions(context.Background(), "Apex Legends 2026", usecase.WebSearchOptions{Limit: 0, Freshness: "recent"})
+		if err != nil || monthOnlyCalls.Load() != 1 || len(res.Items) != 2 || res.Items[0].Score != 0.92 {
+			t.Fatalf("calls=%d res=%+v err=%v", monthOnlyCalls.Load(), res, err)
+		}
+
+		// 2. <2 hits on month: widens once to year, deduplicates URL, caps at limit=2, zero SearXNG failover
+		var seenRanges []string
+		var searxCalls atomic.Int32
+		srvWiden := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			tr, _ := body["time_range"].(string)
+			seenRanges = append(seenRanges, tr)
+			if tr == "month" {
+				_, _ = w.Write([]byte(`{"results":[{"title":"M1","url":"https://a.example/shared","content":"c1","score":0.9,"published_date":"2026-12-01"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[
+				{"title":"M1 dup","url":"https://a.example/shared","content":"dup","score":0.8},
+				{"title":"Y2","url":"https://b.example/y2","content":"c2","score":0.7,"published_date":"2026-08-01"},
+				{"title":"Y3","url":"https://c.example/y3","content":"c3","score":0.6,"published_date":"2026-07-01"}
+			]}`))
+		}))
+		defer srvWiden.Close()
+		srvSearx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			searxCalls.Add(1)
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		}))
+		defer srvSearx.Close()
+
+		tavWiden := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvWiden.URL, APIKey: "tvly-k", Timeout: time.Second, MaxResults: 5})
+		fb := NewFallbackSearch(true, "auto", tavWiden, NewSearXNG(true, srvSearx.URL, time.Second))
+		res, err = fb.SearchWithOptions(context.Background(), "Apex Legends 2026", usecase.WebSearchOptions{Limit: 2, Freshness: "recent"})
+		if err != nil || res.Degraded || searxCalls.Load() != 0 {
+			t.Fatalf("unexpected error/failover: res=%+v err=%v searxCalls=%d", res, err, searxCalls.Load())
+		}
+		if len(seenRanges) != 2 || seenRanges[0] != "month" || seenRanges[1] != "year" {
+			t.Fatalf("seenRanges=%v, want [month year]", seenRanges)
+		}
+		if len(res.Items) != 2 || res.Items[0].URL != "https://a.example/shared" || res.Items[1].URL != "https://b.example/y2" {
+			t.Fatalf("unexpected deduplicated/capped items: %+v", res.Items)
+		}
+
+		// 3. Call-2 HTTP 500 degrades gracefully to preserve Call-1 item with zero SearXNG failover
+		var call2ErrCount atomic.Int32
+		srvCall2Fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			call2ErrCount.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["time_range"] == "month" {
+				_, _ = w.Write([]byte(`{"results":[{"title":"OnlyOne","url":"https://a.example/only","content":"c1","score":0.9}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srvCall2Fail.Close()
+
+		tavCall2Fail := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvCall2Fail.URL, APIKey: "tvly-k", Timeout: time.Second, MaxResults: 5})
+		fb2 := NewFallbackSearch(true, "auto", tavCall2Fail, NewSearXNG(true, srvSearx.URL, time.Second))
+		res, err = fb2.SearchWithOptions(context.Background(), "Apex Legends 2026", usecase.WebSearchOptions{Limit: 5, Freshness: "recent"})
+		if err != nil || res.Degraded || searxCalls.Load() != 0 || call2ErrCount.Load() != 2 || len(res.Items) != 1 || res.Items[0].URL != "https://a.example/only" {
+			t.Fatalf("expected Call-1 preserved with zero failover: res=%+v err=%v calls=%d searx=%d", res, err, call2ErrCount.Load(), searxCalls.Load())
+		}
+
+		// 4. Context cancellation before Call-2 aborts without sending second request
+		ctx, cancel := context.WithCancel(context.Background())
+		var cancelCalls atomic.Int32
+		srvCancel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if cancelCalls.Add(1) == 1 {
+				cancel()
+				_, _ = w.Write([]byte(`{"results":[{"title":"One","url":"https://a.example/1","content":"c1"}]}`))
+				return
+			}
+			t.Fatal("should not issue Call-2 after ctx canceled")
+		}))
+		defer srvCancel.Close()
+		tavCancel := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvCancel.URL, APIKey: "tvly-k", Timeout: time.Second})
+		_, err = tavCancel.SearchWithOptions(ctx, "Apex Legends 2026", usecase.WebSearchOptions{Freshness: "recent"})
+		if !errors.Is(err, context.Canceled) || cancelCalls.Load() != 1 {
+			t.Fatalf("expected context.Canceled without Call-2: err=%v calls=%d", err, cancelCalls.Load())
+		}
+
+		// 5. Context canceled DURING Call-2 propagates context.Canceled
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		srvCancelMid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["time_range"] == "month" {
+				_, _ = w.Write([]byte(`{"results":[{"title":"One","url":"https://a.example/1","content":"c1"}]}`))
+				return
+			}
+			cancel2()
+			<-r.Context().Done()
+		}))
+		defer srvCancelMid.Close()
+		tavCancelMid := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvCancelMid.URL, APIKey: "tvly-k", Timeout: 2 * time.Second})
+		_, err = tavCancelMid.SearchWithOptions(ctx2, "Apex Legends 2026", usecase.WebSearchOptions{Freshness: "recent"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on Call-2 cancel, got %v", err)
+		}
+
+		// 6. Stable query omits time_range completely
+		var gotStable map[string]any
+		srvStable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&gotStable)
+			_, _ = w.Write([]byte(`{"results":[{"title":"Guide","url":"https://a.example/g","content":"c"}]}`))
+		}))
+		defer srvStable.Close()
+		tavStable := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvStable.URL, APIKey: "tvly-k", Timeout: time.Second})
+		if _, err := tavStable.SearchWithOptions(context.Background(), "Elden Ring guide", usecase.WebSearchOptions{Freshness: "stable"}); err != nil {
+			t.Fatalf("stable err=%v", err)
+		}
+		if _, hasTR := gotStable["time_range"]; hasTR {
+			t.Fatalf("stable search should omit time_range, got %+v", gotStable)
+		}
+	})
+
+	t.Run("FallbackSearch records low-cardinality search.freshness span attribute preserved by TraceRingBuffer", func(t *testing.T) {
+		ring := telemetry.NewTraceRingBuffer(16)
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(telemetry.NewLocalRingSpanProcessor(ring)))
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+		prevTP := otel.GetTracerProvider()
+		otel.SetTracerProvider(tp)
+		t.Cleanup(func() { otel.SetTracerProvider(prevTP) })
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"results":[{"title":"A","url":"https://a.example/1","content":"c1"},{"title":"B","url":"https://b.example/2","content":"c2"}]}`))
+		}))
+		defer srv.Close()
+
+		fb := NewFallbackSearch(true, "tavily", NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srv.URL, APIKey: "tvly-k", Timeout: time.Second}), nil)
+		rootCtx, rootSpan := tp.Tracer("test").Start(context.Background(), "POST /api/chat/stream", trace.WithSpanKind(trace.SpanKindServer))
+		if _, err := fb.SearchWithOptions(rootCtx, "Apex 2026", usecase.WebSearchOptions{Freshness: "recent"}); err != nil {
+			t.Fatalf("SearchWithOptions err=%v", err)
+		}
+		rootSpan.End()
+
+		snap := ring.List(telemetry.TraceFilter{Limit: 5})
+		if len(snap.Items) != 1 {
+			t.Fatalf("expected 1 trace in ring, got %d", len(snap.Items))
+		}
+		detail, ok := ring.Get(snap.Items[0].TraceID)
+		if !ok {
+			t.Fatal("missing trace detail")
+		}
+		foundFreshness := false
+		for _, sp := range detail.Spans {
+			if sp.Name == "assistant.web_search" && sp.Attrs["search.freshness"] == "recent" {
+				foundFreshness = true
+			}
+		}
+		if !foundFreshness {
+			t.Fatalf("expected search.freshness=recent in TraceRingBuffer spans: %+v", detail.Spans)
 		}
 	})
 }
