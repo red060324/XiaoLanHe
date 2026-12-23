@@ -15,13 +15,17 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /xiaolanhe ./cmd/xiaolanhe \
-    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-steam ./cmd/ingest-steam
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-steam ./cmd/ingest-steam \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-community ./cmd/ingest-community \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /eval-live ./cmd/eval-live
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 xiaolanhe
 WORKDIR /app
 COPY --from=build /xiaolanhe ./xiaolanhe
 COPY --from=build /ingest-steam ./ingest-steam
+COPY --from=build /ingest-community ./ingest-community
+COPY --from=build /eval-live ./eval-live
 COPY --from=build /src/prompts ./prompts
 COPY --from=web /src/frontend/xiaolanhe-web/dist ./frontend/xiaolanhe-web/dist
 USER xiaolanhe

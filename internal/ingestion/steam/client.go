@@ -49,17 +49,19 @@ type GameBundle struct {
 }
 
 type ClientConfig struct {
-	StoreBaseURL string
-	APIBaseURL   string
-	Timeout      time.Duration
-	MaxRetries   int
+	StoreBaseURL     string
+	APIBaseURL       string
+	CommunityBaseURL string
+	Timeout          time.Duration
+	MaxRetries       int
 }
 
 type Client struct {
-	storeBaseURL string
-	apiBaseURL   string
-	maxRetries   int
-	http         *http.Client
+	storeBaseURL     string
+	apiBaseURL       string
+	communityBaseURL string
+	maxRetries       int
+	http             *http.Client
 }
 
 func NewClient(cfg ClientConfig) *Client {
@@ -71,6 +73,10 @@ func NewClient(cfg ClientConfig) *Client {
 	if apiBase == "" {
 		apiBase = "https://api.steampowered.com"
 	}
+	communityBase := strings.TrimRight(strings.TrimSpace(cfg.CommunityBaseURL), "/")
+	if communityBase == "" {
+		communityBase = "https://steamcommunity.com"
+	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -80,10 +86,11 @@ func NewClient(cfg ClientConfig) *Client {
 		retries = 2
 	}
 	return &Client{
-		storeBaseURL: storeBase,
-		apiBaseURL:   apiBase,
-		maxRetries:   retries,
-		http:         &http.Client{Timeout: timeout},
+		storeBaseURL:     storeBase,
+		apiBaseURL:       apiBase,
+		communityBaseURL: communityBase,
+		maxRetries:       retries,
+		http:             &http.Client{Timeout: timeout},
 	}
 }
 

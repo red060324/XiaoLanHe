@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -237,4 +238,42 @@ func (b *Bundle) SeedDemo(ctx context.Context, adminUsername, adminPasswordHash 
 	}
 
 	return tx.Commit(ctx)
+}
+
+// EnsureDemoUser idempotently creates a non-admin demo user (role='user',
+// status='active') with zero user_session writes. It normalizes username to
+// lowercase, uses ON CONFLICT DO NOTHING (protecting both UNIQUE(user_name) and
+// uk_user_account_name_normalized), and refuses if an existing case-insensitive
+// match is not an active regular user.
+func (b *Bundle) EnsureDemoUser(ctx context.Context, username, displayName, passwordHash string) (int64, error) {
+	if b == nil || b.pool == nil {
+		return 0, fmt.Errorf("storage pool unavailable")
+	}
+	normalized := strings.ToLower(strings.TrimSpace(username))
+	display := strings.TrimSpace(displayName)
+	if normalized == "" || display == "" || strings.TrimSpace(passwordHash) == "" {
+		return 0, fmt.Errorf("demo user requires non-empty username, displayName, and passwordHash")
+	}
+	if _, err := b.pool.Exec(ctx, `
+		INSERT INTO user_account(user_name, display_name, password_hash, role, status)
+		VALUES ($1, $2, $3, 'user', 'active')
+		ON CONFLICT DO NOTHING`, normalized, display, passwordHash); err != nil {
+		return 0, fmt.Errorf("insert demo user %q: %w", normalized, err)
+	}
+	var (
+		id     int64
+		role   string
+		status string
+	)
+	if err := b.pool.QueryRow(ctx, `
+		SELECT id, role, status
+		FROM user_account
+		WHERE LOWER(user_name) = LOWER($1)
+		LIMIT 1`, normalized).Scan(&id, &role, &status); err != nil {
+		return 0, fmt.Errorf("lookup demo user %q: %w", normalized, err)
+	}
+	if role != "user" || status != "active" {
+		return 0, fmt.Errorf("refuse demo user %q: existing account has role=%q status=%q", normalized, role, status)
+	}
+	return id, nil
 }
