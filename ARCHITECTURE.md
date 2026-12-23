@@ -51,6 +51,8 @@ Start with these modules only when their product behavior exists:
 - `order`: carts, orders, payment state, coupon redemption
 - `knowledge`: LightRAG ingestion, retrieval, evidence and citations
 - `assistant`: conversation lifecycle, nodes, Agent runtime and read-only tools
+- `adminops`: PostgreSQL-backed admin operations overview and assistant degradation metrics
+- `adminobs`: in-process bounded observability snapshots, redacted logs, and local trace waterfall queries
 
 Do not split a module into a service until it needs independent scaling,
 isolation, availability, or ownership.
@@ -146,9 +148,22 @@ The process-local metrics registry exports Prometheus text only on `GET /metrics
 when a separate operator token is configured. Labels use fixed allowlists and never
 contain run/session/user/source identifiers or content. The Eino boundary records
 provider token counts only when the provider returns usage metadata; missing usage is
-reported as unavailable rather than estimated. Application metrics cover Agent,
-model, PostgreSQL, LightRAG storage/fence/pipeline/managed-document behavior, summaries and
-flash-sale admission/transaction/consume/final-guard/recovery/expiry/release. Volume bytes, host/process memory and filesystem capacity are deployment metrics collected by the host or orchestrator. Optional runtime OpenTelemetry tracing (`XLH_OTEL_ENABLED=true`, `internal/platform/telemetry`) exports bounded HTTP and Agent boundary spans over OTLP/HTTP (e.g. to `deploy/docker-compose.observability.yml` running `grafana/otel-lgtm`) and automatically injects `trace_id`/`span_id` into `slog` records while defaulting to a zero-overhead noop provider when disabled.
+reported as unavailable rather than estimated. Application metrics cover HTTP routes
+(normalized and capped at `<= 128` distinct labels), Agent/model latency and tokens,
+PostgreSQL `pgxpool` stats and applied migrations, Go runtime memory/goroutines,
+Tavily/SearXNG search & fetch outcomes, LightRAG storage/fence/pipeline/managed-document
+behavior, summaries, and optional flash-sale metrics.
+
+In-process observability (`internal/platform/telemetry`, `internal/adminobs`) runs
+with zero extra containers and a `<= 4 MiB` global estimated memory cap: an outermost
+recursive `slog` redaction handler sanitizes secrets/PII uniformly across stderr, a
+bounded 300-entry `LogRingBuffer`, and optional OTLP logs; a bounded 100-trace
+`TraceRingBuffer` records local HTTP/Agent spans even when `XLH_OTEL_ENABLED=false`
+so `/admin/observability` (`/api/admin/observability/*`, admin-only, `Cache-Control: no-store`)
+can inspect health, redacted logs, and span waterfalls in real time without writing
+logs or traces to PostgreSQL. When `XLH_OTEL_ENABLED=true`, bounded OTLP/HTTP export
+(e.g. to `deploy/docker-compose.observability.yml` running `grafana/otel-lgtm`) runs
+alongside the local ring buffers.
 
 The Assistant remains read-only and cannot call Promotion or Order mutation
 UseCases. Coupon claims, orders, sandbox payments, reservations and community
@@ -172,5 +187,5 @@ drivers and that commands do not import concrete PostgreSQL packages directly.
 
 Active SQL migrations live under `migrations/postgres/` and are embedded into
 the Go binary. `deploy/docker-compose.ecs-2g.yml` and `deploy/postgres/Dockerfile`
-package the full 4-container stack (`postgres`, `redis`, `lightrag`, `xiaolanhe`)
-tuned for a 2 vCPU / 2 GiB single-node server.
+package the full 5-container stack (`postgres`, `redis`, `lightrag`, `searxng`,
+`xiaolanhe`) tuned for a 2 vCPU / 2 GiB single-node server.

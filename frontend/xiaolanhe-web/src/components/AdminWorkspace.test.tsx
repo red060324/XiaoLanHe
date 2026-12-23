@@ -75,11 +75,10 @@ afterEach(() => {
 });
 
 describe('adminRoute 管理后台路由解析与生成', () => {
-  it('导出 6 个固定管理工具且包含中文标题与用途说明', () => {
+  it('导出 5 个固定管理工具且包含中文标题与用途说明（不含已下线的秒杀入口）', () => {
     expect(adminTools.map((tool) => tool.key)).toEqual([
       'channels',
       'topics',
-      'flash-sales',
       'knowledge',
       'graph',
       'observability',
@@ -87,7 +86,6 @@ describe('adminRoute 管理后台路由解析与生成', () => {
     expect(adminTools.map((tool) => tool.title)).toEqual([
       '分区管理',
       '推荐话题',
-      '秒杀管理',
       '知识文档',
       '知识图谱',
       '系统观测',
@@ -111,7 +109,9 @@ describe('adminRoute 管理后台路由解析与生成', () => {
     }
   });
 
-  it('将其他 /admin/* 路径识别为 unknown', () => {
+  it('将其他 /admin/* 路径（含已下线的 /admin/flash-sales）识别为 unknown', () => {
+    expect(parseRoute('/admin/flash-sales')).toEqual({ page: 'unknown', game: '' });
+    expect(parseRoute('/admin/flash-sales/')).toEqual({ page: 'unknown', game: '' });
     expect(parseRoute('/admin/settings')).toEqual({ page: 'unknown', game: '' });
     expect(parseRoute('/admin/channels/123')).toEqual({ page: 'unknown', game: '' });
     expect(parseRoute('/admin/graph/detail')).toEqual({ page: 'unknown', game: '' });
@@ -161,7 +161,6 @@ describe('adminRoute 管理后台路由解析与生成', () => {
     expect(adminPath('home', 'elden-ring')).toBe('/admin');
     expect(adminPath('channels', 'elden-ring')).toBe('/admin/channels');
     expect(adminPath('topics')).toBe('/admin/topics');
-    expect(adminPath('flash-sales')).toBe('/admin/flash-sales');
     expect(adminPath('knowledge')).toBe('/admin/knowledge');
     expect(adminPath('graph')).toBe('/admin/graph');
     expect(adminPath('observability')).toBe('/admin/observability');
@@ -181,6 +180,7 @@ describe('AdminWorkspace 管理后台工作区布局与导航交互', () => {
       expect(screen.getAllByText(tool.title).length).toBeGreaterThan(0);
       expect(screen.getByText(tool.description)).toBeTruthy();
     }
+    expect(screen.queryByText(/秒杀/)).toBeNull();
   });
 
   it('点击各个管理工具入口会触发对应页面的 onNavigate 回调', () => {

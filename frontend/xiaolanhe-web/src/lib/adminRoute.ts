@@ -10,11 +10,6 @@ export const adminTools = [
     description: '配置发帖时展示的官方推荐话题',
   },
   {
-    key: 'flash-sales',
-    title: '秒杀管理',
-    description: '管理限时秒杀活动场次、库存与上下架',
-  },
-  {
     key: 'knowledge',
     title: '知识文档',
     description: '维护游戏攻略、资料条目与检索文档',

@@ -17,7 +17,6 @@ const ICONS: Record<NavPage | 'menu' | 'close' | 'exit' | 'signout' | 'arrow', s
   home: 'M3 10.5 12 3l9 7.5M5.5 9.5V20h13V9.5M9.5 20v-6h5v6',
   channels: 'M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z',
   topics: 'M9 4 7 20M17 4l-2 16M4 9.5h16M3.5 14.5h16',
-  'flash-sales': 'M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2Z',
   knowledge:
     'M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 0 5 22V4.5ZM5 18.5A2.5 2.5 0 0 1 7.5 16H19M9.5 7h5.5M9.5 11h4',
   graph:
@@ -173,7 +172,7 @@ export default function AdminWorkspace({
             <section className="xlh-admin-home" aria-labelledby="xlh-admin-title">
               <div className="xlh-admin-head">
                 <h1 id="xlh-admin-title">管理后台</h1>
-                <p>管理社区内容、秒杀活动和知识库。</p>
+                <p>管理社区内容、知识库与系统观测。</p>
               </div>
               {homeOverview}
               <div className="xlh-admin-grid">
