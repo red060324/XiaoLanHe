@@ -582,7 +582,7 @@ func (e *DeepSearchExecutor) Execute(
 	var notes []string
 	var degradeReasons []string
 	if len(allEvidence) == 0 {
-		RecordAssistantFallback("deep_search", "all_sources_failed")
+		RecordAssistantFallbackContext(ctx, "deep_search", "all_sources_failed")
 		notes = append(notes, ResearchEvidenceUnavailableNote)
 		degradeReasons = append(degradeReasons, legacy.DegradeReasonDeepSearchAllFailed)
 	} else {

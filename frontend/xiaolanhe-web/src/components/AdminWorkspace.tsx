@@ -22,6 +22,7 @@ const ICONS: Record<NavPage | 'menu' | 'close' | 'exit' | 'signout' | 'arrow', s
   graph:
     'M6 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM17.5 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM17.5 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM8.3 10.8 15.2 7.2M8.3 13.2 15.2 16.8',
   observability: 'M3 12h4l2.5-6 4 12 2.5-6H21',
+  eval: 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11',
   menu: 'M4 7h16M4 12h16M4 17h16',
   close: 'M6 6 18 18M18 6 6 18',
   exit: 'M10 6 4 12l6 6M4 12h15',

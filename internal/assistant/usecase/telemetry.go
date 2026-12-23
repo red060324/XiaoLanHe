@@ -11,9 +11,32 @@ import (
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 )
 
+type suppressTelemetryKey struct{}
+
+// WithSuppressTelemetry marks ctx so synthetic offline replay runs do not emit
+// assistant Prometheus metrics or slog entries into live observability buffers.
+func WithSuppressTelemetry(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, suppressTelemetryKey{}, true)
+}
+
+// IsTelemetrySuppressed reports whether ctx suppresses assistant metrics/logs.
+func IsTelemetrySuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(suppressTelemetryKey{}).(bool)
+	return v
+}
+
 // LogRunEvent deliberately accepts only bounded operational fields. User text,
 // prompts, profiles, evidence and provider payloads do not cross this API.
 func LogRunEvent(ctx context.Context, event, runID, role, operation, outcome, stopReason string, started time.Time, usage entity.BudgetUsage, fields ...slog.Attr) {
+	if IsTelemetrySuppressed(ctx) {
+		return
+	}
 	route, skillID := "", ""
 	attributes := []any{
 		"event", event,
@@ -50,6 +73,13 @@ func LogRunEvent(ctx context.Context, event, runID, role, operation, outcome, st
 // complete request budget. Correlation IDs remain in logs and never become
 // metric labels.
 func RecordAssistantEvent(event, role, operation, outcome, stopReason, route, skillID string, started time.Time) {
+	RecordAssistantEventContext(context.Background(), event, role, operation, outcome, stopReason, route, skillID, started)
+}
+
+func RecordAssistantEventContext(ctx context.Context, event, role, operation, outcome, stopReason, route, skillID string, started time.Time) {
+	if IsTelemetrySuppressed(ctx) {
+		return
+	}
 	platformmetrics.Default().ObserveAssistant(platformmetrics.AssistantObservation{
 		Event: event, Role: role, Operation: operation, Outcome: outcome, StopReason: stopReason, Route: route, Skill: skillID, Duration: time.Since(started),
 	})
@@ -60,10 +90,24 @@ func RecordAssistantTTFT(route string, duration time.Duration) {
 }
 
 func RecordAssistantFallback(stage, reason string) {
+	RecordAssistantFallbackContext(context.Background(), stage, reason)
+}
+
+func RecordAssistantFallbackContext(ctx context.Context, stage, reason string) {
+	if IsTelemetrySuppressed(ctx) {
+		return
+	}
 	platformmetrics.Default().ObserveAssistantFallback(stage, reason)
 }
 
 func RecordL3Extraction(outcome string) {
+	RecordL3ExtractionContext(context.Background(), outcome)
+}
+
+func RecordL3ExtractionContext(ctx context.Context, outcome string) {
+	if IsTelemetrySuppressed(ctx) {
+		return
+	}
 	platformmetrics.Default().ObserveL3Extraction(outcome)
 }
 

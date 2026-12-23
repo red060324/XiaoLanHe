@@ -24,6 +24,11 @@ export const adminTools = [
     title: '系统观测',
     description: '查看服务技术指标、依赖健康、脱敏日志与链路追踪',
   },
+  {
+    key: 'eval',
+    title: '效果评测',
+    description: '运行离线回放、排查点踩 Badcase、实测回答/召回/提取效果与版本对比',
+  },
 ] as const;
 
 type AdminToolKey = (typeof adminTools)[number]['key'];

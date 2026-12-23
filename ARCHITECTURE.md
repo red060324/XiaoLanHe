@@ -53,6 +53,7 @@ Start with these modules only when their product behavior exists:
 - `assistant`: conversation lifecycle, nodes, Agent runtime and read-only tools
 - `adminops`: PostgreSQL-backed admin operations overview and assistant degradation metrics
 - `adminobs`: in-process bounded observability snapshots, redacted logs, and local trace waterfall queries
+- `admineval`: admin-only evaluation workbench (offline deterministic replay, online badcase pool & promotion, bounded live 3-in-1 diagnostics, optional LLM-as-a-Judge, PostgreSQL persistence and run diffing)
 
 Do not split a module into a service until it needs independent scaling,
 isolation, availability, or ownership.
