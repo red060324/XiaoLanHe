@@ -693,6 +693,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 		item.OutputPreview = entity.TruncateRunes(out.Text, entity.MaxOutputPreviewRunes)
 
 		tierMatch := tc.Expected.ExpectedTier == "" || strings.EqualFold(tc.Expected.ExpectedTier, out.Tier)
+		skillMatch := tc.Expected.ExpectedSkill == "" || strings.EqualFold(tc.Expected.ExpectedSkill, out.SkillID)
 		routeMatch := tc.Expected.ExpectedRoute == "" || strings.EqualFold(tc.Expected.ExpectedRoute, out.Route)
 		kwCoverage := computeKeywordCoverage(out.Text, tc.Expected.ExpectedKeywords)
 		citationApplicable := out.CitableEvidenceCount > 0
@@ -710,6 +711,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			"model":                out.Model,
 			"deepSearch":           tc.Input.DeepSearch,
 			"tierMatch":            tierMatch,
+			"skillMatch":           skillMatch,
 			"routeMatch":           routeMatch,
 			"evidenceCount":        out.EvidenceCount,
 			"citableEvidenceCount": out.CitableEvidenceCount,
@@ -727,7 +729,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			"toolCalls":            out.ToolCalls,
 			"delegations":          out.Delegations,
 		}
-		item.Passed = answerChars > 0 && minCharsOK && tierMatch && routeMatch && citationValid && kwCoverage >= 1.0
+		item.Passed = answerChars > 0 && minCharsOK && tierMatch && skillMatch && routeMatch && citationValid && kwCoverage >= 1.0
 
 	case entity.CaseTypeKBRecall:
 		judgeQuestion = tc.Input.Prompt
@@ -790,12 +792,18 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 				errClass = telemetry.ErrorClass(err)
 			}
 			item.ErrorClass = errClass
-			item.Metrics = map[string]any{
+			metrics := map[string]any{
 				"url":         tc.Input.URL,
 				"ssrfBlocked": fetched.SSRFBlocked,
 				"emptyShell":  fetched.EmptyShell,
 				"provider":    fetched.Provider,
 			}
+			if tc.Expected.ExpectedErrorClass != "" {
+				matched := strings.EqualFold(errClass, tc.Expected.ExpectedErrorClass)
+				metrics["expectedErrorMatched"] = matched
+				item.Passed = matched
+			}
+			item.Metrics = metrics
 			break
 		}
 		mdChars := utf8.RuneCountInString(strings.TrimSpace(fetched.Markdown))
@@ -831,7 +839,12 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			minChars = 120
 		}
 		item.Metrics = metrics
-		item.Passed = utf8.RuneCountInString(strings.TrimSpace(effectiveText)) >= minChars && kwCoverage >= 1.0
+		if tc.Expected.ExpectedErrorClass != "" {
+			metrics["expectedErrorMatched"] = false
+			item.Passed = false
+		} else {
+			item.Passed = utf8.RuneCountInString(strings.TrimSpace(effectiveText)) >= minChars && kwCoverage >= 1.0
+		}
 
 	case entity.CaseTypePreferenceExtract:
 		judgeQuestion = tc.Input.DialogText
@@ -854,6 +867,9 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			delta.AddGenres, delta.RemoveGenres, delta.AddPlatforms, delta.RemovePlatforms, delta.AddDisliked, delta.RemoveDisliked)
 		judgeOutput = preview
 		item.OutputPreview = entity.TruncateRunes(preview, entity.MaxOutputPreviewRunes)
+		noDelta := len(delta.AddGenres) == 0 && len(delta.RemoveGenres) == 0 &&
+			len(delta.AddPlatforms) == 0 && len(delta.RemovePlatforms) == 0 &&
+			len(delta.AddDisliked) == 0 && len(delta.RemoveDisliked) == 0
 		item.Metrics = map[string]any{
 			"delta":             delta,
 			"genrePrecision":    genreP,
@@ -862,8 +878,13 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			"platformRecall":    platR,
 			"dislikedPrecision": disP,
 			"dislikedRecall":    disR,
+			"noDeltaPassed":     noDelta,
 		}
-		item.Passed = genreR >= 1.0 && platR >= 1.0 && disR >= 1.0
+		if tc.Expected.ExpectNoDelta {
+			item.Passed = noDelta
+		} else {
+			item.Passed = genreR >= 1.0 && platR >= 1.0 && disR >= 1.0
+		}
 	}
 
 	// Optional LLM-as-a-Judge: skipped on empty primary output; failures record

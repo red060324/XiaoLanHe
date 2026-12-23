@@ -245,14 +245,17 @@ type EvalCaseInput struct {
 }
 
 type EvalCaseExpected struct {
-	ExpectedTier      string   `json:"expectedTier,omitempty"`
-	ExpectedRoute     string   `json:"expectedRoute,omitempty"`
-	ExpectedKeywords  []string `json:"expectedKeywords,omitempty"`
-	MinHits           int      `json:"minHits,omitempty"`
-	MinChars          int      `json:"minChars,omitempty"`
-	ExpectedGenres    []string `json:"expectedGenres,omitempty"`
-	ExpectedPlatforms []string `json:"expectedPlatforms,omitempty"`
-	ExpectedDisliked  []string `json:"expectedDisliked,omitempty"`
+	ExpectedTier       string   `json:"expectedTier,omitempty"`
+	ExpectedSkill      string   `json:"expectedSkill,omitempty"`
+	ExpectedRoute      string   `json:"expectedRoute,omitempty"`
+	ExpectedErrorClass string   `json:"expectedErrorClass,omitempty"`
+	ExpectNoDelta      bool     `json:"expectNoDelta,omitempty"`
+	ExpectedKeywords   []string `json:"expectedKeywords,omitempty"`
+	MinHits            int      `json:"minHits,omitempty"`
+	MinChars           int      `json:"minChars,omitempty"`
+	ExpectedGenres     []string `json:"expectedGenres,omitempty"`
+	ExpectedPlatforms  []string `json:"expectedPlatforms,omitempty"`
+	ExpectedDisliked   []string `json:"expectedDisliked,omitempty"`
 }
 
 type EvalCase struct {
@@ -343,7 +346,9 @@ func ValidateAndNormalizeCaseInput(caseType CaseType, in EvalCaseInput) (EvalCas
 
 func ValidateAndNormalizeExpected(exp EvalCaseExpected) (EvalCaseExpected, error) {
 	exp.ExpectedTier = strings.TrimSpace(exp.ExpectedTier)
+	exp.ExpectedSkill = strings.TrimSpace(exp.ExpectedSkill)
 	exp.ExpectedRoute = strings.TrimSpace(exp.ExpectedRoute)
+	exp.ExpectedErrorClass = strings.TrimSpace(exp.ExpectedErrorClass)
 	if exp.ExpectedTier != "" {
 		switch exp.ExpectedTier {
 		case "T0_DIRECT", "T1_CATALOG_FACT", "T2_RESEARCH", "T3_PLANNING", "T4_DEEP_SEARCH":
@@ -351,12 +356,18 @@ func ValidateAndNormalizeExpected(exp EvalCaseExpected) (EvalCaseExpected, error
 			return EvalCaseExpected{}, ErrInvalidInput
 		}
 	}
+	if exp.ExpectedSkill != "" && (len(exp.ExpectedSkill) > 64 || !filterPattern.MatchString(exp.ExpectedSkill)) {
+		return EvalCaseExpected{}, ErrInvalidInput
+	}
 	if exp.ExpectedRoute != "" {
 		switch exp.ExpectedRoute {
 		case "DIRECT_CHAT", "CLARIFY", "EVIDENCE_ANSWER":
 		default:
 			return EvalCaseExpected{}, ErrInvalidInput
 		}
+	}
+	if exp.ExpectedErrorClass != "" && (len(exp.ExpectedErrorClass) > 64 || !filterPattern.MatchString(exp.ExpectedErrorClass)) {
+		return EvalCaseExpected{}, ErrInvalidInput
 	}
 	if exp.MinHits < 0 || exp.MinHits > 50 || exp.MinChars < 0 || exp.MinChars > 50000 {
 		return EvalCaseExpected{}, ErrInvalidInput
