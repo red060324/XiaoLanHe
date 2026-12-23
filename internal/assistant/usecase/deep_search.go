@@ -29,6 +29,10 @@ type WebPageFetcher interface {
 	FetchPage(ctx context.Context, targetURL string) (WebPageDocument, error)
 }
 
+type BatchWebPageFetcher interface {
+	FetchPages(ctx context.Context, targetURLs []string) (map[string]WebPageDocument, error)
+}
+
 type DeepWebSearchItem struct {
 	Title       string
 	URL         string

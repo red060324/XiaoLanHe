@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestSetupDisabledIsNoop(t *testing.T) {
@@ -69,5 +71,61 @@ func TestTraceContextHandlerOmitsIDsWithoutSpan(t *testing.T) {
 	out := buf.String()
 	if strings.Contains(out, "trace_id") || strings.Contains(out, "span_id") {
 		t.Fatalf("expected no trace/span IDs without active span, got %s", out)
+	}
+}
+
+type stubClassifiedErr struct {
+	msg   string
+	class string
+}
+
+func (e *stubClassifiedErr) Error() string               { return e.msg }
+func (e *stubClassifiedErr) TelemetryErrorClass() string { return e.class }
+
+func TestErrorClassEmptyShellAndWhitelistSanitization(t *testing.T) {
+	emptyErr := &stubClassifiedErr{msg: "extracted web page content insufficient or JS shell", class: "empty_shell"}
+	if got := ErrorClass(emptyErr); got != "empty_shell" {
+		t.Fatalf("ErrorClass(emptyErr)=%q, want empty_shell", got)
+	}
+	if got := ErrorClass(fmt.Errorf("wrapped: %w", emptyErr)); got != "empty_shell" {
+		t.Fatalf("ErrorClass(wrapped emptyErr)=%q, want empty_shell", got)
+	}
+
+	// Non-whitelisted TelemetryErrorClass must collapse to internal_error (low-cardinality guard).
+	arbitraryErr := &stubClassifiedErr{msg: "raw secret url https://secret.example", class: "custom_high_cardinality_value"}
+	if got := ErrorClass(arbitraryErr); got != "internal_error" {
+		t.Fatalf("ErrorClass(non-whitelisted)=%q, want internal_error", got)
+	}
+
+	// TraceRingBuffer preserves empty_shell on recorded span.
+	ring := NewTraceRingBuffer(8)
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(NewLocalRingSpanProcessor(ring)))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	rootCtx, rootSpan := tp.Tracer("test").Start(context.Background(), "POST /api/chat/stream", trace.WithSpanKind(trace.SpanKindServer))
+	_, child := StartSpan(rootCtx, "assistant.web_fetch")
+	RecordError(child, emptyErr)
+	child.End()
+	rootSpan.End()
+
+	snap := ring.List(TraceFilter{Limit: 5})
+	if len(snap.Items) != 1 {
+		t.Fatalf("expected 1 trace, got %d", len(snap.Items))
+	}
+	detail, ok := ring.Get(snap.Items[0].TraceID)
+	if !ok {
+		t.Fatal("missing trace detail")
+	}
+	found := false
+	for _, sp := range detail.Spans {
+		if sp.Name == "assistant.web_fetch" && sp.Attrs["error.class"] == "empty_shell" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected error.class=empty_shell in TraceRingBuffer, got %+v", detail.Spans)
 	}
 }

@@ -182,27 +182,55 @@ function groupProgressSteps(steps: SearchProgressEvent[]): GroupedTrace {
 function SearchProgressPanel({
   steps,
   isRetrieving,
-  isStreaming
+  isStreaming,
+  deepSearch,
+  hasWebSource
 }: {
   steps: SearchProgressEvent[];
   isRetrieving: boolean;
   isStreaming: boolean;
+  deepSearch: boolean;
+  hasWebSource: boolean;
 }) {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const expanded = manualOpen ?? isRetrieving;
-  const pageCount = steps.filter((step) => step.phase === 'read_page' && step.status === 'done').length;
+  const pageCount = steps
+    .filter((step) => step.phase === 'read_page' && step.status === 'done')
+    .reduce((sum, step) => sum + (typeof step.count === 'number' ? Math.max(0, step.count) : 1), 0);
   const grouped = groupProgressSteps(steps);
+  const hasWebSearch =
+    hasWebSource ||
+    grouped.webQueries.length > 0 ||
+    steps.some(
+      (step) =>
+        step.phase === 'read_page' ||
+        step.stepId === 'r1-web-fallback' ||
+        /联网/.test((step.title || '').trim())
+    );
 
-  const headerLabel = isRetrieving
-    ? '正在深度思考…'
-    : isStreaming
-      ? '已深度思考'
-      : pageCount > 0
-        ? `已深度思考 · 查阅 ${pageCount} 篇网页`
-        : '已深度思考';
+  const ariaLabel = deepSearch ? '深度思考过程' : '资料检索过程';
+  const headerLabel = deepSearch
+    ? isRetrieving
+      ? '正在深度思考…'
+      : isStreaming
+        ? '已深度思考'
+        : pageCount > 0
+          ? `已深度思考 · 查阅 ${pageCount} 篇网页`
+          : '已深度思考'
+    : isRetrieving
+      ? '正在检索资料…'
+      : isStreaming
+        ? hasWebSearch
+          ? '已联网检索'
+          : '已完成资料检索'
+        : hasWebSearch
+          ? pageCount > 0
+            ? `已联网检索 · 查阅 ${pageCount} 篇网页`
+            : '已联网检索'
+          : '已完成资料检索';
 
   return (
-    <section className={`search-progress-panel ${expanded ? 'expanded' : 'collapsed'}`} aria-label="深度思考过程">
+    <section className={`search-progress-panel ${expanded ? 'expanded' : 'collapsed'}`} aria-label={ariaLabel}>
       <button
         type="button"
         className="search-progress-header"
@@ -482,6 +510,8 @@ export default function ChatMessageList({ messages, loading, onFeedback }: Props
                       steps={progressSteps}
                       isRetrieving={isRetrieving}
                       isStreaming={isStreamingAssistant}
+                      deepSearch={Boolean(message.deepSearch)}
+                      hasWebSource={citations.some((item) => item.source === 'web')}
                     />
                   ) : null}
                   <div className="message-markdown">

@@ -218,7 +218,7 @@ func Load() (Config, error) {
 	if err != nil || searchTimeout <= 0 {
 		return Config{}, errors.New("XLH_SEARCH_TIMEOUT must be a positive duration")
 	}
-	searchMaxResults, err := positiveInt("XLH_SEARCH_MAX_RESULTS", 5)
+	searchMaxResults, err := positiveInt("XLH_SEARCH_MAX_RESULTS", 8)
 	if err != nil || searchMaxResults > 20 {
 		return Config{}, errors.New("XLH_SEARCH_MAX_RESULTS must be between 1 and 20")
 	}

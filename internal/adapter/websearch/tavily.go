@@ -11,16 +11,21 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
 const (
-	tavilyProviderName       = "tavily"
-	defaultTavilyBaseURL     = "https://api.tavily.com"
-	defaultTavilySearchDepth = "basic"
-	defaultTavilyTimeout     = 10 * time.Second
-	maxTavilyResponseBytes   = 2 << 20
+	tavilyProviderName         = "tavily"
+	defaultTavilyBaseURL       = "https://api.tavily.com"
+	defaultTavilySearchDepth   = "basic"
+	defaultTavilyTimeout       = 10 * time.Second
+	maxTavilyResponseBytes     = 4 << 20
+	tavilyRawContentMinRunes   = 250
+	tavilyRawContentMaxRunes   = 2500
+	tavilyAntiBotCheckMaxRunes = 800
+	defaultTavilyMaxResults    = 8
 )
 
 type TavilyConfig struct {
@@ -56,7 +61,7 @@ func NewTavilySearch(cfg TavilyConfig) *TavilySearch {
 	}
 	maxResults := cfg.MaxResults
 	if maxResults <= 0 {
-		maxResults = 5
+		maxResults = defaultTavilyMaxResults
 	}
 	return &TavilySearch{
 		enabled:     cfg.Enabled,
@@ -92,10 +97,10 @@ func (t *TavilySearch) SearchWithOptions(ctx context.Context, query string, opts
 	}
 	freshness := usecase.NormalizeSearchFreshness(opts.Freshness)
 	if freshness != "recent" {
-		return t.searchOnce(ctx, query, limit, "")
+		return t.searchOnce(ctx, query, limit, "", opts.IncludeRawContent)
 	}
 
-	res, err := t.searchOnce(ctx, query, limit, "month")
+	res, err := t.searchOnce(ctx, query, limit, "month", opts.IncludeRawContent)
 	if err != nil {
 		return usecase.WebSearchResult{}, err
 	}
@@ -106,7 +111,7 @@ func (t *TavilySearch) SearchWithOptions(ctx context.Context, query string, opts
 		return res, nil
 	}
 	// Sparse recent hits (< 2): widen once to "year" within the remaining ctx deadline.
-	widened, widenErr := t.searchOnce(ctx, query, limit, "year")
+	widened, widenErr := t.searchOnce(ctx, query, limit, "year", opts.IncludeRawContent)
 	if widenErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return usecase.WebSearchResult{}, ctx.Err()
@@ -123,7 +128,7 @@ func (t *TavilySearch) SearchWithOptions(ctx context.Context, query string, opts
 	return res, nil
 }
 
-func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, timeRange string) (usecase.WebSearchResult, error) {
+func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, timeRange string, includeRawContent bool) (usecase.WebSearchResult, error) {
 	reqPayload := map[string]any{
 		"query":        strings.TrimSpace(query),
 		"search_depth": t.searchDepth,
@@ -131,6 +136,9 @@ func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, 
 	}
 	if timeRange != "" {
 		reqPayload["time_range"] = timeRange
+	}
+	if includeRawContent {
+		reqPayload["include_raw_content"] = "markdown"
 	}
 	encoded, err := json.Marshal(reqPayload)
 	if err != nil {
@@ -155,6 +163,12 @@ func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, 
 		return usecase.WebSearchResult{}, fmt.Errorf("read %s response: %w", tavilyProviderName, err)
 	}
 	if len(body) > maxTavilyResponseBytes {
+		if includeRawContent && ctx.Err() == nil {
+			// Oversized response with markdown raw_content: close body first and
+			// retry once without include_raw_content instead of failing over to SearXNG.
+			_ = resp.Body.Close()
+			return t.searchOnce(ctx, query, limit, timeRange, false)
+		}
 		return usecase.WebSearchResult{}, fmt.Errorf("%s response exceeds %d bytes", tavilyProviderName, maxTavilyResponseBytes)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
@@ -166,6 +180,7 @@ func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, 
 			Title         string  `json:"title"`
 			URL           string  `json:"url"`
 			Content       string  `json:"content"`
+			RawContent    string  `json:"raw_content"`
 			Score         float64 `json:"score"`
 			PublishedDate string  `json:"published_date"`
 		} `json:"results"`
@@ -191,10 +206,15 @@ func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, 
 		if title == "" {
 			title = host
 		}
+		rawContent := ""
+		if includeRawContent {
+			rawContent = sanitizeTavilyRawContent(title, r.RawContent)
+		}
 		items = append(items, usecase.WebSearchItem{
 			Title:       title,
 			URL:         cleanURL,
 			Snippet:     strings.TrimSpace(r.Content),
+			RawContent:  rawContent,
 			SiteName:    host,
 			PublishedAt: strings.TrimSpace(r.PublishedDate),
 			Source:      tavilyProviderName,
@@ -216,6 +236,65 @@ func (t *TavilySearch) searchOnce(ctx context.Context, query string, limit int, 
 		Items:    items,
 		Note:     note,
 	}, nil
+}
+
+var tavilyAntiBotPhrases = []string{
+	"enable javascript and cookies to continue",
+	"just a moment...",
+	"checking your browser before accessing",
+	"attention required! | cloudflare",
+	"please turn javascript on and reload the page",
+	"verify you are human",
+	"access denied - sucuri website firewall",
+}
+
+func sanitizeTavilyRawContent(title, raw string) string {
+	normalized := normalizeSearchRawWhitespace(raw)
+	runeCount := utf8.RuneCountInString(normalized)
+	if runeCount < tavilyRawContentMinRunes {
+		return ""
+	}
+	if runeCount < tavilyAntiBotCheckMaxRunes {
+		combined := strings.ToLower(title + "\n" + normalized)
+		for _, phrase := range tavilyAntiBotPhrases {
+			if strings.Contains(combined, phrase) {
+				return ""
+			}
+		}
+	}
+	if runeCount <= tavilyRawContentMaxRunes {
+		return normalized
+	}
+	runes := []rune(normalized)
+	cut := string(runes[:tavilyRawContentMaxRunes-2])
+	if idx := strings.LastIndex(cut, "\n\n"); idx > len(cut)/2 {
+		return strings.TrimSpace(cut[:idx]) + "\n…"
+	}
+	if idx := strings.LastIndexByte(cut, '\n'); idx > len(cut)/2 {
+		return strings.TrimSpace(cut[:idx]) + "\n…"
+	}
+	return strings.TrimSpace(string(runes[:tavilyRawContentMaxRunes-1])) + "…"
+}
+
+func normalizeSearchRawWhitespace(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	blankRun := 0
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			blankRun++
+			if blankRun <= 1 && len(out) > 0 {
+				out = append(out, "")
+			}
+			continue
+		}
+		blankRun = 0
+		out = append(out, strings.Join(strings.Fields(trimmed), " "))
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 func clampSearchScore(score float64) float64 {

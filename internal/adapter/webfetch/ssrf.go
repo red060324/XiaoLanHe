@@ -14,10 +14,21 @@ import (
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 )
 
+type classifiedWebFetchError struct {
+	msg   string
+	class string
+}
+
+func (e *classifiedWebFetchError) Error() string               { return e.msg }
+func (e *classifiedWebFetchError) TelemetryErrorClass() string { return e.class }
+
 var (
 	ErrBlockedURL          = errors.New("blocked non-public or unsafe URL")
 	ErrFetchUnavailable    = errors.New("web page fetch unavailable")
-	ErrInsufficientContent = errors.New("extracted web page content insufficient or JS shell")
+	ErrInsufficientContent = error(&classifiedWebFetchError{
+		msg:   "extracted web page content insufficient or JS shell",
+		class: "empty_shell",
+	})
 )
 
 type Resolver interface {

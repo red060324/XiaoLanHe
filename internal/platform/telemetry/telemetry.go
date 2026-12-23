@@ -160,6 +160,10 @@ func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (c
 	return Tracer().Start(ctx, name, trace.WithAttributes(attrs...))
 }
 
+type telemetryErrorClassifier interface {
+	TelemetryErrorClass() string
+}
+
 // ErrorClass maps an arbitrary error to a low-cardinality, secret-free category.
 // It deliberately never returns raw err.Error().
 func ErrorClass(err error) string {
@@ -172,12 +176,18 @@ func ErrorClass(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline"
 	}
+	var classifier telemetryErrorClassifier
+	if errors.As(err, &classifier) && classifier != nil {
+		return sanitizeErrorClassLabel(classifier.TelemetryErrorClass())
+	}
 	lower := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline"):
 		return "deadline"
 	case strings.Contains(lower, "canceled") || strings.Contains(lower, "cancelled"):
 		return "cancelled"
+	case strings.Contains(lower, "content insufficient") || strings.Contains(lower, "js shell") || strings.Contains(lower, "insufficient readable content") || strings.Contains(lower, "anti-bot shell"):
+		return "empty_shell"
 	case strings.Contains(lower, "invalid") || strings.Contains(lower, "bad request") || strings.Contains(lower, "malformed"):
 		return "invalid_input"
 	case strings.Contains(lower, "not found") || strings.Contains(lower, "no rows"):
@@ -198,6 +208,7 @@ func ErrorClass(err error) string {
 var validErrorClasses = map[string]bool{
 	"cancelled":              true,
 	"deadline":               true,
+	"empty_shell":            true,
 	"invalid_input":          true,
 	"not_found":              true,
 	"conflict":               true,

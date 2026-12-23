@@ -291,4 +291,119 @@ func TestTavilySearchAndFallback(t *testing.T) {
 			t.Fatalf("expected search.freshness=recent in TraceRingBuffer spans: %+v", detail.Spans)
 		}
 	})
+
+	t.Run("IncludeRawContent requests markdown on demand, filters anti-bot shell, caps <=2500 runes, and retries without raw_content on >4MiB overflow", func(t *testing.T) {
+		longBody := "# Apex Season 31\n\n" + strings.Repeat("Official patch notes detail ranked updates, legend balance, and weapon tuning across Kings Canyon. ", 50)
+		var sawIncludeRaw []any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sawIncludeRaw = append(sawIncludeRaw, body["include_raw_content"])
+			resp := map[string]any{
+				"results": []map[string]any{
+					{
+						"title":       "EA Official S31",
+						"url":         "https://www.ea.com/en-us/games/apex-legends/news/s31",
+						"content":     "short snippet 1",
+						"raw_content": longBody,
+						"score":       0.95,
+					},
+					{
+						"title":       "Cloudflare Shell",
+						"url":         "https://steamdb.info/app/1172470/",
+						"content":     "steamdb short snippet",
+						"raw_content": "Just a moment... Enable JavaScript and cookies to continue " + strings.Repeat("wait ", 60),
+						"score":       0.80,
+					},
+					{
+						"title":       "Empty Raw",
+						"url":         "https://www.ign.com/articles/apex-s31",
+						"content":     "ign short snippet",
+						"raw_content": "",
+						"score":       0.75,
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		defer srv.Close()
+
+		tav := NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srv.URL, APIKey: "tvly-k", Timeout: 2 * time.Second})
+		if tav.maxResults != 8 {
+			t.Fatalf("expected default Tavily maxResults=8, got %d", tav.maxResults)
+		}
+		if sx := NewSearXNG(true, srv.URL, time.Second); sx.maxResults != 8 {
+			t.Fatalf("expected default SearXNG maxResults=8, got %d", sx.maxResults)
+		}
+
+		// 1. IncludeRawContent=true
+		res, err := tav.SearchWithOptions(context.Background(), "Apex Legends official patch notes", usecase.WebSearchOptions{
+			IncludeRawContent: true,
+		})
+		if err != nil {
+			t.Fatalf("SearchWithOptions(IncludeRawContent=true) err=%v", err)
+		}
+		if len(sawIncludeRaw) != 1 || sawIncludeRaw[0] != "markdown" {
+			t.Fatalf("expected include_raw_content=markdown, got %#v", sawIncludeRaw)
+		}
+		if len(res.Items) != 3 {
+			t.Fatalf("expected 3 items, got %d", len(res.Items))
+		}
+		if rc := len([]rune(res.Items[0].RawContent)); rc == 0 || rc > 2500 {
+			t.Fatalf("expected RawContent in (0,2500] runes, got %d", rc)
+		}
+		if res.Items[0].EffectiveExcerpt() != "short snippet 1" {
+			t.Fatalf("EffectiveExcerpt must stay isolated from RawContent, got %q", res.Items[0].EffectiveExcerpt())
+		}
+		if res.Items[1].RawContent != "" {
+			t.Fatalf("anti-bot shell RawContent must be discarded, got %q", res.Items[1].RawContent)
+		}
+		if res.Items[2].RawContent != "" || res.Items[2].EffectiveExcerpt() != "ign short snippet" {
+			t.Fatalf("empty RawContent must leave snippet intact: %+v", res.Items[2])
+		}
+
+		// 2. IncludeRawContent=false (T4 path) omits include_raw_content and leaves RawContent empty
+		resNoRaw, err := tav.SearchWithOptions(context.Background(), "Apex Legends", usecase.WebSearchOptions{
+			Limit:             5,
+			IncludeRawContent: false,
+		})
+		if err != nil {
+			t.Fatalf("SearchWithOptions(IncludeRawContent=false) err=%v", err)
+		}
+		if len(sawIncludeRaw) != 2 || sawIncludeRaw[1] != nil {
+			t.Fatalf("expected include_raw_content omitted when false, got %#v", sawIncludeRaw)
+		}
+		if resNoRaw.Items[0].RawContent != "" {
+			t.Fatalf("expected empty RawContent when IncludeRawContent=false, got %q", resNoRaw.Items[0].RawContent)
+		}
+
+		// 3. >4 MiB overflow with IncludeRawContent=true retries once without include_raw_content (no SearXNG failover)
+		var overflowCalls atomic.Int32
+		var searxCalls atomic.Int32
+		srvOverflow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			overflowCalls.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["include_raw_content"] == "markdown" {
+				_, _ = w.Write([]byte(strings.Repeat("x", maxTavilyResponseBytes+64)))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[{"title":"Retry OK","url":"https://www.ea.com/news","content":"clean snippet"}]}`))
+		}))
+		defer srvOverflow.Close()
+		srvSearx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			searxCalls.Add(1)
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		}))
+		defer srvSearx.Close()
+
+		fb := NewFallbackSearch(true, "auto",
+			NewTavilySearch(TavilyConfig{Enabled: true, BaseURL: srvOverflow.URL, APIKey: "tvly-k", Timeout: 2 * time.Second}),
+			NewSearXNG(true, srvSearx.URL, time.Second),
+		)
+		retryRes, err := fb.SearchWithOptions(context.Background(), "Apex wiki", usecase.WebSearchOptions{IncludeRawContent: true})
+		if err != nil || retryRes.Degraded || overflowCalls.Load() != 2 || searxCalls.Load() != 0 || len(retryRes.Items) != 1 {
+			t.Fatalf("expected clean single retry without SearXNG failover: res=%+v err=%v calls=%d searx=%d", retryRes, err, overflowCalls.Load(), searxCalls.Load())
+		}
+	})
 }

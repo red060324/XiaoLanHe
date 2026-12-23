@@ -111,4 +111,18 @@ func TestObservabilityConfigsAndECS2GResourceBounds(t *testing.T) {
 			t.Fatalf("service %q mem_limit changed: want %s, got %s", svc, wantMem, gotMem)
 		}
 	}
+
+	// 4. XLH_SEARCH_MAX_RESULTS default must stay aligned to 8 across compose and env templates.
+	if !strings.Contains(string(composeRaw), "XLH_SEARCH_MAX_RESULTS: ${XLH_SEARCH_MAX_RESULTS:-8}") {
+		t.Fatalf("docker-compose.ecs-2g.yml must default XLH_SEARCH_MAX_RESULTS to 8")
+	}
+	for _, envPath := range []string{"ecs-2g.env.example", "../.env.example"} {
+		envRaw, readErr := os.ReadFile(envPath)
+		if readErr != nil {
+			t.Fatalf("read %s: %v", envPath, readErr)
+		}
+		if !strings.Contains(string(envRaw), "XLH_SEARCH_MAX_RESULTS=8") {
+			t.Fatalf("%s must set XLH_SEARCH_MAX_RESULTS=8", envPath)
+		}
+	}
 }

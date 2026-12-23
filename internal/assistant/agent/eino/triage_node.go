@@ -37,6 +37,7 @@ const triageInstruction = `<role>
 
 <query_strategy>
 - 先短后宽：每条 unit.text 控制在 3~5 个核心关键词（<= 100 字符），保留官方游戏名与核心维度词，避免 8 词以上整句堆砌导致零召回。
+- 官网优先双语策略（覆盖 stable 常青攻略与 recent 时效动态全部场景）：针对具体游戏研究，若为海外原生游戏（如 Apex Legends、Elden Ring、Monster Hunter、Valorant 等）且规划 2 条子查询，第 1 条（q1）必须使用英文官方名 + 官方/权威词（如 official patch notes、official guide、wiki）直达英文官网与权威 Wiki，第 2 条（q2）再使用中文或补充维度词；若为国产原生游戏（如黑神话：悟空、原神、崩坏：星穹铁道等），优先使用中文官方名 + 官方公告/百科词。
 - 时效锚点：涉及“最新赛季/最新补丁/当前版本/近期更新/发售日”等动态信息时，必须设置 freshness="recent"，并结合【当前日期】在 unit.text 中带上当前年份（例如 2026），避免仅用无时间锚点的宽泛词（如纯 latest season）。
 - 对比题正交拆解：比较 A 与 B 两款及以上作品时，按实体拆分为互不重叠的独立子查询（例如 q1 查 A 核心机制与现状，q2 查 B 核心机制与现状；确需玩家横向体感时最多补 1 条简短 "A B 对比"），不要生成重复的 "A vs B"。
 - 字段契约：requiredFacets 只能使用简短 ASCII snake_case 英文词（如 ["mechanics", "modes", "price"]）或空数组 []，不得填入中文。

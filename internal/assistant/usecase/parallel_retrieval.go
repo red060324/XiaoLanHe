@@ -94,6 +94,7 @@ type RetrievalOutcome struct {
 	SourceErrors     map[string]string
 	Partial          bool
 	AllSourcesFailed bool
+	WebDegraded      bool
 }
 
 func (r *ParallelRetriever) Execute(
@@ -135,6 +136,7 @@ func (r *ParallelRetriever) Execute(
 		sourceErrors   = map[string]string{}
 		successCount   int
 		failCount      int
+		webDegraded    bool
 	)
 
 	addEvidence := func(item entity.Evidence, gameSlug string) {
@@ -288,6 +290,10 @@ func (r *ParallelRetriever) Execute(
 				}
 				successCount++
 				for _, item := range items {
+					src := strings.ToLower(strings.TrimSpace(item.Source))
+					if src != "" && src != "tavily" && src != "web" {
+						webDegraded = true
+					}
 					content := strings.TrimSpace(item.Content)
 					if content != "" {
 						content = "[外网资讯，非站内售价] " + content
@@ -322,6 +328,7 @@ func (r *ParallelRetriever) Execute(
 		SourceErrors:     sourceErrors,
 		Partial:          failCount > 0 && successCount > 0,
 		AllSourcesFailed: failCount > 0 && successCount == 0,
+		WebDegraded:      webDegraded,
 	}, nil
 }
 
