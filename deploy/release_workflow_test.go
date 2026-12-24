@@ -96,7 +96,7 @@ func TestWorkflowSeparatesChecksFromRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"secrets.", "docker/", "ssh-action", "integration-live", "continue-on-error"} {
+	for _, forbidden := range []string{"secrets.", "docker/", "ssh-action", "scp-action", "integration-live", "continue-on-error"} {
 		if strings.Contains(string(checkConfig), forbidden) {
 			t.Errorf("unexpected %s in checks", forbidden)
 		}
@@ -261,10 +261,31 @@ func TestCheckDeployNeededScript(t *testing.T) {
 func TestDeployECSInlineScriptBehavior(t *testing.T) {
 	_, w := loadReleaseWorkflow(t)
 	deploy := w.Jobs["deploy-ecs"]
-	if len(deploy.Steps) != 1 {
-		t.Fatalf("expected 1 deploy step, got %d", len(deploy.Steps))
+	if len(deploy.Steps) != 3 {
+		t.Fatalf("expected 3 deploy steps (checkout, scp-action, ssh-action), got %d", len(deploy.Steps))
 	}
-	script := deploy.Steps[0].With["script"]
+	checkoutStep, scpStep, sshStep := deploy.Steps[0], deploy.Steps[1], deploy.Steps[2]
+	if !strings.HasPrefix(checkoutStep.Uses, "actions/checkout@") || checkoutStep.With["persist-credentials"] != "false" {
+		t.Fatalf("unexpected deploy checkout step: uses=%q with=%v", checkoutStep.Uses, checkoutStep.With)
+	}
+	const wantStageTarget = "/tmp/xlh-compose-sync-${{ github.run_id }}-${{ github.run_attempt }}"
+	if !strings.HasPrefix(scpStep.Uses, "appleboy/scp-action@") ||
+		scpStep.With["source"] != "deploy/docker-compose.ecs-2g.yml" ||
+		scpStep.With["target"] != wantStageTarget ||
+		scpStep.With["strip_components"] != "1" ||
+		strings.EqualFold(scpStep.With["rm"], "true") {
+		t.Fatalf("unexpected deploy scp step: uses=%q with=%v", scpStep.Uses, scpStep.With)
+	}
+	if !strings.HasPrefix(sshStep.Uses, "appleboy/ssh-action@") {
+		t.Fatalf("unexpected deploy ssh step: uses=%q", sshStep.Uses)
+	}
+	if sshStep.Env["COMPOSE_STAGE_DIR"] != scpStep.With["target"] {
+		t.Fatalf("ssh env.COMPOSE_STAGE_DIR (%q) must equal scp target (%q)", sshStep.Env["COMPOSE_STAGE_DIR"], scpStep.With["target"])
+	}
+	if !strings.Contains(","+sshStep.With["envs"]+",", ",COMPOSE_STAGE_DIR,") {
+		t.Fatalf("ssh with.envs (%q) must include COMPOSE_STAGE_DIR", sshStep.With["envs"])
+	}
+	script := sshStep.With["script"]
 	if strings.TrimSpace(script) == "" {
 		t.Fatal("missing deploy-ecs ssh script")
 	}
@@ -295,9 +316,21 @@ func TestDeployECSInlineScriptBehavior(t *testing.T) {
 		oldImgID1 = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		oldImgID2 = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 		otherID   = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		oldComp   = "services:\n  xiaolanhe:\n    ports: ['80:8088']\n"
+		newComp   = "services:\n  xiaolanhe:\n    ports: ['127.0.0.1:8088:8088']\n"
 	)
 
-	runScenario := func(t *testing.T, digest, containerImgID string, curlOK bool, imagesOut string) (string, string, error) {
+	type scenarioOpts struct {
+		digest          string
+		containerImgID  string
+		curlOK          bool
+		configOK        bool
+		imagesOut       string
+		stageDirOverride string
+		omitStagedFile  bool
+	}
+
+	runScenario := func(t *testing.T, opts scenarioOpts) (string, string, string, string, error) {
 		t.Helper()
 		workDir := t.TempDir()
 		deploySub := filepath.Join(workDir, "deploy")
@@ -309,6 +342,26 @@ func TestDeployECSInlineScriptBehavior(t *testing.T) {
 		if err := os.WriteFile(envFile, envContent, 0o400); err != nil {
 			t.Fatal(err)
 		}
+		composeFile := filepath.Join(deploySub, "docker-compose.ecs-2g.yml")
+		if err := os.WriteFile(composeFile, []byte(oldComp), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		stageDir := opts.stageDirOverride
+		if stageDir == "" {
+			var err error
+			stageDir, err = os.MkdirTemp("/tmp", "xlh-compose-sync-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(stageDir) })
+			if !opts.omitStagedFile {
+				if err := os.WriteFile(filepath.Join(stageDir, "docker-compose.ecs-2g.yml"), []byte(newComp), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
 		logFile := filepath.Join(workDir, "docker.log")
 		binDir := filepath.Join(workDir, "bin")
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -332,8 +385,15 @@ case "${1:-}" in
   tag)
     ;;
   compose)
-    if printf '%s\n' "$*" | grep -q ' ps '; then
+    if printf '%s\n' "$*" | grep -q ' config --quiet'; then
+      if [ "$STUB_CONFIG_OK" != "1" ]; then
+        echo "invalid compose config" >&2
+        exit 1
+      fi
+    elif printf '%s\n' "$*" | grep -q ' ps '; then
       echo "cid-xiaolanhe-1"
+    elif printf '%s\n' "$*" | grep -q ' port xiaolanhe 8088'; then
+      echo "127.0.0.1:8088"
     elif printf '%s\n' "$*" | grep -q ' logs '; then
       echo "STUB_CONTAINER_LOG_LINE_50"
     fi
@@ -348,7 +408,7 @@ case "${1:-}" in
     ;;
 esac
 `
-		curlStub := "#!/usr/bin/env bash\nexit " + map[bool]string{true: "0", false: "22"}[curlOK] + "\n"
+		curlStub := "#!/usr/bin/env bash\nexit " + map[bool]string{true: "0", false: "22"}[opts.curlOK] + "\n"
 		if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(dockerStub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -364,26 +424,36 @@ esac
 			"ACR_USERNAME=tester",
 			"ACR_PASSWORD=testpass",
 			"IMAGE_TAG=abc1234",
-			"IMAGE_DIGEST="+digest,
+			"IMAGE_DIGEST="+opts.digest,
+			"COMPOSE_STAGE_DIR="+stageDir,
 			"XLH_DEPLOY_DIR="+workDir,
 			"XLH_HEALTH_ATTEMPTS=2",
 			"XLH_HEALTH_INTERVAL=0",
 			"STUB_LOG="+logFile,
 			"STUB_EXPECTED_ID="+curImgID,
-			"STUB_CONTAINER_IMG_ID="+containerImgID,
-			"STUB_IMAGES_OUT="+imagesOut,
+			"STUB_CONTAINER_IMG_ID="+opts.containerImgID,
+			"STUB_CONFIG_OK="+map[bool]string{true: "1", false: "0"}[opts.configOK],
+			"STUB_IMAGES_OUT="+opts.imagesOut,
 		)
 		out, err := cmd.CombinedOutput()
-		// Verify ecs-2g.env remained strictly byte-identical and read-only.
+		// Verify ecs-2g.env remained strictly byte-identical and 0400 read-only.
 		afterEnv, readErr := os.ReadFile(envFile)
 		if readErr != nil || !bytes.Equal(afterEnv, envContent) {
 			t.Fatalf("deploy/ecs-2g.env was modified or unreadable: err=%v", readErr)
 		}
+		if fi, statErr := os.Stat(envFile); statErr != nil || fi.Mode().Perm() != 0o400 {
+			t.Fatalf("deploy/ecs-2g.env permissions changed: err=%v mode=%v", statErr, fi.Mode().Perm())
+		}
+		// .next staging artifact must never remain behind.
+		if _, statErr := os.Stat(filepath.Join(deploySub, ".docker-compose.ecs-2g.yml.next")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected .docker-compose.ecs-2g.yml.next cleaned up, statErr=%v", statErr)
+		}
+		afterComp, _ := os.ReadFile(composeFile)
 		logBytes, _ := os.ReadFile(logFile)
-		return string(out), string(logBytes), err
+		return string(out), string(logBytes), string(afterComp), stageDir, err
 	}
 
-	t.Run("success_cleans_only_stale_xiaolanhe_tags_and_preserves_other_images", func(t *testing.T) {
+	t.Run("success_validates_atomically_syncs_compose_and_cleans_only_stale_xiaolanhe_tags", func(t *testing.T) {
 		mixedImages := strings.Join([]string{
 			vpcReg + "/" + repoName + ":latest " + curImgID,
 			vpcReg + "/" + repoName + ":<none> " + oldImgID1,
@@ -397,9 +467,27 @@ esac
 			vpcReg + "/red-1/kirastream-api:latest " + otherID,
 		}, "\n") + "\n"
 
-		out, logStr, err := runScenario(t, validDig, curImgID, true, mixedImages)
+		out, logStr, afterComp, stageDir, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: curImgID, curlOK: true, configOK: true, imagesOut: mixedImages,
+		})
 		if err != nil {
 			t.Fatalf("expected success, got %v\nout=%s\nlog=%s", err, out, logStr)
+		}
+		if afterComp != newComp {
+			t.Fatalf("expected compose updated atomically to newComp, got:\n%s", afterComp)
+		}
+		if _, statErr := os.Stat(stageDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected stage dir %s removed by trap, statErr=%v", stageDir, statErr)
+		}
+		const wantConfigCmd = "docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/.docker-compose.ecs-2g.yml.next config --quiet"
+		cfgIdx := strings.Index(logStr, wantConfigCmd)
+		pullIdx := strings.Index(logStr, "docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml pull xiaolanhe")
+		upIdx := strings.Index(logStr, "docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build --no-deps xiaolanhe")
+		if cfgIdx < 0 || pullIdx < 0 || upIdx < 0 || !(cfgIdx < pullIdx && pullIdx < upIdx) {
+			t.Fatalf("expected config --quiet before pull and up, got log:\n%s", logStr)
+		}
+		if !strings.Contains(out, "synced deploy/docker-compose.ecs-2g.yml") || !strings.Contains(out, "127.0.0.1:8088") {
+			t.Fatalf("expected synced and port output in stdout, got:\n%s", out)
 		}
 		if !strings.Contains(logStr, "docker tag "+vpcReg+"/"+repoName+"@"+validDig+" "+vpcReg+"/"+repoName+":latest") {
 			t.Fatalf("missing :latest retag in log:\n%s", logStr)
@@ -428,19 +516,95 @@ esac
 
 	t.Run("success_with_no_stale_tags_skips_rmi_cleanly", func(t *testing.T) {
 		onlyCurrent := vpcReg + "/" + repoName + ":latest " + curImgID + "\n"
-		out, logStr, err := runScenario(t, validDig, curImgID, true, onlyCurrent)
+		out, logStr, afterComp, _, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: curImgID, curlOK: true, configOK: true, imagesOut: onlyCurrent,
+		})
 		if err != nil {
 			t.Fatalf("expected clean skip when no stale tags exist, got %v\nout=%s", err, out)
+		}
+		if afterComp != newComp {
+			t.Fatalf("expected compose updated, got:\n%s", afterComp)
 		}
 		if strings.Contains(logStr, "docker rmi ") {
 			t.Fatalf("unexpected docker rmi when no stale tags exist:\n%s", logStr)
 		}
 	})
 
+	t.Run("invalid_stage_dir_fails_without_deleting_non_allowlisted_dir", func(t *testing.T) {
+		nonAllowlisted := t.TempDir()
+		canary := filepath.Join(nonAllowlisted, "keep.txt")
+		if err := os.WriteFile(canary, []byte("precious"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, logStr, afterComp, _, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: curImgID, curlOK: true, configOK: true, stageDirOverride: nonAllowlisted,
+		})
+		if err == nil {
+			t.Fatalf("expected failure on non-allowlisted COMPOSE_STAGE_DIR, out=%s", out)
+		}
+		gotCanary, readErr := os.ReadFile(canary)
+		if readErr != nil || string(gotCanary) != "precious" {
+			t.Fatalf("non-allowlisted dir/canary must not be deleted by trap: err=%v got=%q", readErr, gotCanary)
+		}
+		if afterComp != oldComp {
+			t.Fatalf("existing compose must remain untouched on invalid stage dir")
+		}
+		for _, forbidden := range []string{"pull xiaolanhe", "up -d", "docker rmi", "docker image prune"} {
+			if strings.Contains(logStr, forbidden) {
+				t.Fatalf("must not run %q on invalid stage dir:\n%s", forbidden, logStr)
+			}
+		}
+	})
+
+	t.Run("missing_staged_compose_preserves_existing_compose_and_skips_deploy", func(t *testing.T) {
+		out, logStr, afterComp, stageDir, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: curImgID, curlOK: true, configOK: true, omitStagedFile: true,
+		})
+		if err == nil {
+			t.Fatalf("expected failure when staged compose missing, out=%s", out)
+		}
+		if afterComp != oldComp {
+			t.Fatalf("existing compose must remain untouched when staged file is missing")
+		}
+		if _, statErr := os.Stat(stageDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected empty stage dir cleaned up on exit, statErr=%v", statErr)
+		}
+		for _, forbidden := range []string{"pull xiaolanhe", "up -d", "docker rmi", "docker image prune"} {
+			if strings.Contains(logStr, forbidden) {
+				t.Fatalf("must not run %q when staged file missing:\n%s", forbidden, logStr)
+			}
+		}
+	})
+
+	t.Run("invalid_compose_config_preserves_existing_compose_and_skips_deploy", func(t *testing.T) {
+		out, logStr, afterComp, stageDir, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: curImgID, curlOK: true, configOK: false,
+		})
+		if err == nil {
+			t.Fatalf("expected failure when docker compose config --quiet fails, out=%s", out)
+		}
+		if afterComp != oldComp {
+			t.Fatalf("existing compose must remain byte-identical when config validation fails")
+		}
+		if _, statErr := os.Stat(stageDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected stage dir cleaned up on config failure, statErr=%v", statErr)
+		}
+		for _, forbidden := range []string{"pull xiaolanhe", "up -d", "docker rmi", "docker image prune"} {
+			if strings.Contains(logStr, forbidden) {
+				t.Fatalf("must not run %q when config validation fails:\n%s", forbidden, logStr)
+			}
+		}
+	})
+
 	t.Run("invalid_digest_fails_fast_without_docker_calls", func(t *testing.T) {
-		out, logStr, err := runScenario(t, "not-a-digest", curImgID, true, "")
+		out, logStr, afterComp, _, err := runScenario(t, scenarioOpts{
+			digest: "not-a-digest", containerImgID: curImgID, curlOK: true, configOK: true,
+		})
 		if err == nil {
 			t.Fatalf("expected failure on invalid digest, out=%s", out)
+		}
+		if afterComp != oldComp {
+			t.Fatalf("existing compose must remain untouched on invalid digest")
 		}
 		if strings.Contains(logStr, "docker rmi") || strings.Contains(logStr, "docker image prune") {
 			t.Fatalf("must not prune on invalid digest:\n%s", logStr)
@@ -449,7 +613,9 @@ esac
 
 	t.Run("healthcheck_timeout_prints_logs_and_skips_cleanup", func(t *testing.T) {
 		stale := vpcReg + "/" + repoName + ":oldsha1 " + oldImgID1 + "\n"
-		out, logStr, err := runScenario(t, validDig, curImgID, false, stale)
+		out, logStr, _, _, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: curImgID, curlOK: false, configOK: true, imagesOut: stale,
+		})
 		if err == nil {
 			t.Fatalf("expected failure on health timeout, out=%s", out)
 		}
@@ -463,7 +629,9 @@ esac
 
 	t.Run("image_id_mismatch_prints_logs_and_skips_cleanup", func(t *testing.T) {
 		stale := vpcReg + "/" + repoName + ":oldsha1 " + oldImgID1 + "\n"
-		out, logStr, err := runScenario(t, validDig, oldImgID1, true, stale)
+		out, logStr, _, _, err := runScenario(t, scenarioOpts{
+			digest: validDig, containerImgID: oldImgID1, curlOK: true, configOK: true, imagesOut: stale,
+		})
 		if err == nil {
 			t.Fatalf("expected failure on running container image mismatch, out=%s", out)
 		}
