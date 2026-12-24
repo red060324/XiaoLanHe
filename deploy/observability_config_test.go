@@ -140,6 +140,13 @@ func TestObservabilityConfigsAndECS2GResourceBounds(t *testing.T) {
 	if err := validateComposeLightRAGEnv(composeRaw); err != nil {
 		t.Fatalf("invalid docker-compose.ecs-2g.yml lightrag config: %v", err)
 	}
+	dockerfile, err := os.ReadFile("lightrag/Dockerfile.ecs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dockerfile), "\nCOPY entity_types_game.yaml "+promptTarget+"\n") {
+		t.Fatalf("image must copy the entity prompt to %s", promptTarget)
+	}
 }
 
 func validateLightRAGEntityPromptYAML(raw []byte) error {
@@ -191,6 +198,9 @@ func validateLightRAGEntityPromptYAML(raw []byte) error {
 	return nil
 }
 
+// LightRAG 1.5.7 resolves bare names under PROMPT_DIR/entity_type.
+const promptTarget = "/app/prompts/entity_type/entity_types_game.yaml"
+
 func validateComposeLightRAGEnv(composeRaw []byte) error {
 	var doc struct {
 		Services map[string]struct {
@@ -208,23 +218,18 @@ func validateComposeLightRAGEnv(composeRaw []byte) error {
 	if _, deprecated := lr.Environment["ENTITY_TYPES"]; deprecated {
 		return fmt.Errorf("deprecated ENTITY_TYPES env var must NOT be set in LightRAG 1.5.7")
 	}
-	if lr.Environment["ENTITY_TYPE_PROMPT_FILE"] != "/app/entity_types_game.yaml" {
-		return fmt.Errorf("ENTITY_TYPE_PROMPT_FILE=%q, want /app/entity_types_game.yaml", lr.Environment["ENTITY_TYPE_PROMPT_FILE"])
+	if lr.Environment["ENTITY_TYPE_PROMPT_FILE"] != "entity_types_game.yaml" {
+		return fmt.Errorf("ENTITY_TYPE_PROMPT_FILE=%q, want entity_types_game.yaml", lr.Environment["ENTITY_TYPE_PROMPT_FILE"])
 	}
 	if !strings.Contains(lr.Environment["CHUNK_SIZE"], "800") || !strings.Contains(lr.Environment["CHUNK_OVERLAP_SIZE"], "80") {
 		return fmt.Errorf("expected CHUNK_SIZE=800 and CHUNK_OVERLAP_SIZE=80 defaults, got %q / %q", lr.Environment["CHUNK_SIZE"], lr.Environment["CHUNK_OVERLAP_SIZE"])
 	}
-	mounted := false
 	for _, v := range lr.Volumes {
-		if strings.Contains(v, "entity_types_game.yaml:/app/entity_types_game.yaml") {
-			mounted = true
-			break
+		if v == "./lightrag/entity_types_game.yaml:"+promptTarget+":ro" {
+			return nil
 		}
 	}
-	if !mounted {
-		return fmt.Errorf("lightrag service must mount entity_types_game.yaml")
-	}
-	return nil
+	return fmt.Errorf("lightrag must mount the prompt read-only at %s", promptTarget)
 }
 
 func TestLightRAGEntityPromptAndComposeNegativeValidation(t *testing.T) {
@@ -254,18 +259,30 @@ entity_extraction_json_examples: ["not valid json"]
 		}
 	}
 
-	deprecatedCompose := `
+	const valid = `
 services:
   lightrag:
     environment:
-      ENTITY_TYPES: '["Game"]'
-      ENTITY_TYPE_PROMPT_FILE: /app/entity_types_game.yaml
+      ENTITY_TYPE_PROMPT_FILE: entity_types_game.yaml
       CHUNK_SIZE: "800"
       CHUNK_OVERLAP_SIZE: "80"
     volumes:
-      - ./lightrag/entity_types_game.yaml:/app/entity_types_game.yaml:ro
+      - ./lightrag/entity_types_game.yaml:/app/prompts/entity_type/entity_types_game.yaml:ro
 `
-	if err := validateComposeLightRAGEnv([]byte(deprecatedCompose)); err == nil {
-		t.Fatalf("expected validateComposeLightRAGEnv to reject deprecated ENTITY_TYPES")
+	if err := validateComposeLightRAGEnv([]byte(valid)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, from, to, want string }{
+		{"absolute path", "FILE: entity_types_game.yaml", "FILE: /app/entity_types_game.yaml", "ENTITY_TYPE_PROMPT_FILE"},
+		{"old mount", "/app/prompts/entity_type/", "/app/", "must mount"},
+		{"writable mount", ":ro", ":rw", "read-only"},
+		{"deprecated variable", "environment:", "environment:\n      ENTITY_TYPES: '[]'", "deprecated ENTITY_TYPES"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(valid, tc.from, tc.to, 1)
+			if err := validateComposeLightRAGEnv([]byte(raw)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want error containing %q, got %v", tc.want, err)
+			}
+		})
 	}
 }
