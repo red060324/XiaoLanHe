@@ -31,7 +31,42 @@ const api = vi.hoisted(() => ({
   listCommunityPosts: vi.fn(),
   setCommunityReaction: vi.fn(),
   updateCommunityComment: vi.fn(),
-  updateCommunityPost: vi.fn()
+  updateCommunityPost: vi.fn(),
+  getAssistantProfile: vi.fn().mockResolvedValue({
+    favoriteGenres: [],
+    preferredPlatforms: [],
+    defaultRegion: '',
+    preferredLanguages: [],
+    autoMemoryEnabled: false
+  }),
+  listAccountSessions: vi.fn().mockResolvedValue({ items: [] }),
+  watchAdminDenials: vi.fn(() => () => {}),
+  getAdminOpsOverview: vi.fn().mockResolvedValue({
+    window: '7d',
+    timezone: 'Asia/Shanghai',
+    rangeStart: '2026-12-18',
+    rangeEnd: '2026-12-24',
+    generatedAt: '2026-12-24T00:00:00+08:00',
+    summary: {
+      newUsers: 1,
+      postsCreated: 1,
+      uniquePostAuthors: 1,
+      commentsCreated: 0,
+      assistant: {
+        totalAnswers: 0,
+        trackedAnswers: 0,
+        untrackedAnswers: 0,
+        degradedAnswers: 0,
+        degradedRate: null,
+        coverage: 'empty'
+      }
+    },
+    stock: {
+      publishedPosts: 1,
+      publishedComments: 0
+    },
+    days: []
+  })
 }));
 
 vi.mock('./lib/api', () => api);
@@ -52,6 +87,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  history.replaceState(null, '', '/');
   vi.clearAllMocks();
 });
 
@@ -468,5 +504,79 @@ describe('App', () => {
     expect(await screen.findByText('参考来源（1）')).toBeInTheDocument();
     const link = screen.getByRole('link', { name: '引用 1：紫云山支线攻略' });
     expect(link).toHaveAttribute('href', 'https://www.gamersky.com/ziyun');
+  });
+
+  it('renders single ICP filing footer on regular views and hides it on immersive, edit, and admin views', async () => {
+    const adminUser = { id: '1', username: 'admin', displayName: '管理员', role: 'admin' as const };
+    const post = {
+      id: '99',
+      title: '管理员评测帖',
+      content: '正文内容',
+      author: adminUser,
+      status: 'published',
+      createdAt: '2026-12-24T00:00:00Z',
+      commentCount: 0,
+      reactionCounts: {},
+      viewerReactions: []
+    };
+    api.getMe.mockResolvedValue(adminUser);
+    api.listCommunityPosts.mockResolvedValue({ items: [post] });
+    api.getCommunityPost.mockResolvedValue(post);
+    api.listCommunityComments.mockResolvedValue({ items: [] });
+
+    function expectSingleIcpFooter() {
+      const footers = screen.getAllByRole('contentinfo', { name: '网站备案信息' });
+      expect(footers).toHaveLength(1);
+      const icpLink = within(footers[0]).getByRole('link', { name: '皖ICP备2026048849号-1' });
+      expect(icpLink).toHaveAttribute('href', 'https://beian.miit.gov.cn/');
+      expect(icpLink).toHaveAttribute('target', '_blank');
+      expect(icpLink).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+
+    function expectNoIcpFooter() {
+      expect(screen.queryByRole('contentinfo', { name: '网站备案信息' })).not.toBeInTheDocument();
+    }
+
+    render(<App />);
+    // Community list view
+    expect(await screen.findByText(post.title)).toBeInTheDocument();
+    expectSingleIcpFooter();
+
+    // Game discovery view
+    fireEvent.click(screen.getByRole('button', { name: '游戏库' }));
+    expect(screen.getByRole('heading', { name: '游戏库' })).toBeInTheDocument();
+    expectSingleIcpFooter();
+
+    // Account view (authenticated via account menu -> 个人中心)
+    fireEvent.click(screen.getByRole('button', { name: '个人中心', hidden: true }));
+    expectSingleIcpFooter();
+
+    // Full-screen assistant view -> hidden
+    fireEvent.click(screen.getByRole('button', { name: '游戏助手' }));
+    expectNoIcpFooter();
+
+    // Create-post view -> hidden
+    fireEvent.click(screen.getByRole('button', { name: '发布帖子' }));
+    expectNoIcpFooter();
+
+    // Back to community -> open post detail (footer visible) -> inline edit (footer hidden)
+    fireEvent.click(screen.getByRole('button', { name: '社区' }));
+    fireEvent.click(await screen.findByText(post.title));
+    const editBtn = await screen.findByRole('button', { name: '编辑' });
+    expectSingleIcpFooter();
+
+    fireEvent.click(editBtn);
+    expectNoIcpFooter();
+
+    // Enter /admin while in inline edit mode -> footer hidden in AdminWorkspace
+    fireEvent.click(screen.getByRole('button', { name: '管理后台', hidden: true }));
+    expect(await screen.findByRole('heading', { name: '管理后台' })).toBeInTheDocument();
+    expectNoIcpFooter();
+
+    // Exit /admin back to community -> editingCommunityPost must be reset so footer & FAB recover
+    fireEvent.click(screen.getAllByRole('button', { name: '返回小蓝盒' })[0]);
+    expect(await screen.findByRole('heading', { name: '玩家社区' })).toBeInTheDocument();
+    expectSingleIcpFooter();
+    expect(screen.getByLabelText('打开游戏助手')).toBeInTheDocument();
   });
 });

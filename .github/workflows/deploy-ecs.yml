@@ -25,6 +25,8 @@ jobs:
     name: Repository checks
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      should_deploy: ${{ steps.deploy-filter.outputs.should_deploy }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -59,12 +61,23 @@ jobs:
             *) exit 1 ;;
           esac
           make pr-check BASE_REF="$base"
+      - name: Detect whether release deploy is needed
+        id: deploy-filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BASE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          should_deploy="$(bash scripts/check-deploy-needed.sh)"
+          echo "should_deploy=${should_deploy}" >> "$GITHUB_OUTPUT"
 
   build-and-push:
     needs: verify
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.verify.outputs.should_deploy == 'true'))
     name: Build Docker Image & Push to Aliyun ACR
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -80,6 +93,7 @@ jobs:
           password: ${{ secrets.ACR_PASSWORD }}
 
       - name: Build and push image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -110,25 +124,55 @@ jobs:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
           IMAGE_TAG: ${{ github.sha }}
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.digest }}
         with:
           host: ${{ secrets.ECS_HOST }}
           username: ${{ secrets.ECS_USER }}
           key: ${{ secrets.ECS_SSH_KEY }}
-          envs: ACR_VPC_REGISTRY,ACR_REPO,ACR_USERNAME,ACR_PASSWORD,IMAGE_TAG
+          envs: ACR_VPC_REGISTRY,ACR_REPO,ACR_USERNAME,ACR_PASSWORD,IMAGE_TAG,IMAGE_DIGEST
           script_stop: true
           script: |
             set -euo pipefail
+            if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "ERROR: invalid IMAGE_DIGEST: ${IMAGE_DIGEST}" >&2
+              exit 1
+            fi
+            export XLH_APP_IMAGE="${ACR_VPC_REGISTRY}/${ACR_REPO}@${IMAGE_DIGEST}"
+            if [[ ! "$XLH_APP_IMAGE" =~ ^[^[:space:]]+@sha256:[a-f0-9]{64}$ ]]; then
+              echo "ERROR: invalid XLH_APP_IMAGE: ${XLH_APP_IMAGE}" >&2
+              exit 1
+            fi
             echo "$ACR_PASSWORD" | docker login --username="$ACR_USERNAME" --password-stdin "$ACR_VPC_REGISTRY"
-            export XLH_APP_IMAGE="${ACR_VPC_REGISTRY}/${ACR_REPO}:${IMAGE_TAG}"
-            cd /opt/xiaolanhe
+            cd "${XLH_DEPLOY_DIR:-/opt/xiaolanhe}"
             docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml pull xiaolanhe
-            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build xiaolanhe
-            for i in $(seq 1 20); do
+            expected="$(docker image inspect --format '{{.Id}}' "$XLH_APP_IMAGE")"
+            test -n "$expected"
+            docker tag "$XLH_APP_IMAGE" "${ACR_VPC_REGISTRY}/${ACR_REPO}:latest" || true
+            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build --no-deps xiaolanhe
+            healthy=0
+            for i in $(seq 1 "${XLH_HEALTH_ATTEMPTS:-20}"); do
               if curl -fsS http://127.0.0.1:8088/healthz >/dev/null 2>&1; then
-                echo "xiaolanhe is healthy!"
-                break
+                container="$(docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml ps --status running -q xiaolanhe || true)"
+                if [ -n "$container" ] && [ "$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)" = "$expected" ]; then
+                  healthy=1
+                  break
+                fi
               fi
-              sleep 1
+              sleep "${XLH_HEALTH_INTERVAL:-1}"
             done
-            curl -fsS http://127.0.0.1:8088/healthz
-            docker image prune -f --filter "until=72h" >/dev/null 2>&1 || true
+            if [ "$healthy" -ne 1 ]; then
+              echo "ERROR: xiaolanhe failed health or image verification (expected=${expected})" >&2
+              docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml logs --tail 50 xiaolanhe || true
+              exit 1
+            fi
+            echo "xiaolanhe is healthy (${expected})!"
+            while IFS= read -r img; do
+              if [ -n "$img" ]; then
+                docker rmi "$img" >/dev/null 2>&1 || true
+              fi
+            done < <(
+              docker images "${ACR_VPC_REGISTRY}/${ACR_REPO}" --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' \
+                | awk -v repo="${ACR_VPC_REGISTRY}/${ACR_REPO}" -v cur="$expected" \
+                    'index($1, repo ":") == 1 && $1 != repo ":<none>" && $2 != cur { print $1 }'
+            )
+            docker image prune -f >/dev/null 2>&1 || true

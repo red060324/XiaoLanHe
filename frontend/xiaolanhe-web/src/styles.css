@@ -4951,3 +4951,38 @@ a.citation-source-card:hover {
 }
 #account-menu button { display: block; text-align: left; width: 100%; }
 #account-menu button:hover, .admin-gate button:hover { background: #edf4ff; }
+
+.site-icp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 6px 16px calc(6px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid #e2e8f0;
+  background: rgba(248, 250, 252, 0.96);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow-x: auto;
+  z-index: 10;
+}
+
+.site-icp-link {
+  color: #64748b;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.site-icp-link:hover,
+.site-icp-link:focus-visible {
+  color: #334155;
+  text-decoration: underline;
+}
+
+.gpt-shell.has-site-footer .copilot-fab {
+  bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+}
+
+.gpt-shell.has-site-footer .page-stage {
+  padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+}

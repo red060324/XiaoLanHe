@@ -152,3 +152,11 @@ spec-archive:
 	@python3 -IB .agents/scripts/spec_quality.py archive
 workflow-test:
 	python3 -B -m unittest discover -s .agents/tests
+
+.PHONY: task-start branch-check branch-clean
+task-start:
+	@python3 -IB .agents/scripts/branches.py start
+branch-check:
+	@python3 -IB .agents/scripts/branches.py
+branch-clean:
+	@python3 -IB .agents/scripts/branches.py $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(WORKTREE)),--worktree)
