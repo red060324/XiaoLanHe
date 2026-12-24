@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,6 +53,54 @@ func (h *HTTP) Register(router *server.Hertz) {
 	write := router.Group("/api", httpauth.RequireOrigin(h.origin), httpauth.RequireRole(h.auth, auth.RoleAdmin))
 	write.POST("/knowledge/documents", h.create)
 	write.DELETE("/admin/knowledge/documents/:documentId", h.delete)
+
+	// Read-only URL fetch preview uses strict Origin checking AFTER RequireRole
+	// so unauthenticated callers receive 401 and missing/cross-origin callers receive 403.
+	preview := router.Group("/api/admin/knowledge", httpauth.RequireRole(h.auth, auth.RoleAdmin), requireStrictOrigin(h.origin))
+	preview.POST("/fetch-url", h.fetchURL)
+}
+
+func requireStrictOrigin(allowedOrigin string) app.HandlerFunc {
+	allowedOrigin = strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
+	return func(ctx context.Context, c *app.RequestContext) {
+		origin := strings.TrimRight(strings.TrimSpace(string(c.Request.Header.Peek("Origin"))), "/")
+		if origin == "" {
+			httpx.WriteError(c, consts.StatusForbidden, "forbidden", "origin header is required", nil)
+			c.Abort()
+			return
+		}
+		parsed, err := url.Parse(origin)
+		validScheme := err == nil && parsed != nil &&
+			(parsed.Scheme == "http" || parsed.Scheme == "https") &&
+			parsed.Host != "" &&
+			parsed.User == nil &&
+			parsed.Path == "" &&
+			parsed.RawQuery == "" &&
+			parsed.Fragment == ""
+		sameHost := validScheme && strings.EqualFold(parsed.Host, string(c.Host()))
+		allowedMatch := allowedOrigin != "" && strings.EqualFold(origin, allowedOrigin)
+		if !validScheme || (!allowedMatch && !sameHost) {
+			httpx.WriteError(c, consts.StatusForbidden, "forbidden", "origin is not allowed", nil)
+			c.Abort()
+			return
+		}
+		c.Next(ctx)
+	}
+}
+
+func (h *HTTP) fetchURL(ctx context.Context, c *app.RequestContext) {
+	var request knowledgepresenter.FetchURLRequest
+	if httpx.DecodeJSON(c.Request.Body(), 8192, &request) != nil {
+		h.writeError(ctx, c, "fetch_url", entity.ErrInvalidInput)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	page, err := h.service.FetchURL(ctx, principal, request.URL)
+	if err != nil {
+		h.writeError(ctx, c, "fetch_url", err)
+		return
+	}
+	c.JSON(consts.StatusOK, knowledgepresenter.PresentFetchedPage(page))
 }
 func (h *HTTP) create(ctx context.Context, c *app.RequestContext) {
 	var request knowledgepresenter.DocumentRequest

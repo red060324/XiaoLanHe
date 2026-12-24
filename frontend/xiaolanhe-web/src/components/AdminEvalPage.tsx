@@ -113,7 +113,7 @@ export default function AdminEvalPage() {
   const loadRuns = useCallback(async () => {
     setRunsLoading(true);
     try {
-      const res = await listAdminEvalRuns('', 30);
+      const res = await listAdminEvalRuns('', 50);
       setRuns(res.items ?? []);
       setLiveRunActive(Boolean(res.liveRunActive));
     } catch (e) {

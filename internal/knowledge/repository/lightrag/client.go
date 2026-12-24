@@ -1553,15 +1553,16 @@ func mapStatus(status int) error {
 }
 
 type rawDocument struct {
-	ID            string `json:"id"`
-	Status        string `json:"status"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
-	TrackID       string `json:"track_id"`
-	ErrorMsg      string `json:"error_msg"`
-	FilePath      string `json:"file_path"`
-	ContentLength int    `json:"content_length"`
-	ChunksCount   *int   `json:"chunks_count"`
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
+	TrackID        string `json:"track_id"`
+	ErrorMsg       string `json:"error_msg"`
+	FilePath       string `json:"file_path"`
+	ContentSummary string `json:"content_summary"`
+	ContentLength  int    `json:"content_length"`
+	ChunksCount    *int   `json:"chunks_count"`
 }
 type trackResponse struct {
 	TrackID       string         `json:"track_id"`
@@ -1608,7 +1609,25 @@ func managedDocuments(raw []rawDocument) ([]entity.Document, error) {
 			return nil, entity.ErrContract
 		}
 		seenIDs[item.ID], seenSources[source] = true, true
-		result = append(result, entity.Document{DocumentID: item.ID, SourceKey: source, Status: status, ContentLength: item.ContentLength, ChunksCount: chunks, CreatedAt: createdAt.UTC(), UpdatedAt: updatedAt.UTC(), FailureCode: safeFailureCode(item.ErrorMsg), TrackID: item.TrackID})
+		title, sourceType, envGameCode := entity.ParseEnvelopeMetadata(item.ContentSummary)
+		gameCode := entity.ExtractSourceGameCode(source)
+		if gameCode == "" {
+			gameCode = envGameCode
+		}
+		result = append(result, entity.Document{
+			DocumentID:    item.ID,
+			SourceKey:     source,
+			Status:        status,
+			Title:         title,
+			SourceType:    sourceType,
+			GameCode:      gameCode,
+			ContentLength: item.ContentLength,
+			ChunksCount:   chunks,
+			CreatedAt:     createdAt.UTC(),
+			UpdatedAt:     updatedAt.UTC(),
+			FailureCode:   safeFailureCode(item.ErrorMsg),
+			TrackID:       item.TrackID,
+		})
 	}
 	return result, nil
 }
@@ -1743,7 +1762,21 @@ func managedSource(value string) string {
 	if entity.IsManagedSource(value) {
 		return value
 	}
-	return ""
+	if !strings.Contains(value, "<SEP>") {
+		return ""
+	}
+	parts := strings.Split(value, "<SEP>")
+	valid := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if !entity.IsManagedSource(part) || seen[part] {
+			continue
+		}
+		seen[part] = true
+		valid = append(valid, part)
+	}
+	return strings.Join(valid, "<SEP>")
 }
 func stringValue(value any) string { text, _ := value.(string); return strings.TrimSpace(text) }
 func boundedOpaque(value string) string {

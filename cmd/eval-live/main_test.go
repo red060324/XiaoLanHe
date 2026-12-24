@@ -102,7 +102,7 @@ func TestSeedGoldenCasesIdempotencyAndConflictRace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first seed err=%v", err)
 	}
-	if s1.Total != 24 || s1.Created != 23 || s1.Skipped != 1 {
+	if s1.Total != 32 || s1.Created != 31 || s1.Skipped != 1 {
 		t.Fatalf("unexpected first seed summary: %+v", s1)
 	}
 
@@ -113,7 +113,7 @@ func TestSeedGoldenCasesIdempotencyAndConflictRace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second seed err=%v", err)
 	}
-	if s2.Created != 1 || s2.Skipped != 23 {
+	if s2.Created != 1 || s2.Skipped != 31 {
 		t.Fatalf("expected only missing golden-e2e-02 created on second seed, got %+v", s2)
 	}
 	if svc.cases[0].Title != "管理员定制标题" {
@@ -121,7 +121,7 @@ func TestSeedGoldenCasesIdempotencyAndConflictRace(t *testing.T) {
 	}
 
 	s3, err := seedGoldenCases(context.Background(), svc, defaults)
-	if err != nil || s3.Created != 0 || s3.Skipped != 24 {
+	if err != nil || s3.Created != 0 || s3.Skipped != 32 {
 		t.Fatalf("third seed must create 0, got %+v err=%v", s3, err)
 	}
 }
@@ -155,8 +155,8 @@ func TestPlanLiveBatchesGoldenAndSyntheticBoundaries(t *testing.T) {
 			t.Fatalf("normal batch %q mixed deepSearch cases", p.Label)
 		}
 	}
-	if total != 24 {
-		t.Fatalf("expected 24 total planned cases, got %d", total)
+	if total != 32 {
+		t.Fatalf("expected 32 total planned cases, got %d", total)
 	}
 
 	// 2. Synthetic boundary: 5 deepSearch=true + 14 normal assistant_e2e + 13 kb_recall
@@ -212,14 +212,14 @@ func TestExecuteEvalCLIFilterJudgeAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executeEvalCLI err=%v", err)
 	}
-	if report.Seed == nil || report.Seed.Created != 24 {
-		t.Fatalf("expected 24 seeded cases, got %+v", report.Seed)
+	if report.Seed == nil || report.Seed.Created != 32 {
+		t.Fatalf("expected 32 seeded cases, got %+v", report.Seed)
 	}
 	if report.Offline == nil || report.Offline.TotalCases != 70 {
 		t.Fatalf("expected offline run summary, got %+v", report.Offline)
 	}
-	if report.TotalLive != 4 || report.PassedLive != 4 || len(svc.liveReqs) != 1 {
-		t.Fatalf("expected only 4 kb_recall cases in 1 batch, got total=%d batches=%d", report.TotalLive, len(svc.liveReqs))
+	if report.TotalLive != 12 || report.PassedLive != 12 || len(svc.liveReqs) != 2 {
+		t.Fatalf("expected 12 kb_recall cases split into 2 batches (10+2), got total=%d batches=%d", report.TotalLive, len(svc.liveReqs))
 	}
 	if !svc.liveReqs[0].EnableJudge {
 		t.Fatalf("expected EnableJudge=true forwarded to RunLive")
@@ -246,6 +246,7 @@ func TestSyncGoldenCasesUpdatesOnlyGoldenInPlaceAndWorksStandalone(t *testing.T)
 		Input:    adminevalentity.EvalCaseInput{URL: "https://www.heishenhua.com/"},
 	})
 
+	svc.nextRunID = 14 // simulate existing baseline-v1 (1..7) + baseline-v2 (8..14) runs
 	report, err := executeEvalCLI(context.Background(), svc, cliOptions{
 		SyncGolden: true,
 		Label:      "sync-only",
@@ -253,8 +254,11 @@ func TestSyncGoldenCasesUpdatesOnlyGoldenInPlaceAndWorksStandalone(t *testing.T)
 	if err != nil {
 		t.Fatalf("standalone --sync-golden err=%v", err)
 	}
-	if report.Seed == nil || report.Seed.Total != 24 || report.Seed.Updated != 1 || report.Seed.Created != 23 {
+	if report.Seed == nil || report.Seed.Total != 32 || report.Seed.Updated != 1 || report.Seed.Created != 31 {
 		t.Fatalf("unexpected sync summary: %+v", report.Seed)
+	}
+	if svc.nextRunID != 14 {
+		t.Fatalf("standalone --sync-golden must never create or modify eval_run history, got nextRunID=%d", svc.nextRunID)
 	}
 	if len(svc.liveReqs) != 0 || report.Offline != nil {
 		t.Fatalf("standalone --sync-golden should not run live or offline eval")

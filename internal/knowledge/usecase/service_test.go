@@ -213,4 +213,40 @@ func TestServiceSearchGameCodeFilterAndExpansion(t *testing.T) {
 			t.Fatalf("expected unfiltered 2 items when GameCode empty, got %d", len(res.Items))
 		}
 	})
+
+	t.Run("global mode drops game-scoped entity/relationship without accompanying chunk via SourceKey", func(t *testing.T) {
+		eldenKey := "xlh-g-elden-ring-" + strings.Repeat("a", 64) + ".txt"
+		cpKey := "xlh-g-cyberpunk-2077-" + strings.Repeat("b", 64) + ".txt"
+		cpKey2 := "xlh-g-cyberpunk-2077-" + strings.Repeat("c", 64) + ".txt"
+		provider := &providerFake{
+			searchRes: &entity.SearchResult{
+				Provider: "lightrag",
+				Items: []entity.Evidence{
+					{Kind: "entity", SourceKey: eldenKey, Text: "玛莲妮亚是艾尔登法环Boss（无伴随chunk）"},
+					{Kind: "relationship", SourceKey: eldenKey, Text: "玛莲妮亚 -> 猩红腐败"},
+					{Kind: "relationship", SourceKey: cpKey + "<SEP>" + eldenKey, Text: "跨游戏合并边，必须拦截"},
+					{Kind: "entity", SourceKey: cpKey + "<SEP>" + cpKey2, Text: "黑客（Netrunner）同游戏跨文档合并实体，必须保留"},
+					{Kind: "chunk", SourceKey: cpKey, Text: "赛博朋克 2077 义体系统"},
+				},
+			},
+		}
+		svc := NewService(provider)
+		res, err := svc.Search(context.Background(), entity.SearchInput{
+			Query:    "赛博朋克2077 义体",
+			GameCode: "cyberpunk-2077",
+			Mode:     entity.ModeGlobal,
+			Limit:    5,
+		})
+		if err != nil {
+			t.Fatalf("Search err=%v", err)
+		}
+		if len(res.Items) != 2 {
+			t.Fatalf("expected 2 cyberpunk items and 0 elden-ring leaks, got %d: %+v", len(res.Items), res.Items)
+		}
+		for _, ev := range res.Items {
+			if strings.Contains(ev.SourceKey, "elden-ring") {
+				t.Fatalf("elden-ring entity/relation leaked in global mode: %+v", ev)
+			}
+		}
+	})
 }

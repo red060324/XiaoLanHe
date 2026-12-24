@@ -23,7 +23,7 @@ func main() {
 	var (
 		appIDsFlag       = flag.String("appids", "", "optional comma-separated Steam AppIDs overriding the default curated roster")
 		catalogOnly      = flag.Bool("catalog-only", false, "synchronize PostgreSQL game catalog only, skipping LightRAG knowledge ingestion")
-		withKnowledge    = flag.Bool("with-knowledge", true, "ingest structured guide and official patch-note documents into LightRAG for knowledge-tier games")
+		withKnowledge    = flag.Bool("with-knowledge", false, "ingest structured guide and official patch-note documents into LightRAG for knowledge-tier games (disabled by default to avoid polluting the game knowledge graph with Steam hardware specs)")
 		allKnowledge     = flag.Bool("all-knowledge", false, "ingest LightRAG documents for every selected AppID rather than only KnowledgeTier entries")
 		newsPerGame      = flag.Int("news-per-game", 1, "maximum official Steam announcements/patch notes to ingest per knowledge-tier game")
 		pace             = flag.Duration("pace", 1200*time.Millisecond, "polite delay between Steam API games")

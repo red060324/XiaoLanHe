@@ -160,4 +160,159 @@ func TestExpectedSkillExpectedErrorClassAndExpectNoDelta(t *testing.T) {
 			}
 		}
 	})
+
+	// 4. T3 catalog-backed citation exemption (strictly preserving U1 internal non-citation rule)
+	//    while still failing invalid citations or pure-web/non-catalog 0-citation answers.
+	t.Run("t3CatalogCitationExemptionAndGuardrails", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			out        AssistantEvalOutput
+			wantPassed bool
+		}{
+			{
+				name: "T3 with catalog hits and 0 external citations passes",
+				out: AssistantEvalOutput{
+					Text: "推荐《杀戮尖塔》¥22 与《吸血鬼幸存者》", Tier: "T3_PLANNING", SkillID: "recommend_games", Route: "EVIDENCE_ANSWER",
+					CitableEvidenceCount: 6, SourceCounts: map[string]int{"catalog": 6, "web": 6}, CitationCount: 0, ValidCitationCount: 0,
+				},
+				wantPassed: true,
+			},
+			{
+				name: "T3 with catalog hits but invalid citation still FAILS",
+				out: AssistantEvalOutput{
+					Text: "推荐《杀戮尖塔》[99]", Tier: "T3_PLANNING", SkillID: "recommend_games", Route: "EVIDENCE_ANSWER",
+					CitableEvidenceCount: 6, SourceCounts: map[string]int{"catalog": 6, "web": 6}, CitationCount: 1, ValidCitationCount: 0,
+				},
+				wantPassed: false,
+			},
+			{
+				name: "T3 with 0 catalog hits and 0 external citations FAILS",
+				out: AssistantEvalOutput{
+					Text: "推荐《杀戮尖塔》", Tier: "T3_PLANNING", SkillID: "recommend_games", Route: "EVIDENCE_ANSWER",
+					CitableEvidenceCount: 6, SourceCounts: map[string]int{"web": 6}, CitationCount: 0, ValidCitationCount: 0,
+				},
+				wantPassed: false,
+			},
+			{
+				name: "T2 research with web evidence and 0 citations FAILS",
+				out: AssistantEvalOutput{
+					Text: "Apex 赛季更新内容", Tier: "T2_RESEARCH", SkillID: "research_guide", Route: "EVIDENCE_ANSWER",
+					CitableEvidenceCount: 6, SourceCounts: map[string]int{"web": 6}, CitationCount: 0, ValidCitationCount: 0,
+				},
+				wantPassed: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := NewService(newMemEvalStore(), ServiceConfig{}).WithAssistantRunner(&expAssistantStub{out: tc.out})
+				run, err := svc.RunLive(ctx, 1, LiveRunRequest{
+					Mode: "single", CaseType: entity.CaseTypeAssistantE2E, Title: tc.name,
+					Input: entity.EvalCaseInput{Prompt: "推荐肉鸽"},
+				})
+				if err != nil || len(run.Items) != 1 || run.Items[0].Passed != tc.wantPassed {
+					t.Fatalf("%s: passed=%v want=%v metrics=%+v err=%v", tc.name, run.Items[0].Passed, tc.wantPassed, run.Items[0].Metrics, err)
+				}
+			})
+		}
+	})
+
+	// 5. RAGAS + GraphRAG kb_recall metrics: Attributes passthrough, entityRecall, crossGameLeakCount,
+	//    cleanlinessRate (zero-division safe), forbiddenHitCount, graphSignalCount.
+	t.Run("kbRecallRAGASMetricsAndBoundaries", func(t *testing.T) {
+		eldenKey := "xlh-g-elden-ring-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt"
+		cpKey := "xlh-g-cyberpunk-2077-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt"
+
+		// Clean graph hit where entity name lives only in Attributes["name"] and relation endpoint in Attributes["target"].
+		cleanKB := stubKBRunner{fn: func(context.Context, string, string, string, string, int) (KBSearchOutput, error) {
+			return KBSearchOutput{
+				Mode: "hybrid",
+				Items: []KBSearchItem{
+					{Kind: "entity", SourceKey: eldenKey, Text: "二阶段化为腐败女神", Attributes: map[string]string{"name": "玛莲妮亚（Malenia）"}},
+					{Kind: "relationship", SourceKey: eldenKey, Text: "一阶段招牌招式", Attributes: map[string]string{"source": "玛莲妮亚", "target": "水鸟乱舞"}},
+					{Kind: "chunk", SourceKey: eldenKey, Text: "可用仿身泪滴骨灰与冻伤流派克制"},
+				},
+				KindCounts:    map[string]int{"chunk": 1, "entity": 1, "relationship": 1},
+				UniqueSources: 1,
+			}, nil
+		}}
+		svc := NewService(newMemEvalStore(), ServiceConfig{}).WithKnowledgeRunner(cleanKB)
+		runOK, err := svc.RunLive(ctx, 1, LiveRunRequest{
+			Mode: "single", CaseType: entity.CaseTypeKBRecall, Title: "Elden Graph Hit",
+			Input: entity.EvalCaseInput{Prompt: "玛莲妮亚 水鸟乱舞 骨灰", KBMode: "hybrid", GameCode: "elden-ring", KBLimit: 5},
+			Expected: entity.EvalCaseExpected{
+				MinHits:           1,
+				ExpectedKeywords:  []string{"玛莲妮亚"},
+				ExpectedEntities:  []string{"玛莲妮亚", "水鸟乱舞", "仿身泪滴"},
+				ForbiddenKeywords: []string{"PUBG", "最低配置"},
+			},
+		})
+		if err != nil || !runOK.Items[0].Passed {
+			t.Fatalf("expected clean graph kb_recall PASS, got item=%+v err=%v", runOK.Items[0], err)
+		}
+		m := runOK.Items[0].Metrics
+		if m["entityRecall"] != 1.0 || m["crossGameLeakCount"] != 0 || m["cleanlinessRate"] != 1.0 || m["forbiddenHitCount"] != 0 || m["graphSignalCount"] != 2 {
+			t.Fatalf("unexpected RAGAS metrics: %+v", m)
+		}
+
+		// Cross-game leak fails even when keywords match.
+		leakKB := stubKBRunner{fn: func(context.Context, string, string, string, string, int) (KBSearchOutput, error) {
+			return KBSearchOutput{
+				Mode: "global",
+				Items: []KBSearchItem{
+					{Kind: "chunk", SourceKey: eldenKey, Text: "玛莲妮亚 水鸟乱舞 仿身泪滴"},
+					{Kind: "entity", SourceKey: cpKey, Text: "夜之城义体", Attributes: map[string]string{"name": "夜之城"}},
+				},
+				KindCounts: map[string]int{"chunk": 1, "entity": 1},
+			}, nil
+		}}
+		runLeak, _ := NewService(newMemEvalStore(), ServiceConfig{}).WithKnowledgeRunner(leakKB).RunLive(ctx, 1, LiveRunRequest{
+			Mode: "single", CaseType: entity.CaseTypeKBRecall, Title: "Cross-Game Leak",
+			Input:    entity.EvalCaseInput{Prompt: "玛莲妮亚", KBMode: "global", GameCode: "elden-ring"},
+			Expected: entity.EvalCaseExpected{MinHits: 1, ExpectedKeywords: []string{"玛莲妮亚"}, ExpectedEntities: []string{"玛莲妮亚"}},
+		})
+		if runLeak.Items[0].Passed || runLeak.Items[0].Metrics["crossGameLeakCount"] != 1 || runLeak.Items[0].Metrics["cleanlinessRate"] != 0.5 {
+			t.Fatalf("expected cross-game leak FAIL with leak=1 cleanliness=0.5, got %+v", runLeak.Items[0])
+		}
+
+		// Forbidden keyword hit fails.
+		forbidKB := stubKBRunner{fn: func(context.Context, string, string, string, string, int) (KBSearchOutput, error) {
+			return KBSearchOutput{
+				Mode:       "mix",
+				Items:      []KBSearchItem{{Kind: "chunk", SourceKey: eldenKey, Text: "玛莲妮亚 最低配置 Windows 10"}},
+				KindCounts: map[string]int{"chunk": 1},
+			}, nil
+		}}
+		runForbid, _ := NewService(newMemEvalStore(), ServiceConfig{}).WithKnowledgeRunner(forbidKB).RunLive(ctx, 1, LiveRunRequest{
+			Mode: "single", CaseType: entity.CaseTypeKBRecall, Title: "Forbidden Noise",
+			Input:    entity.EvalCaseInput{Prompt: "玛莲妮亚", KBMode: "mix", GameCode: "elden-ring"},
+			Expected: entity.EvalCaseExpected{MinHits: 1, ExpectedKeywords: []string{"玛莲妮亚"}, ForbiddenKeywords: []string{"最低配置"}},
+		})
+		if runForbid.Items[0].Passed || runForbid.Items[0].Metrics["forbiddenHitCount"] != 1 {
+			t.Fatalf("expected forbidden keyword hit FAIL, got %+v", runForbid.Items[0])
+		}
+
+		// Empty items & empty ExpectedEntities & empty GameCode: no NaN / div-by-zero panic.
+		emptyKB := stubKBRunner{fn: func(context.Context, string, string, string, string, int) (KBSearchOutput, error) {
+			return KBSearchOutput{Mode: "mix", Items: nil, KindCounts: map[string]int{}}, nil
+		}}
+		runEmpty, err := NewService(newMemEvalStore(), ServiceConfig{}).WithKnowledgeRunner(emptyKB).RunLive(ctx, 1, LiveRunRequest{
+			Mode: "single", CaseType: entity.CaseTypeKBRecall, Title: "Empty Hit Safe",
+			Input: entity.EvalCaseInput{Prompt: "测试", KBMode: "mix"},
+		})
+		if err != nil || runEmpty.Items[0].Passed || runEmpty.Items[0].Metrics["entityRecall"] != 1.0 || runEmpty.Items[0].Metrics["crossGameLeakCount"] != 0 || runEmpty.Items[0].Metrics["cleanlinessRate"] != 0.0 {
+			t.Fatalf("empty boundary metrics unexpected: %+v err=%v", runEmpty.Items[0], err)
+		}
+
+		// ValidateAndNormalizeExpected rejects oversized ExpectedEntities / ForbiddenKeywords.
+		tooMany := make([]string, entity.MaxExpectedKeywords+1)
+		for i := range tooMany {
+			tooMany[i] = "e"
+		}
+		if _, err := entity.ValidateAndNormalizeExpected(entity.EvalCaseExpected{ExpectedEntities: tooMany}); !errors.Is(err, entity.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput on oversized ExpectedEntities, got %v", err)
+		}
+		if _, err := entity.ValidateAndNormalizeExpected(entity.EvalCaseExpected{ForbiddenKeywords: tooMany}); !errors.Is(err, entity.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput on oversized ForbiddenKeywords, got %v", err)
+		}
+	})
 }

@@ -1,0 +1,113 @@
+entity_types_guidance: |
+  You are building a structured video game knowledge graph for XiaoLanHe (小蓝盒).
+  Classify each extracted entity strictly into one of the following 11 canonical types (if none fit, use `Other`):
+
+  - Content: Video games, DLCs, expansions, and major series titles (e.g., 黑神话：悟空（Black Myth: Wukong）, 艾尔登法环（Elden Ring）, 博德之门3（Baldur's Gate 3）)
+  - Creature: Bosses, enemies, monsters, demigods, yaoguai, and hostile factions' beasts (e.g., 玛莲妮亚（Malenia）, 虎先锋, 晦月魔君)
+  - Person: Playable protagonists, companions, NPCs, origin characters, legends, and notable creators (e.g., 天命人, 影心（Shadowheart）, 强尼·银手)
+  - Artifact: Weapons, armor, cyberware, spells' relics, charms, talismans, spirit ashes, cards, and key in-game items (e.g., 绣花针, 斯安威斯坦（Sandevistan）, 仿身泪滴)
+  - Method: Combat stances, skills, spells, builds, ashes of war, fighting styles, boons, and tactical strategies (e.g., 劈棍, 定身术, 水鸟乱舞, 黑客流派（Netrunner）)
+  - Concept: Core gameplay mechanics, status effects, rulesets, combat systems, and game-specific terminology (e.g., 猩红腐败, 破防识破, 回合制先攻, 护符槽)
+  - Location: In-game worlds, regions, maps, cities, dungeons, and chapters (e.g., 交界地, 夜之城（Night City）, 圣巢, 紫云山)
+  - Event: Story quests, boss phases, seasonal updates, and gameplay patch versions (e.g., 1.12平衡补丁, 猩红腐败二阶段, 破碎战争)
+  - Organization: In-game factions, guilds, corporations, deities' orders, and game studios (e.g., 荒坂公司（Arasaka）, 黄金律法, 拉瑞安工作室)
+  - Category: Playable classes, subclasses, archetypes, difficulty modes, and weapon/item classifications (e.g., 圣武士（Paladin）, 荣誉模式（Honour Mode）, 轻武器)
+  - Data: Meaningful in-game numeric thresholds, attribute requirements, cooldowns, phase HP triggers, and damage scaling rules
+
+  STRICT EXCLUSIONS (DO NOT extract these as entities or relationships):
+  - PC/Mac/Console hardware requirements or OS specs (e.g., Windows 10, Windows 11, GTX 1060, RTX 2060, AMD Ryzen, Intel Core, RAM, SSD, DirectX, 最低配置, 推荐配置, 系统配置要求, 64位处理器)
+  - Storefront platform boilerplate (e.g., Steam成就, Steam集换式卡牌, Steam云, 家庭共享, DualSense控制器, 支持语言列表)
+  - URLs, file paths, metadata headers, prices, discounts, sales, merchandise, art exhibitions, or keycaps (e.g., https://..., USD 59.99, Winter Sale, Keycap, Youtooz)
+
+  NAMING CONSISTENCY:
+  - Prefer concise canonical Simplified Chinese names (keeping official English names in parentheses only when present in the text) so bilingual references merge into one entity node.
+
+entity_extraction_examples:
+  - |
+    entity{tuple_delimiter}黑神话：悟空（Black Myth: Wukong）{tuple_delimiter}Content{tuple_delimiter}一款以中国神话与《西游记》为背景的动作角色扮演游戏，核心战斗围绕棍法、法术、精魄与法宝展开。
+    entity{tuple_delimiter}劈棍{tuple_delimiter}Method{tuple_delimiter}《黑神话：悟空》三种核心棍法之一，支持蓄力重击与切手技“识破”打断敌人攻势。
+    entity{tuple_delimiter}绣花针{tuple_delimiter}Artifact{tuple_delimiter}《黑神话：悟空》第四回紫云山击败晦月魔君后获得的法宝，可有效克制百眼魔君二阶段金光领域。
+    entity{tuple_delimiter}晦月魔君{tuple_delimiter}Creature{tuple_delimiter}《黑神话：悟空》紫云山隐藏区域最终 Boss，击败后掉落法宝绣花针。
+    entity{tuple_delimiter}紫云山{tuple_delimiter}Location{tuple_delimiter}《黑神话：悟空》第四回盘丝岭隐藏地图区域，栖息毒敌大王与晦月魔君。
+    relation{tuple_delimiter}黑神话：悟空（Black Myth: Wukong）{tuple_delimiter}劈棍{tuple_delimiter}战斗系统,棍法机制{tuple_delimiter}劈棍是《黑神话：悟空》的基础棍法体系之一，提供蓄力重击与识破反击能力。
+    relation{tuple_delimiter}晦月魔君{tuple_delimiter}紫云山{tuple_delimiter}Boss所在区域,隐藏地图{tuple_delimiter}晦月魔君位于第四回隐藏区域紫云山深处。
+    relation{tuple_delimiter}晦月魔君{tuple_delimiter}绣花针{tuple_delimiter}Boss掉落,法宝获取{tuple_delimiter}击败紫云山 Boss 晦月魔君后可获得关键法宝绣花针。
+    {completion_delimiter}
+  - |
+    entity{tuple_delimiter}艾尔登法环（Elden Ring）{tuple_delimiter}Content{tuple_delimiter}FromSoftware 开发的开放世界动作角色扮演游戏，背景设定在交界地。
+    entity{tuple_delimiter}玛莲妮亚（Malenia）{tuple_delimiter}Creature{tuple_delimiter}《艾尔登法环》圣树分支艾布雷菲尔的可选追忆 Boss，一阶段善用水鸟乱舞，二阶段化为腐败女神并附加猩红腐败。
+    entity{tuple_delimiter}水鸟乱舞{tuple_delimiter}Method{tuple_delimiter}玛莲妮亚的招牌三段高速斩击招式，可通过冻伤罐打断或翻滚/猎犬步法躲避。
+    entity{tuple_delimiter}猩红腐败{tuple_delimiter}Concept{tuple_delimiter}《艾尔登法环》中的持续高额掉血异常状态，玛莲妮亚二阶段攻击会累积该状态。
+    relation{tuple_delimiter}玛莲妮亚（Malenia）{tuple_delimiter}水鸟乱舞{tuple_delimiter}Boss招式,核心威胁{tuple_delimiter}玛莲妮亚在战斗中会释放高速连斩水鸟乱舞，且命中玩家会回复自身生命值。
+    relation{tuple_delimiter}玛莲妮亚（Malenia）{tuple_delimiter}猩红腐败{tuple_delimiter}异常状态,二阶段机制{tuple_delimiter}玛莲妮亚进入二阶段腐败女神形态后，其攻击与猩红艾奥尼亚会施加猩红腐败。
+    {completion_delimiter}
+
+entity_extraction_json_examples:
+  - |
+    {
+      "entities": [
+        {
+          "name": "博德之门3（Baldur's Gate 3）",
+          "type": "Content",
+          "description": "拉瑞安工作室基于龙与地下城 5E 规则开发的回合制角色扮演游戏。"
+        },
+        {
+          "name": "圣武士（Paladin）",
+          "type": "Category",
+          "description": "《博德之门3》中的可选职业，擅长重甲近战、神圣惩击爆发与团队光环支援。"
+        },
+        {
+          "name": "荣誉模式（Honour Mode）",
+          "type": "Category",
+          "description": "《博德之门3》最高难度模式，采用单存档机制并为 Boss 增加传奇动作。"
+        }
+      ],
+      "relationships": [
+        {
+          "source": "博德之门3（Baldur's Gate 3）",
+          "target": "圣武士（Paladin）",
+          "keywords": "可选职业,职业体系",
+          "description": "圣武士是《博德之门3》核心可选职业之一，支持与其他施法职业兼职构筑。"
+        },
+        {
+          "source": "博德之门3（Baldur's Gate 3）",
+          "target": "荣誉模式（Honour Mode）",
+          "keywords": "难度模式,传奇动作",
+          "description": "荣誉模式为《博德之门3》引入单存档限制与 Boss 传奇动作机制。"
+        }
+      ]
+    }
+  - |
+    {
+      "entities": [
+        {
+          "name": "赛博朋克 2077（Cyberpunk 2077）",
+          "type": "Content",
+          "description": "以夜之城为舞台的开放世界动作角色扮演游戏，核心成长围绕义体改造与技能专长。"
+        },
+        {
+          "name": "黑客流派（Netrunner）",
+          "type": "Method",
+          "description": "依托网络接入仓与快速破解在远程瘫痪敌人、引爆义体或散布义体过热的战斗流派。"
+        },
+        {
+          "name": "斯安威斯坦（Sandevistan）",
+          "type": "Artifact",
+          "description": "操作系统槽位核心义体，启动后大幅减缓时间流速，与网络接入仓互斥。"
+        }
+      ],
+      "relationships": [
+        {
+          "source": "赛博朋克 2077（Cyberpunk 2077）",
+          "target": "黑客流派（Netrunner）",
+          "keywords": "战斗流派,快速破解",
+          "description": "黑客流派是《赛博朋克 2077》中依靠智力属性与快速破解作战的主要构筑方向。"
+        },
+        {
+          "source": "黑客流派（Netrunner）",
+          "target": "斯安威斯坦（Sandevistan）",
+          "keywords": "义体互斥,流派构筑",
+          "description": "黑客流派需要装配网络接入仓，与占据同一操作系统槽位的斯安威斯坦互斥。"
+        }
+      ]
+    }

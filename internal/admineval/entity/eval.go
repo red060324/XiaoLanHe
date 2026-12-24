@@ -251,6 +251,8 @@ type EvalCaseExpected struct {
 	ExpectedErrorClass string   `json:"expectedErrorClass,omitempty"`
 	ExpectNoDelta      bool     `json:"expectNoDelta,omitempty"`
 	ExpectedKeywords   []string `json:"expectedKeywords,omitempty"`
+	ExpectedEntities   []string `json:"expectedEntities,omitempty"`
+	ForbiddenKeywords  []string `json:"forbiddenKeywords,omitempty"`
 	MinHits            int      `json:"minHits,omitempty"`
 	MinChars           int      `json:"minChars,omitempty"`
 	ExpectedGenres     []string `json:"expectedGenres,omitempty"`
@@ -374,6 +376,12 @@ func ValidateAndNormalizeExpected(exp EvalCaseExpected) (EvalCaseExpected, error
 	}
 	var err error
 	if exp.ExpectedKeywords, err = NormalizeStringList(exp.ExpectedKeywords, MaxExpectedKeywords, MaxKeywordRunes); err != nil {
+		return EvalCaseExpected{}, err
+	}
+	if exp.ExpectedEntities, err = NormalizeStringList(exp.ExpectedEntities, MaxExpectedKeywords, MaxKeywordRunes); err != nil {
+		return EvalCaseExpected{}, err
+	}
+	if exp.ForbiddenKeywords, err = NormalizeStringList(exp.ForbiddenKeywords, MaxExpectedKeywords, MaxKeywordRunes); err != nil {
 		return EvalCaseExpected{}, err
 	}
 	if exp.ExpectedGenres, err = NormalizeStringList(exp.ExpectedGenres, 10, MaxKeywordRunes); err != nil {

@@ -48,6 +48,7 @@ import (
 	flashsale "github.com/red060324/XiaoLanHe/internal/flashsale/usecase"
 	knowledgeentry "github.com/red060324/XiaoLanHe/internal/knowledge/entry"
 	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
+	knowledgewebfetch "github.com/red060324/XiaoLanHe/internal/knowledge/repository/webfetch"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	orderentry "github.com/red060324/XiaoLanHe/internal/order/entry"
 	order "github.com/red060324/XiaoLanHe/internal/order/usecase"
@@ -333,6 +334,7 @@ func main() {
 		WebEnabled:         cfg.SearchEnabled,
 	}
 	webPageFetchAdapter := assistantagent.NewWebPageFetchAdapter(chainFetcher)
+	knowledgeService.WithURLFetcher(knowledgewebfetch.NewFetcher(chainFetcher))
 	deepSearchFallback := assistantuc.NewDeepSearchExecutor(
 		deepSearchNodes,
 		deepSearchNodes,

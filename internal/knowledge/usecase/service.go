@@ -28,9 +28,35 @@ type GraphProvider interface {
 	Graph(context.Context, entity.GraphInput) (entity.GraphSnapshot, error)
 }
 
-type Service struct{ provider Provider }
+type URLFetcher interface {
+	FetchDraft(ctx context.Context, rawURL string) (entity.FetchedPage, error)
+}
+
+type Service struct {
+	provider   Provider
+	urlFetcher URLFetcher
+}
 
 func NewService(provider Provider) *Service { return &Service{provider: provider} }
+
+func (s *Service) WithURLFetcher(fetcher URLFetcher) *Service {
+	s.urlFetcher = fetcher
+	return s
+}
+
+func (s *Service) FetchURL(ctx context.Context, principal auth.Principal, rawURL string) (entity.FetchedPage, error) {
+	if err := authorizeAdmin(principal); err != nil {
+		return entity.FetchedPage{}, err
+	}
+	if s.urlFetcher == nil {
+		return entity.FetchedPage{}, entity.ErrUnavailable
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || len(rawURL) > 2048 {
+		return entity.FetchedPage{}, entity.ErrInvalidInput
+	}
+	return s.urlFetcher.FetchDraft(ctx, rawURL)
+}
 
 func (s *Service) Ready(ctx context.Context) error {
 	_, err := s.provider.Health(ctx)
@@ -70,9 +96,10 @@ func (s *Service) Search(ctx context.Context, in entity.SearchInput) (entity.Sea
 	return result, nil
 }
 
-// filterEvidenceByGameCode performs a 2-pass envelope header + SourceKey filter
-// so LightRAG chunks, continuation chunks, entities, and relationships tagged
-// with a different Game-Code never contaminate a game-scoped retrieval.
+// filterEvidenceByGameCode performs a source-key-first + 2-pass envelope header
+// filter so LightRAG chunks, continuation chunks, entities, and relationships
+// belonging to a different Game-Code never contaminate a game-scoped retrieval,
+// even in global/hybrid mode without accompanying chunks.
 func filterEvidenceByGameCode(items []entity.Evidence, wantGameCode string, limit int) []entity.Evidence {
 	want := strings.ToLower(strings.TrimSpace(wantGameCode))
 	if want == "" || len(items) == 0 {
@@ -84,10 +111,21 @@ func filterEvidenceByGameCode(items []entity.Evidence, wantGameCode string, limi
 	matchedSources := make(map[string]bool)
 	conflictSources := make(map[string]bool)
 	itemCodes := make([]string, len(items))
+	itemSourceConflicts := make([]bool, len(items))
 	for i, ev := range items {
-		code := extractEnvelopeGameCode(ev.Text)
-		itemCodes[i] = code
 		sk := strings.ToLower(strings.TrimSpace(ev.SourceKey))
+		if entity.SourceKeyConflictsGame(ev.SourceKey, want) {
+			itemSourceConflicts[i] = true
+			if sk != "" {
+				conflictSources[sk] = true
+			}
+			continue
+		}
+		code := entity.ExtractSourceGameCode(ev.SourceKey)
+		if code == "" {
+			code = extractEnvelopeGameCode(ev.Text)
+		}
+		itemCodes[i] = code
 		if code == "" || sk == "" {
 			continue
 		}
@@ -101,6 +139,9 @@ func filterEvidenceByGameCode(items []entity.Evidence, wantGameCode string, limi
 	matched := make([]entity.Evidence, 0, len(items))
 	neutral := make([]entity.Evidence, 0, len(items))
 	for i, ev := range items {
+		if itemSourceConflicts[i] {
+			continue
+		}
 		code := itemCodes[i]
 		sk := strings.ToLower(strings.TrimSpace(ev.SourceKey))
 		if code != "" && code != want {
