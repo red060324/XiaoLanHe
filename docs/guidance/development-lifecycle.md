@@ -79,6 +79,35 @@ After approval:
 Do not add production fixtures, test-only branches, fake provider responses or
 temporary credentials to make an online check pass.
 
+### Local Branch Lifecycle Helpers
+
+XiaoLanHe provides safe local branch helpers adapted to `red060324/XiaoLanHe`
+and `master` (implemented in `.agents/scripts/branches.py`):
+
+- `make task-start BRANCH=feat/example`: fetches `origin/master`, checks a clean
+  working tree and all worktrees, creates and switches to the new standard task
+  branch (`feat/`, `fix/`, `chore/`, `docs/`, `refactor/`), and automatically
+  cleans idle local standard task branches that pass strict same-repo merged PR
+  verification (remote branch deleted, single merged PR to `master`, matching
+  `head.sha`, and no conflicting worktree).
+- `make branch-check`: read-only refresh and preview of local branches, merge
+  proof status, and worktree occupancy.
+- `make branch-clean BRANCH=feat/example [TIP=<40-char SHA> APPLY=1] [WORKTREE=1]`:
+  defaults to preview mode; requires the exact 40-character `TIP` and `APPLY=1`
+  to compare-and-delete.
+
+Operational prerequisites and safety boundaries:
+
+- **GitHub CLI auth**: PR verification uses `gh api`; run `gh auth status`
+  (or `gh auth login`) before using these targets.
+- **Multi-worktree rule**: run `make task-start` and `make branch-clean APPLY=1`
+  from a clean `master` main worktree. Running `branch-clean APPLY=1` from a
+  secondary worktree or dirty tree is safely rejected without deleting refs.
+- **Personal / non-standard branches**: branches outside `feat/`, `fix/`,
+  `chore/`, `docs/`, `refactor/` (such as `red060324/*`) and `master` are never
+  auto-deleted by `task-start` or `branch-clean`. After verifying merge status,
+  remove personal branches manually with `git branch -d <branch>`.
+
 ## 4. Verification
 
 Follow `local-verification.md`.

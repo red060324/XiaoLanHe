@@ -152,7 +152,7 @@ services:
       lightrag:
         condition: service_healthy
     ports:
-      - "${XLH_HTTP_PORT:-80}:8088"
+      - "${XLH_HTTP_BIND:-127.0.0.1}:${XLH_HTTP_PORT:-8088}:8088"
     environment:
       XLH_ENV: docker
       PORT: "8088"

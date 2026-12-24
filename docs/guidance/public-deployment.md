@@ -43,7 +43,7 @@ a shared 2 vCPU / 2 GiB ECS node:
 | `redis` | `redis:7.4-alpine` with password auth and AOF | `96m` | Internal Compose network only |
 | `lightrag` | Official LightRAG 1.5.7 (`deploy/lightrag/Dockerfile.ecs`) backed by PG `lightrag` DB | `512m` | Loopback only (`127.0.0.1:9621`) + internal Compose network |
 | `searxng` | Self-hosted `searxng/searxng` fallback search engine | `256m` | Internal Compose network only |
-| `xiaolanhe` | Go monolith + embedded React SPA | `192m` | Public HTTP (`XLH_HTTP_PORT`, Compose default `:80` -> container `:8088`; `deploy/ecs-2g.env.example` sets `8088`) |
+| `xiaolanhe` | Go monolith + embedded React SPA | `192m` | Loopback only (`${XLH_HTTP_BIND:-127.0.0.1}:${XLH_HTTP_PORT:-8088}` -> container `:8088`), reverse-proxied by host `/opt/gateway/` Caddy |
 
 ### Bootstrap & Environment Setup
 
@@ -52,10 +52,15 @@ a shared 2 vCPU / 2 GiB ECS node:
    high-entropy credentials (`XLH_POSTGRES_PASSWORD`, `XLH_REDIS_PASSWORD`,
    `XLH_LIGHTRAG_API_KEY` >= 32 chars, DashScope and Tavily keys). Never commit
    `deploy/ecs-2g.env`.
-2. Start or update the stack:
+2. Start or update the stack (always include `-p deploy` to match the CI/CD project name and avoid duplicate containers):
 
 ```bash
-docker compose --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --build
+# Initial bootstrap on a fresh host
+docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --build
+
+# Production app-only restart or Compose port-binding sync (no local build on 2G ECS)
+XLH_APP_IMAGE=crpi-80dvxw9gjxwditzc-vpc.cn-hangzhou.personal.cr.aliyuncs.com/red-1/xiaolanhe:latest \
+  docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build --no-deps xiaolanhe
 ```
 
 3. Verify readiness and resource bounds without printing environment secrets:
@@ -74,17 +79,31 @@ curl -fsS http://127.0.0.1:8088/readyz
 - **Pull Requests**: runs `Repository checks` (`make pr-check BASE_REF=...`)
   only; no deployment credentials are exposed.
 - **Push to `master` (or manual `workflow_dispatch` on `master`)**: runs
-  `Repository checks` -> builds and pushes the immutable commit-SHA image to
-  Aliyun ACR -> pulls from VPC ACR on the Hangzhou ECS host and recreates
-  `xiaolanhe` while leaving stateful containers untouched.
+  `Repository checks` (`verify`) and evaluates `scripts/check-deploy-needed.sh`
+  (`should_deploy`). Docs/Spec-only pushes stop after `verify`; runtime, build,
+  Compose, or workflow changes (and any `workflow_dispatch`) proceed to build
+  and push the immutable image to Aliyun ACR -> pull by `@sha256` digest from
+  VPC ACR on the Hangzhou ECS host -> recreate `xiaolanhe` with
+  `--no-build --no-deps` while keeping `deploy/ecs-2g.env` strictly read-only
+  and leaving stateful containers untouched -> verify `/healthz` and running
+  container `.Image == expected` -> prune only stale `xiaolanhe` tags and
+  dangling layers.
 
 ### Domain, HTTPS & Cookie Security
 
-- During IP-only operation (before ICP filing / TLS termination), `XLH_HTTP_PORT=8088`,
-  `XLH_PUBLIC_ORIGIN=http://<ECS_IP>:8088`, and `XLH_COOKIE_SECURE=false` are used.
-- Once a custom domain and reverse-proxy TLS termination (e.g. Caddy/Nginx on
-  `:443`) are configured, update `XLH_PUBLIC_ORIGIN=https://<domain>` and set
-  `XLH_COOKIE_SECURE=true`.
+- In production on the shared Hangzhou ECS, TLS termination and `:80/:443`
+  ingress are managed by the independent host gateway under `/opt/gateway/`
+  (Caddy, shared with KiraStream; do not embed Caddy into
+  `deploy/docker-compose.ecs-2g.yml` and do not modify `/opt/gateway/` or
+  KiraStream `:8080` from XiaoLanHe deployments).
+- `bluebox.redverse.top` proxies to `127.0.0.1:8088` (`flush_interval -1` for
+  SSE streaming). XiaoLanHe binds to loopback by default
+  (`XLH_HTTP_BIND=127.0.0.1`, `XLH_HTTP_PORT=8088`), with
+  `XLH_PUBLIC_ORIGIN=https://bluebox.redverse.top` and `XLH_COOKIE_SECURE=true`,
+  while public TCP `8088` remains closed in the ECS security group.
+- Only during local/pre-TLS IP-only operation should `XLH_HTTP_BIND=0.0.0.0`,
+  `XLH_PUBLIC_ORIGIN=http://<HOST_IP>:8088`, and `XLH_COOKIE_SECURE=false` be
+  set explicitly.
 - Keep `XLH_METRICS_TOKEN` unset unless scraping `GET /metrics` from a trusted
   private collector over an authenticated channel (`Authorization: Bearer <token>`).
 - Optional external OTLP export (`XLH_OTEL_ENABLED=true`,
@@ -110,10 +129,18 @@ schema migrations (`schema_migrations`), row counts, and LightRAG `/health`.
 ### Application Rollback
 
 All database migrations in `migrations/postgres/` are designed to be backward
-compatible across adjacent application releases. To roll back the `xiaolanhe`
-service to a prior commit SHA image tag without disturbing stateful volumes,
-re-pin the image tag in the ECS deployment and recreate `xiaolanhe`, then
-re-verify `/healthz` and `/readyz`.
+compatible across adjacent application releases. Because `deploy-ecs.yml` keeps
+`deploy/ecs-2g.env` strictly read-only, roll back `xiaolanhe` to a prior
+commit-SHA tag or immutable `@sha256` digest without disturbing stateful volumes
+by explicitly pulling from VPC ACR and recreating with `-p deploy --no-build --no-deps`:
+
+```bash
+export XLH_APP_IMAGE="crpi-80dvxw9gjxwditzc-vpc.cn-hangzhou.personal.cr.aliyuncs.com/red-1/xiaolanhe:<PREVIOUS_SHA_OR_DIGEST>"
+docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml pull xiaolanhe
+docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build --no-deps xiaolanhe
+curl -fsS http://127.0.0.1:8088/healthz
+curl -fsS http://127.0.0.1:8088/readyz
+```
 
 ## Optional Local Integration Profiles
 

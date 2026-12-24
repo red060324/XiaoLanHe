@@ -151,13 +151,14 @@ export default function App() {
   const commerceKeysOwnerRef = useRef<User['id'] | null>(null);
 
   function enterAdmin(page: AdminPage, game = '') {
-    accountMenu.current?.hidePopover();
+    accountMenu.current?.hidePopover?.();
     if (admin?.page === page && admin.game === game) return;
     authStateVersionRef.current++;
     const sourceGame = admin ? history.state?.sourceGame : game;
     if (!admin) history.replaceState({ sourceGame }, '', location.href);
     history.pushState({ sourceGame }, '', adminPath(page, game));
     setDrawerOpen(false);
+    setEditingCommunityPost(false);
     setAdmin({ page, game });
   }
 
@@ -165,6 +166,7 @@ export default function App() {
     const slug = history.state?.sourceGame;
     setAdmin(null);
     setDrawerOpen(false);
+    setEditingCommunityPost(false);
     if (typeof slug === 'string' && slug) {
       navigate('discover');
       setSelectedGame(null);
@@ -195,7 +197,7 @@ export default function App() {
   }, []);
 
   function navigate(nextView: View) {
-    accountMenu.current?.hidePopover();
+    accountMenu.current?.hidePopover?.();
     if (nextView !== 'account') loginTarget.current = null;
     if (history.state?.sourceGame) history.replaceState(null, '', '/');
     if (nextView !== 'account') resumeComposer.current = false;
@@ -835,8 +837,11 @@ export default function App() {
     );
   }
 
+  const showSiteFooter =
+    (view === 'community' && !editingCommunityPost) || view === 'discover' || view === 'account';
+
   return (
-    <div className={`gpt-shell ${view === 'assistant' ? 'assistant-view' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+    <div className={`gpt-shell ${view === 'assistant' ? 'assistant-view' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${showSiteFooter ? 'has-site-footer' : ''}`}>
       <header className="topbar">
         <div className="topbar-inner">
           <button className="portal-brand" type="button" aria-label="小蓝盒首页" onClick={() => navigate('community')}>
@@ -1224,6 +1229,19 @@ export default function App() {
               />
             )}
           </section>
+        ) : null}
+
+        {showSiteFooter ? (
+          <footer className="site-icp-footer" aria-label="网站备案信息">
+            <a
+              className="site-icp-link"
+              href="https://beian.miit.gov.cn/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              皖ICP备2026048849号-1
+            </a>
+          </footer>
         ) : null}
       </main>
 
