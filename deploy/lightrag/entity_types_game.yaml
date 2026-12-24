@@ -1,5 +1,5 @@
 entity_types_guidance: |
-  You are building a structured video game knowledge graph for XiaoLanHe (小蓝盒).
+  You are building a structured video game knowledge graph.
   Classify each extracted entity strictly into one of the following 11 canonical types (if none fit, use `Other`):
 
   - Content: Video games, DLCs, expansions, and major series titles (e.g., 黑神话：悟空（Black Myth: Wukong）, 艾尔登法环（Elden Ring）, 博德之门3（Baldur's Gate 3）)
@@ -15,12 +15,14 @@ entity_types_guidance: |
   - Data: Meaningful in-game numeric thresholds, attribute requirements, cooldowns, phase HP triggers, and damage scaling rules
 
   STRICT EXCLUSIONS (DO NOT extract these as entities or relationships):
+  - Document ingestion envelope headers, platform/product names, or internal metadata tokens (e.g., XiaoLanHe-Knowledge-v1, XiaoLanHe, 小蓝盒, Source-Type, Game-Code, Region-Code, Patch-Version)
   - PC/Mac/Console hardware requirements or OS specs (e.g., Windows 10, Windows 11, GTX 1060, RTX 2060, AMD Ryzen, Intel Core, RAM, SSD, DirectX, 最低配置, 推荐配置, 系统配置要求, 64位处理器)
   - Storefront platform boilerplate (e.g., Steam成就, Steam集换式卡牌, Steam云, 家庭共享, DualSense控制器, 支持语言列表)
   - URLs, file paths, metadata headers, prices, discounts, sales, merchandise, art exhibitions, or keycaps (e.g., https://..., USD 59.99, Winter Sale, Keycap, Youtooz)
 
   NAMING CONSISTENCY:
-  - Prefer concise canonical Simplified Chinese names (keeping official English names in parentheses only when present in the text) so bilingual references merge into one entity node.
+  - Always reuse the exact same canonical Simplified Chinese name for the same entity across all chunks so references merge cleanly into one node.
+  - Append at most one shortest official English name in parentheses only when needed for disambiguation; do not add honorifics, plural suffixes, truncated ellipses, or alternate translations, and never substitute a platform or product name for a game title.
 
 entity_extraction_examples:
   - |
@@ -81,7 +83,7 @@ entity_extraction_json_examples:
     {
       "entities": [
         {
-          "name": "赛博朋克 2077（Cyberpunk 2077）",
+          "name": "赛博朋克2077（Cyberpunk 2077）",
           "type": "Content",
           "description": "以夜之城为舞台的开放世界动作角色扮演游戏，核心成长围绕义体改造与技能专长。"
         },
@@ -98,10 +100,10 @@ entity_extraction_json_examples:
       ],
       "relationships": [
         {
-          "source": "赛博朋克 2077（Cyberpunk 2077）",
+          "source": "赛博朋克2077（Cyberpunk 2077）",
           "target": "黑客流派（Netrunner）",
           "keywords": "战斗流派,快速破解",
-          "description": "黑客流派是《赛博朋克 2077》中依靠智力属性与快速破解作战的主要构筑方向。"
+          "description": "黑客流派是《赛博朋克2077》中依靠智力属性与快速破解作战的主要构筑方向。"
         },
         {
           "source": "黑客流派（Netrunner）",
