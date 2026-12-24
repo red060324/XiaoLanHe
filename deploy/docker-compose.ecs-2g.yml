@@ -110,7 +110,7 @@ services:
       EMBEDDING_DIM: ${XLH_LIGHTRAG_EMBEDDING_DIM:-1024}
       EMBEDDING_SEND_DIM: ${XLH_LIGHTRAG_EMBEDDING_SEND_DIM:-false}
       SUMMARY_LANGUAGE: ${XLH_LIGHTRAG_SUMMARY_LANGUAGE:-Simplified Chinese}
-      ENTITY_TYPE_PROMPT_FILE: /app/entity_types_game.yaml
+      ENTITY_TYPE_PROMPT_FILE: entity_types_game.yaml
       CHUNK_SIZE: ${XLH_LIGHTRAG_CHUNK_SIZE:-800}
       CHUNK_OVERLAP_SIZE: ${XLH_LIGHTRAG_CHUNK_OVERLAP_SIZE:-80}
       MAX_GLEANING: ${XLH_LIGHTRAG_MAX_GLEANING:-0}
@@ -120,7 +120,7 @@ services:
       MAX_PARALLEL_INSERT: "1"
     volumes:
       - xlh-lightrag-data:/app/data/rag_storage
-      - ./lightrag/entity_types_game.yaml:/app/entity_types_game.yaml:ro
+      - ./lightrag/entity_types_game.yaml:/app/prompts/entity_type/entity_types_game.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9621/health', timeout=3)\""]
       interval: 10s
