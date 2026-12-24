@@ -1,0 +1,222 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "game": "black-myth-wukong",
+      "names": [
+        "劈棍",
+        "劈棍(Smash Stance)",
+        "劈棍(Splitting Staff)"
+      ],
+      "merges": [
+        {
+          "target": "劈棍",
+          "sources": [
+            "劈棍(Smash Stance)",
+            "劈棍(Splitting Staff)"
+          ]
+        }
+      ],
+      "reason": "同一核心棍法的不同英文译名"
+    },
+    {
+      "game": "baldurs-gate-3",
+      "names": [
+        "战争领域牧师(War Cleric)",
+        "战争领域牧师(War Domain Cleric)"
+      ],
+      "merges": [
+        {
+          "target": "战争领域牧师(War Cleric)",
+          "sources": [
+            "战争领域牧师(War Domain Cleric)"
+          ]
+        }
+      ],
+      "reason": "同一牧师子职简称与全称"
+    },
+    {
+      "game": "baldurs-gate-3",
+      "names": [
+        "护甲等级(AC)",
+        "护甲等级(Armour Class, AC)"
+      ],
+      "merges": [
+        {
+          "target": "护甲等级(AC)",
+          "sources": [
+            "护甲等级(Armour Class, AC)"
+          ]
+        }
+      ],
+      "reason": "同一防御数值缩写与全称"
+    },
+    {
+      "game": "elden-ring",
+      "names": [
+        "普通骨灰(Ashes)",
+        "普通骨灰(Common Ashes)"
+      ],
+      "merges": [
+        {
+          "target": "普通骨灰(Ashes)",
+          "sources": [
+            "普通骨灰(Common Ashes)"
+          ]
+        }
+      ],
+      "reason": "同一基础骨灰分类简称与全称"
+    },
+    {
+      "game": "hollow-knight",
+      "names": [
+        "护符槽",
+        "护符槽(Charm Notch)",
+        "护符槽(Notches)"
+      ],
+      "merges": [
+        {
+          "target": "护符槽",
+          "sources": [
+            "护符槽(Notches)"
+          ]
+        }
+      ],
+      "reason": "护符槽与 Notches 均指装备容量机制；Charm Notch 为扩展道具，保持分开"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "消耗",
+        "消耗(Consume)",
+        "消耗(Exhaust)"
+      ],
+      "merges": [
+        {
+          "target": "消耗",
+          "sources": [
+            "消耗(Exhaust)"
+          ]
+        }
+      ],
+      "reason": "消耗与 Exhaust 均指移出战斗机制；Consume 为故障机器人技能牌，保持分开"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "观者",
+        "观者(Silent)",
+        "观者(Silent/Watcher Context)",
+        "观者(Watcher)"
+      ],
+      "merges": [
+        {
+          "target": "观者",
+          "sources": [
+            "观者(Silent)",
+            "观者(Silent/Watcher Context)",
+            "观者(Watcher)"
+          ]
+        }
+      ],
+      "reason": "四节点描述均指向观者角色及专属遗物达摩鼓与二元性（Silent 为误标英文名）"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "电击(Zap)",
+        "电击(Zap/Zap+)"
+      ],
+      "merges": [
+        {
+          "target": "电击(Zap)",
+          "sources": [
+            "电击(Zap/Zap+)"
+          ]
+        }
+      ],
+      "reason": "两节点均描述故障机器人基础闪电充能球生成卡本身，非独立升级卡条目"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "专注(Concentrate)",
+        "专注(Focus)"
+      ],
+      "merges": [],
+      "reason": "不同概念：静默猎手卡牌 Concentrate vs 故障机器人属性 Focus"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "愤怒(Anger)",
+        "愤怒(Wrath)"
+      ],
+      "merges": [],
+      "reason": "不同概念：铁甲战士攻击牌 Anger vs 观者姿态 Wrath"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "爆发(Burst)",
+        "爆发(Eruption)"
+      ],
+      "merges": [],
+      "reason": "不同卡牌：静默猎手技能牌 Burst vs 观者攻击牌 Eruption"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "猛击(Pummel)",
+        "猛击(Wallop)"
+      ],
+      "merges": [],
+      "reason": "不同卡牌：铁甲战士攻击牌 Pummel vs 观者攻击牌 Wallop"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "献祭(Immolate)",
+        "献祭(Offering)"
+      ],
+      "merges": [],
+      "reason": "不同卡牌：铁甲战士攻击牌 Immolate vs 技能牌 Offering"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "真言(Mantra)",
+        "真言(True Grit)"
+      ],
+      "merges": [],
+      "reason": "不同对象：观者状态资源 Mantra vs 铁甲战士防御牌 True Grit"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "蛇之戒(Ring of the Serpent)",
+        "蛇之戒(Ring of the Snake)"
+      ],
+      "merges": [],
+      "reason": "不同遗物：起始遗物 Ring of the Snake vs Boss 升级遗物 Ring of the Serpent"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "准备就绪(Prepared)",
+        "准备就绪(Prepared+)"
+      ],
+      "merges": [],
+      "reason": "基础技能牌与升级版卡牌保持分开"
+    },
+    {
+      "game": "slay-the-spire",
+      "names": [
+        "精算赌博(Calculated Gamble)",
+        "精算赌博(Calculated Gamble+)"
+      ],
+      "merges": [],
+      "reason": "基础技能牌与升级版卡牌保持分开"
+    }
+  ]
+}

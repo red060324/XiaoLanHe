@@ -764,7 +764,7 @@ func TestSearchUsesFixedCapsAndDropsUnmanagedEvidence(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
 		}
-		if request["mode"] != "mix" || request["top_k"] != float64(20) || request["chunk_top_k"] != float64(12) || request["max_total_tokens"] != float64(12000) || request["conversation_history"] != nil || request["user_prompt"] != nil {
+		if request["mode"] != "mix" || request["top_k"] != float64(20) || request["chunk_top_k"] != float64(12) || request["max_entity_tokens"] != float64(6000) || request["max_relation_tokens"] != float64(8000) || request["max_total_tokens"] != float64(30000) || request["include_references"] != true || request["conversation_history"] != nil || request["user_prompt"] != nil {
 			t.Errorf("request=%#v", request)
 		}
 		json.NewEncoder(w).Encode(queryPayload([]any{map[string]any{"content": "trusted fact", "file_path": managed, "reference_id": "1"}, map[string]any{"content": "foreign", "file_path": "outside.txt", "reference_id": "2"}}))

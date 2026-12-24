@@ -147,6 +147,18 @@ func TestObservabilityConfigsAndECS2GResourceBounds(t *testing.T) {
 	if !strings.Contains(string(dockerfile), "\nCOPY entity_types_game.yaml "+promptTarget+"\n") {
 		t.Fatalf("image must copy the entity prompt to %s", promptTarget)
 	}
+	rootDockerfile, err := os.ReadFile("../Dockerfile")
+	if err != nil {
+		t.Fatalf("read ../Dockerfile: %v", err)
+	}
+	for _, needle := range []string{
+		"-o /normalize-knowledge-graph ./cmd/normalize-knowledge-graph",
+		"COPY --from=build /normalize-knowledge-graph ./normalize-knowledge-graph",
+	} {
+		if !strings.Contains(string(rootDockerfile), needle) {
+			t.Fatalf("root Dockerfile missing %q", needle)
+		}
+	}
 }
 
 func validateLightRAGEntityPromptYAML(raw []byte) error {
@@ -169,6 +181,32 @@ func validateLightRAGEntityPromptYAML(raw []byte) error {
 			return fmt.Errorf("entity_types_guidance missing canonical graph key %q", canonicalKey)
 		}
 	}
+	exclIdx := strings.Index(profile.Guidance, "STRICT EXCLUSIONS")
+	namingIdx := strings.Index(profile.Guidance, "NAMING CONSISTENCY")
+	if exclIdx < 0 || namingIdx <= exclIdx {
+		return fmt.Errorf("entity_types_guidance must contain STRICT EXCLUSIONS before NAMING CONSISTENCY")
+	}
+	introSection := profile.Guidance[:exclIdx]
+	exclSection := profile.Guidance[exclIdx:namingIdx]
+	namingSection := profile.Guidance[namingIdx:]
+
+	for _, leaked := range []string{"小蓝盒", "xiaolanhe"} {
+		if strings.Contains(strings.ToLower(introSection), leaked) {
+			return fmt.Errorf("entity_types_guidance intro must not mention brand name %q", leaked)
+		}
+		if strings.Contains(strings.ToLower(namingSection), leaked) {
+			return fmt.Errorf("entity_types_guidance NAMING CONSISTENCY must not mention brand name %q", leaked)
+		}
+	}
+	for _, excluded := range []string{"XiaoLanHe-Knowledge-v1", "XiaoLanHe", "小蓝盒"} {
+		if !strings.Contains(exclSection, excluded) {
+			return fmt.Errorf("STRICT EXCLUSIONS must explicitly ban %q", excluded)
+		}
+	}
+	if !strings.Contains(strings.ToLower(namingSection), "exact same") && !strings.Contains(namingSection, "同一名称") {
+		return fmt.Errorf("NAMING CONSISTENCY must enforce reusing the exact same name across chunks")
+	}
+
 	if len(profile.TextExamples) == 0 {
 		return fmt.Errorf("entity_extraction_examples must be non-empty")
 	}
@@ -178,6 +216,14 @@ func validateLightRAGEntityPromptYAML(raw []byte) error {
 		}
 		if !strings.Contains(ex, "{tuple_delimiter}") || !strings.Contains(ex, "{completion_delimiter}") {
 			return fmt.Errorf("entity_extraction_examples[%d] missing LightRAG 1.5.7 delimiters", i)
+		}
+		for _, leaked := range []string{"小蓝盒", "xiaolanhe"} {
+			if strings.Contains(strings.ToLower(ex), leaked) {
+				return fmt.Errorf("entity_extraction_examples[%d] must not mention brand name %q", i, leaked)
+			}
+		}
+		if strings.Contains(ex, "赛博朋克 2077") {
+			return fmt.Errorf("entity_extraction_examples[%d] contains inconsistent spacing 赛博朋克 2077", i)
 		}
 	}
 	if len(profile.JSONExamples) == 0 {
@@ -193,6 +239,14 @@ func validateLightRAGEntityPromptYAML(raw []byte) error {
 		}
 		if len(parsed.Entities) == 0 || len(parsed.Relationships) == 0 {
 			return fmt.Errorf("entity_extraction_json_examples[%d] must include entities and relationships", i)
+		}
+		for _, leaked := range []string{"小蓝盒", "xiaolanhe"} {
+			if strings.Contains(strings.ToLower(ex), leaked) {
+				return fmt.Errorf("entity_extraction_json_examples[%d] must not mention brand name %q", i, leaked)
+			}
+		}
+		if strings.Contains(ex, "赛博朋克 2077") {
+			return fmt.Errorf("entity_extraction_json_examples[%d] contains inconsistent spacing 赛博朋克 2077", i)
 		}
 	}
 	return nil
@@ -233,30 +287,62 @@ func validateComposeLightRAGEnv(composeRaw []byte) error {
 }
 
 func TestLightRAGEntityPromptAndComposeNegativeValidation(t *testing.T) {
-	negYAML := map[string]string{
-		"missing guidance": `
-entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
-entity_extraction_json_examples: ['{"entities":[{"name":"A"}],"relationships":[{"source":"A","target":"B"}]}']
-`,
-		"missing delimiters": `
-entity_types_guidance: "Content Creature Person Artifact Method Concept Location Event Organization Category Data"
-entity_extraction_examples: ["plain example without delimiters"]
-entity_extraction_json_examples: ['{"entities":[{"name":"A"}],"relationships":[{"source":"A","target":"B"}]}']
-`,
-		"missing json examples": `
-entity_types_guidance: "Content Creature Person Artifact Method Concept Location Event Organization Category Data"
-entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
-`,
-		"invalid json example": `
-entity_types_guidance: "Content Creature Person Artifact Method Concept Location Event Organization Category Data"
-entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
-entity_extraction_json_examples: ["not valid json"]
-`,
+	const validPrompt = `
+entity_types_guidance: |
+  Content Creature Person Artifact Method Concept Location Event Organization Category Data
+  STRICT EXCLUSIONS:
+  - XiaoLanHe-Knowledge-v1, XiaoLanHe, 小蓝盒
+  NAMING CONSISTENCY:
+  - Always reuse the exact same canonical name across all chunks.
+entity_extraction_examples:
+  - "entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"
+entity_extraction_json_examples:
+  - '{"entities":[{"name":"赛博朋克2077"}],"relationships":[{"source":"A","target":"B"}]}'
+`
+	if err := validateLightRAGEntityPromptYAML([]byte(validPrompt)); err != nil {
+		t.Fatalf("expected validPrompt to pass, got %v", err)
 	}
-	for name, body := range negYAML {
-		if err := validateLightRAGEntityPromptYAML([]byte(body)); err == nil {
-			t.Fatalf("expected validateLightRAGEntityPromptYAML to reject %s", name)
-		}
+	negYAML := map[string]struct{ body, want string }{
+		"missing guidance": {
+			`entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
+entity_extraction_json_examples: ['{"entities":[{"name":"A"}],"relationships":[{"source":"A","target":"B"}]}']`,
+			"non-empty",
+		},
+		"missing delimiters": {
+			strings.Replace(validPrompt, "{tuple_delimiter}", " ", -1),
+			"delimiters",
+		},
+		"missing json examples": {
+			strings.Split(validPrompt, "entity_extraction_json_examples:")[0],
+			"entity_extraction_json_examples",
+		},
+		"invalid json example": {
+			strings.Replace(validPrompt, `'{"entities":[{"name":"赛博朋克2077"}],"relationships":[{"source":"A","target":"B"}]}'`, `"not valid json"`, 1),
+			"invalid JSON",
+		},
+		"intro leaks brand name": {
+			strings.Replace(validPrompt, "Content Creature", "for XiaoLanHe (小蓝盒) Content Creature", 1),
+			"intro must not mention brand name",
+		},
+		"exclusions missing envelope header": {
+			strings.Replace(validPrompt, "XiaoLanHe-Knowledge-v1, ", "", 1),
+			"STRICT EXCLUSIONS must explicitly ban \"XiaoLanHe-Knowledge-v1\"",
+		},
+		"exclusions missing chinese brand": {
+			strings.Replace(validPrompt, ", 小蓝盒", "", 1),
+			"STRICT EXCLUSIONS must explicitly ban \"小蓝盒\"",
+		},
+		"inconsistent cyberpunk spacing": {
+			strings.Replace(validPrompt, "赛博朋克2077", "赛博朋克 2077", 1),
+			"inconsistent spacing",
+		},
+	}
+	for name, tc := range negYAML {
+		t.Run(name, func(t *testing.T) {
+			if err := validateLightRAGEntityPromptYAML([]byte(tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q for %s, got %v", tc.want, name, err)
+			}
+		})
 	}
 
 	const valid = `

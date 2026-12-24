@@ -72,6 +72,7 @@ type Config struct {
 	FencePath, FenceGeneration, FenceContractSHA256 string
 	AllowInsecure                                   bool
 	Timeout                                         time.Duration
+	MergeTimeout                                    time.Duration
 }
 
 type Client struct {
@@ -82,6 +83,7 @@ type Client struct {
 	expectedWorkers                                 int
 	fenceMode                                       string
 	fencePath, fenceGeneration, fenceContractSHA256 string
+	readTimeout, mergeTimeout                       time.Duration
 	http                                            *http.Client
 	metrics                                         *platformmetrics.Registry
 }
@@ -112,7 +114,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if fencePath != "" {
 		fencePath = filepath.Clean(fencePath)
 	}
-	if len(apiKey) < 32 || len(apiKey) > 512 || strings.ContainsAny(apiKey, "\r\n") || !workspacePattern.MatchString(workspace) || !strings.HasPrefix(workingDirectory, "/") || path.Clean(workingDirectory) != workingDirectory || cfg.Timeout <= 0 {
+	if len(apiKey) < 32 || len(apiKey) > 512 || strings.ContainsAny(apiKey, "\r\n") || !workspacePattern.MatchString(workspace) || !strings.HasPrefix(workingDirectory, "/") || path.Clean(workingDirectory) != workingDirectory || cfg.Timeout <= 0 || cfg.MergeTimeout < 0 {
 		return nil, errors.New("LightRAG API key, workspace, working directory and positive timeout are invalid")
 	}
 	if fenceMode == "strict" {
@@ -142,10 +144,19 @@ func NewClient(cfg Config) (*Client, error) {
 			expectedWorkers = 2
 		}
 	}
+	readTimeout := cfg.Timeout
+	mergeTimeout := cfg.MergeTimeout
+	if mergeTimeout == 0 {
+		mergeTimeout = readTimeout
+	}
+	transportTimeout := readTimeout
+	if mergeTimeout > transportTimeout {
+		transportTimeout = mergeTimeout
+	}
 	transport := &http.Transport{
 		Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2: true, MaxIdleConns: 20, MaxIdleConnsPerHost: 10, IdleConnTimeout: 60 * time.Second,
-		TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: cfg.Timeout, ExpectContinueTimeout: time.Second,
+		TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: transportTimeout, ExpectContinueTimeout: time.Second,
 	}
 	return &Client{
 		baseURL: strings.TrimRight(base.String(), "/"), apiKey: apiKey, workspace: workspace,
@@ -153,7 +164,8 @@ func NewClient(cfg Config) (*Client, error) {
 		kvStorage: kvStorage, vectorStorage: vectorStorage, graphStorage: graphStorage, docStatusStorage: docStatusStorage,
 		expectedWorkers: expectedWorkers, fenceMode: fenceMode,
 		fencePath: fencePath, fenceGeneration: cfg.FenceGeneration, fenceContractSHA256: cfg.FenceContractSHA256,
-		http:    &http.Client{Transport: transport, Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		readTimeout: readTimeout, mergeTimeout: mergeTimeout,
+		http:    &http.Client{Transport: transport, Timeout: transportTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		metrics: platformmetrics.Default(),
 	}, nil
 }
@@ -1254,7 +1266,8 @@ func (c *Client) Search(ctx context.Context, input entity.SearchInput) (result e
 	}
 	payload := map[string]any{
 		"query": query, "mode": input.Mode, "top_k": 20, "chunk_top_k": 12,
-		"max_total_tokens": 12000, "include_references": true,
+		"max_entity_tokens": 6000, "max_relation_tokens": 8000, "max_total_tokens": 30000,
+		"include_references": true,
 	}
 	var response queryDataResponse
 	if err := c.do(ctx, http.MethodPost, "/query/data", payload, &response); err != nil {
@@ -1437,7 +1450,17 @@ func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, r
 		}
 		body = bytes.NewReader(data)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+endpoint, body)
+	reqTimeout := c.readTimeout
+	if method == http.MethodPost && endpoint == "/graph/entities/merge" {
+		reqTimeout = c.mergeTimeout
+	}
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if reqTimeout > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, reqTimeout)
+		defer cancel()
+	}
+	request, err := http.NewRequestWithContext(reqCtx, method, c.baseURL+endpoint, body)
 	if err != nil {
 		return err
 	}
@@ -1451,6 +1474,9 @@ func (c *Client) do(ctx context.Context, method, endpoint string, requestBody, r
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if reqCtx.Err() != nil {
+			return reqCtx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return context.DeadlineExceeded
@@ -1505,6 +1531,8 @@ func lightragOperation(method, endpoint string) string {
 		return "graph_labels"
 	case method == http.MethodGet && strings.HasPrefix(endpoint, "/graphs?"):
 		return "graph_query"
+	case method == http.MethodPost && endpoint == "/graph/entities/merge":
+		return "graph_merge"
 	default:
 		return "unexpected"
 	}
