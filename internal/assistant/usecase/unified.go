@@ -404,7 +404,8 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			return legacy.AnswerRequest{}, nil, nil, nil, entity.TierDeepSearch, "research_guide", nil, nil, dsErr
 		}
 		request.Notes = append(request.Notes, dsOutcome.Notes...)
-		for _, ev := range dsOutcome.Evidence {
+		cappedEvidence := capDeepSearchEvidence(dsOutcome.Evidence, messagePrefersRecent(input.Message), a.currentTime())
+		for _, ev := range cappedEvidence {
 			request.Evidence = append(request.Evidence, legacy.Evidence{
 				ID:          ev.ID,
 				Source:      ev.Source,
@@ -747,10 +748,71 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	}
 
 	// Tier 3: Deterministic hard-constraint filtering for game recommendations.
+	// When initial catalog lookup by game name/alias returned 0 games, run a
+	// bounded summary/genre/platform backfill against the local catalog so
+	// EvaluateCatalogCandidates can still enforce hard constraints (price,
+	// platform, ownership) deterministically.
 	// Only enforce catalog-only refusal when no external web/KB/forum evidence exists;
 	// otherwise allow synthesis to recommend directly from retrieved web/KB evidence
 	// when the small local catalog has no matching games.
 	if decision.Tier == entity.TierPlanning && decision.SkillID == "recommend_games" {
+		if len(outcome.CatalogGames) == 0 && a.catalog != nil {
+			catQuery := truncateRunesText(firstNonEmpty(decision.ResolvedQuery, input.Message), 100)
+			if catQuery != "" {
+				catRegion := strings.TrimSpace(eff.Region)
+				if catRegion == "" && strings.EqualFold(strings.TrimSpace(eff.Currency), "CNY") {
+					catRegion = "CN"
+				}
+				catCtx, catCancel := context.WithTimeout(runCtx, 500*time.Millisecond)
+				catRes, catErr := a.catalog.SearchDetailed(catCtx, catalog.DetailedSearchInput{
+					Query:        catQuery,
+					Region:       catRegion,
+					Currency:     eff.Currency,
+					Limit:        10,
+					ViewerID:     input.UserID,
+					MatchSummary: true,
+				})
+				catCancel()
+				if catErr != nil && !IsTelemetrySuppressed(runCtx) {
+					slog.WarnContext(runCtx, "assistant t3 catalog backfill degraded",
+						"event", "assistant.catalog.backfill",
+						"run_id", runID,
+						"error_class", ErrorClass(catErr),
+					)
+				}
+				if catErr == nil && len(catRes.Items) > 0 {
+					if outcome.EvidenceBySlug == nil {
+						outcome.EvidenceBySlug = make(map[string]string, len(catRes.Items))
+					}
+					seen := make(map[string]bool, len(catRes.Items))
+					for _, game := range catRes.Items {
+						if seen[game.Slug] {
+							continue
+						}
+						seen[game.Slug] = true
+						stored := evidenceStore.Add(entity.Evidence{
+							Source:  "catalog",
+							Title:   game.Name,
+							Content: FormatCatalogEvidenceContent(game),
+							URL:     "/api/games/" + url.PathEscape(game.Slug),
+							Score:   1.0,
+						})
+						outcome.CatalogGames = append(outcome.CatalogGames, game)
+						outcome.EvidenceBySlug[game.Slug] = stored.ID
+						outcome.Evidence = append(outcome.Evidence, stored)
+						request.Evidence = append(request.Evidence, legacy.Evidence{
+							ID:          stored.ID,
+							Source:      stored.Source,
+							Title:       stored.Title,
+							Content:     stored.Content,
+							URL:         stored.URL,
+							PublishedAt: stored.PublishedAt,
+							Score:       stored.Score,
+						})
+					}
+				}
+			}
+		}
 		hasExternal := hasNonCatalogEvidence(outcome.Evidence)
 		if len(outcome.CatalogGames) > 0 {
 			evalResult := EvaluateCatalogCandidates(outcome.CatalogGames, eff, outcome.EvidenceBySlug)
@@ -787,6 +849,111 @@ func hasNonCatalogEvidence(items []entity.Evidence) bool {
 		}
 	}
 	return false
+}
+
+const (
+	deepSearchMaxNonWebEvidence = 6
+	deepSearchMaxWebEvidence    = 14
+	deepSearchMaxWebPerDomain   = 3
+	deepSearchMaxTotalEvidence  = 20
+)
+
+func capDeepSearchEvidence(items []entity.Evidence, preferRecent bool, now time.Time) []entity.Evidence {
+	if len(items) == 0 {
+		return items
+	}
+	priorityNonWeb := make([]entity.Evidence, 0, deepSearchMaxNonWebEvidence)
+	otherNonWeb := make([]entity.Evidence, 0, deepSearchMaxNonWebEvidence)
+	dedupWeb := make([]entity.Evidence, 0, len(items))
+	webIndexByURL := make(map[string]int, len(items))
+
+	for _, ev := range items {
+		src := strings.ToLower(strings.TrimSpace(ev.Source))
+		if src == "web" {
+			key := normalizeEvidenceURL(ev.URL)
+			if key != "" {
+				if idx, exists := webIndexByURL[key]; exists {
+					if utf8.RuneCountInString(strings.TrimSpace(ev.Content)) > utf8.RuneCountInString(strings.TrimSpace(dedupWeb[idx].Content)) {
+						dedupWeb[idx] = ev
+					}
+					continue
+				}
+				webIndexByURL[key] = len(dedupWeb)
+			}
+			dedupWeb = append(dedupWeb, ev)
+			continue
+		}
+		if src == "catalog" || src == "forum" {
+			priorityNonWeb = append(priorityNonWeb, ev)
+		} else {
+			otherNonWeb = append(otherNonWeb, ev)
+		}
+	}
+
+	cappedNonWeb := make([]entity.Evidence, 0, deepSearchMaxNonWebEvidence)
+	for _, ev := range priorityNonWeb {
+		if len(cappedNonWeb) >= deepSearchMaxNonWebEvidence {
+			break
+		}
+		cappedNonWeb = append(cappedNonWeb, ev)
+	}
+	for _, ev := range otherNonWeb {
+		if len(cappedNonWeb) >= deepSearchMaxNonWebEvidence {
+			break
+		}
+		cappedNonWeb = append(cappedNonWeb, ev)
+	}
+
+	combined := make([]entity.Evidence, 0, len(cappedNonWeb)+len(dedupWeb))
+	combined = append(combined, cappedNonWeb...)
+	combined = append(combined, dedupWeb...)
+	ranked := RankAndCapWebEvidenceWithFreshness(combined, deepSearchMaxWebEvidence, deepSearchMaxWebPerDomain, preferRecent, now)
+	if len(ranked) > deepSearchMaxTotalEvidence {
+		ranked = ranked[:deepSearchMaxTotalEvidence]
+	}
+	return ranked
+}
+
+func normalizeEvidenceURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return strings.ToLower(trimmed)
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Fragment = ""
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return parsed.String()
+}
+
+func messagePrefersRecent(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" {
+		return false
+	}
+	keywords := []string{
+		"最新", "近期", "最近", "发售后", "当前版本", "新赛季", "赛季", "版本更新", "补丁", "热修", "更新内容",
+		"latest", "recent", "season", "patch", "hotfix", "update", "roadmap", "2025", "2026",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateRunesText(s string, maxRunes int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxRunes <= 0 || utf8.RuneCountInString(trimmed) <= maxRunes {
+		return trimmed
+	}
+	runes := []rune(trimmed)
+	return strings.TrimSpace(string(runes[:maxRunes]))
 }
 
 func (a *UnifiedAssistant) clearPendingDisambiguation(ctx context.Context, sessionKey string, working *entity.WorkingState) {

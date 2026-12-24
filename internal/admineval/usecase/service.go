@@ -897,7 +897,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			js, jErr := s.judge.Judge(jCtx, JudgeInput{
 				CaseType:       tc.CaseType,
 				Question:       judgeQuestion,
-				Output:         entity.TruncateRunes(judgeOutput, entity.MaxOutputPreviewRunes),
+				Output:         judgeOutput,
 				ReferenceNotes: judgeRefNotes,
 			})
 			jCancel()

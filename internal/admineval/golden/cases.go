@@ -269,15 +269,15 @@ func DefaultCases() []entity.EvalCase {
 		// --- 4 web_extract cases ---
 		{
 			CaseKey:  "golden-web-01",
-			Title:    "官网正文提取：黑神话悟空官方网站",
+			Title:    "官网正文提取：黑神话悟空 Steam 官方商店页",
 			CaseType: entity.CaseTypeWebExtract,
 			Source:   entity.CaseSourceManual,
 			Input: entity.EvalCaseInput{
-				URL: "https://www.heishenhua.com/",
+				URL: "https://store.steampowered.com/app/2358720/Black_Myth_Wukong/",
 			},
 			Expected: entity.EvalCaseExpected{
-				MinChars:         100,
-				ExpectedKeywords: []string{"黑神话"},
+				MinChars:         120,
+				ExpectedKeywords: []string{"Black Myth", "Wukong"},
 			},
 			Tags: []string{"golden", "web", "official"},
 		},
@@ -298,11 +298,11 @@ func DefaultCases() []entity.EvalCase {
 		},
 		{
 			CaseKey:  "golden-web-03",
-			Title:    "反爬空壳识别探针：SteamDB 强盾页面",
+			Title:    "纯 SPA 空壳识别探针：黑神话悟空官网",
 			CaseType: entity.CaseTypeWebExtract,
 			Source:   entity.CaseSourceManual,
 			Input: entity.EvalCaseInput{
-				URL: "https://steamdb.info/app/1172470/",
+				URL: "https://www.heishenhua.com/",
 			},
 			Expected: entity.EvalCaseExpected{
 				ExpectedErrorClass: "empty_shell",

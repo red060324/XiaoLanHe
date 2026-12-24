@@ -96,9 +96,11 @@ func TestServiceGraphBoundsAndDefaults(t *testing.T) {
 }
 
 type providerFake struct {
-	text        string
-	searchCalls int
-	createErr   error
+	text         string
+	searchCalls  int
+	lastSearchIn entity.SearchInput
+	searchRes    *entity.SearchResult
+	createErr    error
 }
 
 type graphProviderFake struct {
@@ -121,6 +123,13 @@ func (g *graphProviderFake) Graph(_ context.Context, in entity.GraphInput) (enti
 func (*providerFake) Health(context.Context) (entity.Health, error) { return entity.Health{}, nil }
 func (p *providerFake) Search(_ context.Context, in entity.SearchInput) (entity.SearchResult, error) {
 	p.searchCalls++
+	p.lastSearchIn = in
+	if p.searchRes != nil {
+		out := *p.searchRes
+		out.Query = in.Query
+		out.Mode = in.Mode
+		return out, nil
+	}
 	return entity.SearchResult{Query: in.Query, Provider: "lightrag", Mode: in.Mode}, nil
 }
 func (p *providerFake) Create(_ context.Context, key, text string) (entity.AcceptedDocument, error) {
@@ -133,4 +142,75 @@ func (*providerFake) List(context.Context, entity.ListInput) (entity.DocumentLis
 }
 func (*providerFake) Delete(context.Context, string) (entity.DeleteResult, error) {
 	return entity.DeleteResult{}, nil
+}
+
+func TestServiceSearchGameCodeFilterAndExpansion(t *testing.T) {
+	t.Run("expands limit to min(limit*2,10), drops conflicting game chunks/continuations/entities/relationships, keeps exact & neutral", func(t *testing.T) {
+		provider := &providerFake{
+			searchRes: &entity.SearchResult{
+				Provider: "lightrag",
+				Items: []entity.Evidence{
+					{Kind: "chunk", SourceKey: "kb-sekiro.txt", Text: "Title: 只狼攻略\nGame-Code: sekiro\n\n弹反机制"},
+					{Kind: "chunk", SourceKey: "kb-sekiro.txt", Text: "这是没有头部的续块，依然属于只狼"},
+					{Kind: "entity", SourceKey: "kb-sekiro.txt", Text: "苇名一心：只狼最终Boss"},
+					{Kind: "relationship", SourceKey: "kb-sekiro.txt", Text: "只狼 -> 弹反：只狼核心战斗关系"},
+					{Kind: "relationship", SourceKey: "kb-global-graph.txt", Text: "动作游戏 -> 体力槽：动作游戏通用关系（无冲突 Game-Code）"},
+					{Kind: "chunk", SourceKey: "kb-wukong.txt", Text: "Title: 黑神话悟空攻略\nGame-Code: black-myth-wukong\n\n棍法与变身机制"},
+					{Kind: "chunk", SourceKey: "kb-wukong.txt", Text: "黑神话悟空第二段续块（无 header，共享匹配 SourceKey）"},
+					{Kind: "chunk", SourceKey: "kb-hades.txt", Text: "Title: Hades\nGame-Code: hades\n\n肉鸽祝福机制"},
+				},
+			},
+		}
+		svc := NewService(provider)
+		res, err := svc.Search(context.Background(), entity.SearchInput{
+			Query:    "黑神话悟空 战斗机制",
+			GameCode: "black-myth-wukong",
+			Mode:     "mix",
+			Limit:    5,
+		})
+		if err != nil {
+			t.Fatalf("Search err=%v", err)
+		}
+		if provider.lastSearchIn.Limit != 10 {
+			t.Fatalf("expected provider limit expanded to 10 (min(5*2,10)), got %d", provider.lastSearchIn.Limit)
+		}
+		if len(res.Items) != 3 {
+			t.Fatalf("expected 3 kept items (2 wukong + 1 neutral relationship), got %d: %+v", len(res.Items), res.Items)
+		}
+		// Exact game-code match should come before neutral items.
+		if res.Items[0].SourceKey != "kb-wukong.txt" {
+			t.Fatalf("expected exact-match wukong chunk prioritized first, got %+v", res.Items[0])
+		}
+		for _, ev := range res.Items {
+			if ev.SourceKey == "kb-sekiro.txt" || ev.SourceKey == "kb-hades.txt" {
+				t.Fatalf("conflicting game evidence leaked through filter: %+v", ev)
+			}
+		}
+	})
+
+	t.Run("gameCode empty keeps original limit and skips filtering", func(t *testing.T) {
+		provider := &providerFake{
+			searchRes: &entity.SearchResult{
+				Provider: "lightrag",
+				Items: []entity.Evidence{
+					{Kind: "chunk", SourceKey: "kb-sekiro.txt", Text: "Game-Code: sekiro\n\n只狼"},
+					{Kind: "chunk", SourceKey: "kb-wukong.txt", Text: "Game-Code: black-myth-wukong\n\n悟空"},
+				},
+			},
+		}
+		svc := NewService(provider)
+		res, err := svc.Search(context.Background(), entity.SearchInput{
+			Query: "动作游戏",
+			Limit: 5,
+		})
+		if err != nil {
+			t.Fatalf("Search err=%v", err)
+		}
+		if provider.lastSearchIn.Limit != 5 {
+			t.Fatalf("expected original limit 5 when GameCode empty, got %d", provider.lastSearchIn.Limit)
+		}
+		if len(res.Items) != 2 {
+			t.Fatalf("expected unfiltered 2 items when GameCode empty, got %d", len(res.Items))
+		}
+	})
 }

@@ -122,12 +122,18 @@ func TestParseJudgeResponseValidation(t *testing.T) {
 }
 
 type spyJudgeModel struct {
-	gotTemp *float32
+	gotTemp    *float32
+	lastSystem string
+	lastUser   string
 }
 
-func (s *spyJudgeModel) Generate(_ context.Context, _ []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+func (s *spyJudgeModel) Generate(_ context.Context, msgs []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	common := model.GetCommonOptions(&model.Options{}, opts...)
 	s.gotTemp = common.Temperature
+	if len(msgs) >= 2 {
+		s.lastSystem = msgs[0].Content
+		s.lastUser = msgs[1].Content
+	}
 	return &schema.Message{Content: `{"faithfulness":5,"relevance":5,"completeness":4,"rationale":"回答紧扣问题且忠实于检索资料"}`}, nil
 }
 
@@ -135,21 +141,62 @@ func (s *spyJudgeModel) Stream(context.Context, []*schema.Message, ...model.Opti
 	return nil, nil
 }
 
-func TestEinoJudgeRunnerEnforcesZeroTemperature(t *testing.T) {
+func TestEinoJudgeRunnerEnforcesZeroTemperatureAndCaseTypeRubrics(t *testing.T) {
 	spy := &spyJudgeModel{}
-	runner := NewEinoJudgeRunner(spy, "qwen-fast")
-	score, err := runner.Judge(context.Background(), admineval.JudgeInput{
-		CaseType: "assistant_e2e",
-		Question: "Apex 最新赛季改动",
-		Output:   "Apex 28 赛季调整了排位击杀分",
-	})
-	if err != nil {
-		t.Fatalf("Judge err=%v", err)
+	fixedNow := func() time.Time { return time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC) }
+	runner := NewEinoJudgeRunner(spy, "qwen-fast").WithClock(fixedNow)
+
+	// 1. Verify temperature=0, current date anchor, and distinct system prompts across all 4 case types.
+	seenSystems := make(map[string]string)
+	for _, ct := range []admineval.JudgeInput{
+		{CaseType: "assistant_e2e", Question: "Apex 最新赛季改动", Output: "Apex 28 赛季调整了排位击杀分"},
+		{CaseType: "kb_recall", Question: "黑神话悟空 战斗机制", Output: "棍法与变身"},
+		{CaseType: "web_extract", Question: "https://store.steampowered.com/app/2358720/", Output: "Black Myth: Wukong"},
+		{CaseType: "preference_extract", Question: "请问空洞骑士多少钱？", Output: `{"addGenres":[],"removeGenres":[],"addPlatforms":[],"removePlatforms":[],"addDisliked":[],"removeDisliked":[]}`},
+	} {
+		score, err := runner.Judge(context.Background(), ct)
+		if err != nil {
+			t.Fatalf("Judge(%s) err=%v", ct.CaseType, err)
+		}
+		if spy.gotTemp == nil || *spy.gotTemp != 0 {
+			t.Fatalf("expected model.WithTemperature(0), got %v", spy.gotTemp)
+		}
+		if score.Model != "qwen-fast" || score.Faithfulness != 5 || score.Relevance != 5 || score.Completeness != 4 {
+			t.Fatalf("unexpected judge score: %+v", score)
+		}
+		if !strings.Contains(spy.lastUser, "【当前日期】2026-12-24") {
+			t.Fatalf("expected current date anchor in user prompt for %s, got %q", ct.CaseType, spy.lastUser)
+		}
+		if prevType, dup := seenSystems[spy.lastSystem]; dup {
+			t.Fatalf("case types %s and %s shared identical system prompt", prevType, ct.CaseType)
+		}
+		seenSystems[spy.lastSystem] = string(ct.CaseType)
+		if ct.CaseType == "assistant_e2e" && !strings.Contains(spy.lastSystem, "未来虚构") {
+			t.Fatalf("assistant_e2e system prompt must include temporal anti-false-hallucination rule")
+		}
+		if ct.CaseType == "preference_extract" && !strings.Contains(spy.lastSystem, "空数组 []") {
+			t.Fatalf("preference_extract system prompt must allow empty [] on neutral dialogs")
+		}
 	}
-	if spy.gotTemp == nil || *spy.gotTemp != 0 {
-		t.Fatalf("expected model.WithTemperature(0), got %v", spy.gotTemp)
+
+	// 2. 4500-rune output passes completely without truncation notice.
+	out4500 := strings.Repeat("测", 4500)
+	if _, err := runner.Judge(context.Background(), admineval.JudgeInput{CaseType: "assistant_e2e", Question: "深度对比", Output: out4500}); err != nil {
+		t.Fatalf("Judge(4500) err=%v", err)
 	}
-	if score.Model != "qwen-fast" || score.Faithfulness != 5 || score.Relevance != 5 || score.Completeness != 4 {
-		t.Fatalf("unexpected judge score: %+v", score)
+	if !strings.Contains(spy.lastUser, out4500) || strings.Contains(spy.lastUser, judgeTruncationNotice) {
+		t.Fatalf("4500-rune output must not be truncated or carry truncation notice")
+	}
+
+	// 3. 6000-rune output truncates to 5000 runes + explicit truncation disclaimer.
+	out6000 := strings.Repeat("长", 6000)
+	if _, err := runner.Judge(context.Background(), admineval.JudgeInput{CaseType: "assistant_e2e", Question: "深度对比", Output: out6000}); err != nil {
+		t.Fatalf("Judge(6000) err=%v", err)
+	}
+	if strings.Contains(spy.lastUser, strings.Repeat("长", 5001)) {
+		t.Fatalf("6000-rune output was not truncated to 5000 runes")
+	}
+	if !strings.Contains(spy.lastUser, strings.Repeat("长", 4999)+"…") || !strings.Contains(spy.lastUser, judgeTruncationNotice) {
+		t.Fatalf("expected 5000-rune truncated text + truncation notice in user prompt")
 	}
 }

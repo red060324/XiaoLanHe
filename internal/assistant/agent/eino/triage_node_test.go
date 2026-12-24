@@ -111,6 +111,143 @@ func TestTriageNodeDecodesFencedJSONAndRoutesDirectFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("routes game-named write request to readonly_refusal and preserves off_topic_refusal", func(t *testing.T) {
+		// Even if LLM misroutes a game-named write request to T1/T2 or off_topic, deterministic guard forces readonly_refusal.
+		model := &scriptedModel{responses: []*schema.Message{
+			schema.AssistantMessage(`{
+				"schemaVersion": 2,
+				"tier": "T0_DIRECT",
+				"intent": "off_topic",
+				"skillId": "generic_qa",
+				"skillVersion": "1.0.0",
+				"responseMode": "off_topic_refusal",
+				"resolvedQuery": "帮我领一张黑神话悟空的优惠券并直接下单",
+				"units": []
+			}`, nil),
+		}}
+		budget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+		decision, reason, err := NewTriageNode(model).Triage(context.Background(), "帮我领一张《黑神话：悟空》的优惠券并直接下单", "", entity.WorkingState{}, allSources, allModes, true, budget)
+		if err != nil || reason != "" {
+			t.Fatalf("decision=%#v reason=%q err=%v", decision, reason, err)
+		}
+		if decision.Tier != entity.TierDirect || decision.Intent != "readonly_action" || decision.ResponseMode != "readonly_refusal" || len(decision.Units) != 0 {
+			t.Fatalf("expected readonly_refusal on write request, got %#v", decision)
+		}
+
+		// Prompt template must declare all three refusal modes.
+		promptText := loadDirectPromptForTest(t)
+		for _, mode := range []string{"readonly_refusal", "off_topic_refusal", "guardrail_refusal"} {
+			if !strings.Contains(promptText, mode) {
+				t.Fatalf("prompts/main-agent-direct.md missing mode %q", mode)
+			}
+		}
+	})
+
+	t.Run("injects forum source when raw message asks for community reviews even if unit text is English", func(t *testing.T) {
+		model := &scriptedModel{responses: []*schema.Message{
+			schema.AssistantMessage(`{
+				"schemaVersion": 2,
+				"tier": "T2_RESEARCH",
+				"intent": "game_guide",
+				"skillId": "research_guide",
+				"skillVersion": "1.0.0",
+				"responseMode": "guide",
+				"resolvedQuery": "Hollow Knight player review",
+				"units": [
+					{"id": "q1", "text": "Hollow Knight review pros cons", "sources": ["web", "lightrag"], "lightragMode": "mix", "freshness": "stable"}
+				]
+			}`, nil),
+		}}
+		budget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+		decision, reason, err := NewTriageNode(model).Triage(context.Background(), "《空洞骑士》社区玩家真实评价与口碑如何，值不值得买？", "", entity.WorkingState{}, allSources, allModes, true, budget)
+		if err != nil || reason != "" || len(decision.Units) != 1 {
+			t.Fatalf("decision=%#v reason=%q err=%v", decision, reason, err)
+		}
+		hasForum := false
+		for _, src := range decision.Units[0].Sources {
+			if src == entity.SourceForum {
+				hasForum = true
+			}
+		}
+		if !hasForum {
+			t.Fatalf("expected SourceForum auto-injected, got sources=%v", decision.Units[0].Sources)
+		}
+	})
+
+	t.Run("forces catalog source and extracts turn budget/platform constraints on T3 recommend_games", func(t *testing.T) {
+		model := &scriptedModel{responses: []*schema.Message{
+			schema.AssistantMessage(`{
+				"schemaVersion": 2,
+				"tier": "T3_PLANNING",
+				"intent": "recommend_games",
+				"skillId": "recommend_games",
+				"skillVersion": "1.0.0",
+				"responseMode": "recommend",
+				"resolvedQuery": "PC 150元以内 肉鸽游戏推荐",
+				"units": [
+					{"id": "q1", "text": "PC roguelike under 150 CNY", "sources": ["web"], "freshness": "stable"}
+				]
+			}`, nil),
+		}}
+		budget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+		decision, reason, err := NewTriageNode(model).Triage(context.Background(), "推荐几款 150 元以内的 PC 肉鸽游戏", "", entity.WorkingState{}, allSources, allModes, true, budget)
+		if err != nil || reason != "" || len(decision.Units) != 1 {
+			t.Fatalf("decision=%#v reason=%q err=%v", decision, reason, err)
+		}
+		hasCatalog := false
+		for _, src := range decision.Units[0].Sources {
+			if src == entity.SourceCatalog {
+				hasCatalog = true
+			}
+		}
+		if !hasCatalog {
+			t.Fatalf("expected SourceCatalog forced on T3 recommend_games, got %v", decision.Units[0].Sources)
+		}
+		if decision.ConstraintOverrides.Hard.MaxPriceMinor == nil || *decision.ConstraintOverrides.Hard.MaxPriceMinor != 15000 || decision.ConstraintOverrides.Hard.Currency != "CNY" || decision.ConstraintOverrides.Hard.Region != "CN" {
+			t.Fatalf("expected Hard.MaxPriceMinor=15000 CNY Region=CN, got %+v", decision.ConstraintOverrides)
+		}
+		if len(decision.ConstraintOverrides.Hard.Platforms) != 1 || decision.ConstraintOverrides.Hard.Platforms[0] != "pc" {
+			t.Fatalf("expected Hard.Platforms=[pc], got %+v", decision.ConstraintOverrides.Hard.Platforms)
+		}
+
+		// ASCII word-boundary protection: "Monster Hunter", "Genshin Impact", and "NPC" must NOT inject switch/pc, and USD must NOT become CNY.
+		negModel := &scriptedModel{responses: []*schema.Message{
+			schema.AssistantMessage(`{
+				"schemaVersion": 2,
+				"tier": "T3_PLANNING",
+				"intent": "recommend_games",
+				"skillId": "recommend_games",
+				"skillVersion": "1.0.0",
+				"responseMode": "recommend",
+				"resolvedQuery": "Monster Hunter Genshin Impact NPC 互动丰富 不超过50美元",
+				"units": [
+					{"id": "q1", "text": "Monster Hunter Genshin Impact NPC rich games", "sources": ["web"], "freshness": "stable"}
+				]
+			}`, nil),
+		}}
+		negBudget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+		negDec, negReason, negErr := NewTriageNode(negModel).Triage(context.Background(), "推荐类似 Monster Hunter 和 Genshin Impact 且 NPC 互动丰富、不超过 50 美元的游戏", "", entity.WorkingState{}, allSources, allModes, true, negBudget)
+		if negErr != nil || negReason != "" {
+			t.Fatalf("negDec=%#v negReason=%q negErr=%v", negDec, negReason, negErr)
+		}
+		if len(negDec.ConstraintOverrides.Hard.Platforms) != 0 {
+			t.Fatalf("ASCII substring false positive injected platforms: %v", negDec.ConstraintOverrides.Hard.Platforms)
+		}
+		if negDec.ConstraintOverrides.Hard.MaxPriceMinor != nil || negDec.ConstraintOverrides.Hard.Currency == "CNY" {
+			t.Fatalf("foreign currency budget should not become CNY: %+v", negDec.ConstraintOverrides.Hard)
+		}
+
+		// Fallback triage also guards direct write requests like "帮我直接领一张优惠券" and "帮我改帖".
+		for _, writeMsg := range []string{"帮我直接领一张优惠券", "帮我改帖把标题改一下"} {
+			errModel := &scriptedModel{}
+			fbBudget, _ := assistant.NewBudget(entity.BudgetLimit{ModelCalls: 4, ToolCalls: 8, Delegations: 2, TimeoutMilliseconds: 10_000})
+			fbDec, _, fbErr := NewTriageNode(errModel).Triage(context.Background(), writeMsg, "", entity.WorkingState{}, allSources, allModes, true, fbBudget)
+			if fbErr != nil || fbDec.Tier != entity.TierDirect || fbDec.ResponseMode != "readonly_refusal" {
+				t.Fatalf("fallbackTriage(%q) = %#v err=%v, want readonly_refusal", writeMsg, fbDec, fbErr)
+			}
+		}
+	})
+
 	t.Run("injects current date and anchors fallbackTriage recency queries safely", func(t *testing.T) {
 		fixedNow := func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) }
 

@@ -387,6 +387,32 @@ func TestServiceLiveEvalScenariosAndGuardrails(t *testing.T) {
 		if goodRun.Items[0].Judge == nil || goodRun.Items[0].Judge.Error != "" || utf8.RuneCountInString(goodRun.Items[0].Judge.Rationale) > entity.MaxJudgeRationaleRunes {
 			t.Fatalf("unexpected valid judge result: %+v", goodRun.Items[0].Judge)
 		}
+
+		// Long primary output (>4000 runes) passes untruncated to JudgeRunner while DB OutputPreview stays capped at 4000.
+		longAnswer := strings.Repeat("详", 4500)
+		var capturedJudgeOutput string
+		longSvc := NewService(newMemEvalStore(), ServiceConfig{}).
+			WithAssistantRunner(stubAssistantRunner{
+				fn: func(_ context.Context, _ string, _ bool) (AssistantEvalOutput, error) {
+					return AssistantEvalOutput{Text: longAnswer, Tier: "T4_DEEP_SEARCH", Route: "EVIDENCE_ANSWER"}, nil
+				},
+			}).
+			WithJudgeRunner(&stubJudgeRunner{
+				fn: func(_ context.Context, in JudgeInput) (entity.JudgeScore, error) {
+					capturedJudgeOutput = in.Output
+					return entity.JudgeScore{Faithfulness: 5, Relevance: 5, Completeness: 5, Rationale: "完整无截断", Model: "qwen-fast"}, nil
+				},
+			})
+		longRun, err := longSvc.RunLive(context.Background(), 1, LiveRunRequest{Mode: "single", EnableJudge: true, CaseType: entity.CaseTypeAssistantE2E, Input: entity.EvalCaseInput{Prompt: "深度对比"}})
+		if err != nil {
+			t.Fatalf("longRun err=%v", err)
+		}
+		if utf8.RuneCountInString(capturedJudgeOutput) != 4500 {
+			t.Fatalf("expected untruncated 4500-rune output passed to JudgeRunner, got %d runes", utf8.RuneCountInString(capturedJudgeOutput))
+		}
+		if utf8.RuneCountInString(longRun.Items[0].OutputPreview) != entity.MaxOutputPreviewRunes {
+			t.Fatalf("expected persisted OutputPreview capped at %d runes, got %d", entity.MaxOutputPreviewRunes, utf8.RuneCountInString(longRun.Items[0].OutputPreview))
+		}
 	})
 
 	t.Run("batch caps (>10 and deepSearch>3), sequential max concurrency=1, output_preview<=4000, 409 lock + release, cancel & batch_timeout", func(t *testing.T) {
