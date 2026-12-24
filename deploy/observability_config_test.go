@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestObservabilityConfigsAndECS2GResourceBounds(t *testing.T) {
@@ -124,5 +127,145 @@ func TestObservabilityConfigsAndECS2GResourceBounds(t *testing.T) {
 		if !strings.Contains(string(envRaw), "XLH_SEARCH_MAX_RESULTS=8") {
 			t.Fatalf("%s must set XLH_SEARCH_MAX_RESULTS=8", envPath)
 		}
+	}
+
+	// 5. LightRAG 1.5.7 game-domain entity prompt YAML & Compose wiring contract
+	promptRaw, err := os.ReadFile("lightrag/entity_types_game.yaml")
+	if err != nil {
+		t.Fatalf("read lightrag/entity_types_game.yaml: %v", err)
+	}
+	if err := validateLightRAGEntityPromptYAML(promptRaw); err != nil {
+		t.Fatalf("invalid lightrag/entity_types_game.yaml: %v", err)
+	}
+	if err := validateComposeLightRAGEnv(composeRaw); err != nil {
+		t.Fatalf("invalid docker-compose.ecs-2g.yml lightrag config: %v", err)
+	}
+}
+
+func validateLightRAGEntityPromptYAML(raw []byte) error {
+	var profile struct {
+		Guidance     string   `yaml:"entity_types_guidance"`
+		TextExamples []string `yaml:"entity_extraction_examples"`
+		JSONExamples []string `yaml:"entity_extraction_json_examples"`
+	}
+	if err := yaml.Unmarshal(raw, &profile); err != nil {
+		return fmt.Errorf("yaml unmarshal: %w", err)
+	}
+	if strings.TrimSpace(profile.Guidance) == "" {
+		return fmt.Errorf("entity_types_guidance must be non-empty")
+	}
+	for _, canonicalKey := range []string{
+		"Content", "Creature", "Person", "Artifact", "Method",
+		"Concept", "Location", "Event", "Organization", "Category", "Data",
+	} {
+		if !strings.Contains(profile.Guidance, canonicalKey) {
+			return fmt.Errorf("entity_types_guidance missing canonical graph key %q", canonicalKey)
+		}
+	}
+	if len(profile.TextExamples) == 0 {
+		return fmt.Errorf("entity_extraction_examples must be non-empty")
+	}
+	for i, ex := range profile.TextExamples {
+		if strings.TrimSpace(ex) == "" {
+			return fmt.Errorf("entity_extraction_examples[%d] is empty", i)
+		}
+		if !strings.Contains(ex, "{tuple_delimiter}") || !strings.Contains(ex, "{completion_delimiter}") {
+			return fmt.Errorf("entity_extraction_examples[%d] missing LightRAG 1.5.7 delimiters", i)
+		}
+	}
+	if len(profile.JSONExamples) == 0 {
+		return fmt.Errorf("entity_extraction_json_examples must be non-empty")
+	}
+	for i, ex := range profile.JSONExamples {
+		var parsed struct {
+			Entities      []map[string]any `json:"entities"`
+			Relationships []map[string]any `json:"relationships"`
+		}
+		if err := json.Unmarshal([]byte(ex), &parsed); err != nil {
+			return fmt.Errorf("entity_extraction_json_examples[%d] invalid JSON: %w", i, err)
+		}
+		if len(parsed.Entities) == 0 || len(parsed.Relationships) == 0 {
+			return fmt.Errorf("entity_extraction_json_examples[%d] must include entities and relationships", i)
+		}
+	}
+	return nil
+}
+
+func validateComposeLightRAGEnv(composeRaw []byte) error {
+	var doc struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+			Volumes     []string          `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(composeRaw, &doc); err != nil {
+		return fmt.Errorf("compose yaml unmarshal: %w", err)
+	}
+	lr, ok := doc.Services["lightrag"]
+	if !ok {
+		return fmt.Errorf("missing lightrag service")
+	}
+	if _, deprecated := lr.Environment["ENTITY_TYPES"]; deprecated {
+		return fmt.Errorf("deprecated ENTITY_TYPES env var must NOT be set in LightRAG 1.5.7")
+	}
+	if lr.Environment["ENTITY_TYPE_PROMPT_FILE"] != "/app/entity_types_game.yaml" {
+		return fmt.Errorf("ENTITY_TYPE_PROMPT_FILE=%q, want /app/entity_types_game.yaml", lr.Environment["ENTITY_TYPE_PROMPT_FILE"])
+	}
+	if !strings.Contains(lr.Environment["CHUNK_SIZE"], "800") || !strings.Contains(lr.Environment["CHUNK_OVERLAP_SIZE"], "80") {
+		return fmt.Errorf("expected CHUNK_SIZE=800 and CHUNK_OVERLAP_SIZE=80 defaults, got %q / %q", lr.Environment["CHUNK_SIZE"], lr.Environment["CHUNK_OVERLAP_SIZE"])
+	}
+	mounted := false
+	for _, v := range lr.Volumes {
+		if strings.Contains(v, "entity_types_game.yaml:/app/entity_types_game.yaml") {
+			mounted = true
+			break
+		}
+	}
+	if !mounted {
+		return fmt.Errorf("lightrag service must mount entity_types_game.yaml")
+	}
+	return nil
+}
+
+func TestLightRAGEntityPromptAndComposeNegativeValidation(t *testing.T) {
+	negYAML := map[string]string{
+		"missing guidance": `
+entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
+entity_extraction_json_examples: ['{"entities":[{"name":"A"}],"relationships":[{"source":"A","target":"B"}]}']
+`,
+		"missing delimiters": `
+entity_types_guidance: "Content Creature Person Artifact Method Concept Location Event Organization Category Data"
+entity_extraction_examples: ["plain example without delimiters"]
+entity_extraction_json_examples: ['{"entities":[{"name":"A"}],"relationships":[{"source":"A","target":"B"}]}']
+`,
+		"missing json examples": `
+entity_types_guidance: "Content Creature Person Artifact Method Concept Location Event Organization Category Data"
+entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
+`,
+		"invalid json example": `
+entity_types_guidance: "Content Creature Person Artifact Method Concept Location Event Organization Category Data"
+entity_extraction_examples: ["entity{tuple_delimiter}A{tuple_delimiter}Content{tuple_delimiter}desc\n{completion_delimiter}"]
+entity_extraction_json_examples: ["not valid json"]
+`,
+	}
+	for name, body := range negYAML {
+		if err := validateLightRAGEntityPromptYAML([]byte(body)); err == nil {
+			t.Fatalf("expected validateLightRAGEntityPromptYAML to reject %s", name)
+		}
+	}
+
+	deprecatedCompose := `
+services:
+  lightrag:
+    environment:
+      ENTITY_TYPES: '["Game"]'
+      ENTITY_TYPE_PROMPT_FILE: /app/entity_types_game.yaml
+      CHUNK_SIZE: "800"
+      CHUNK_OVERLAP_SIZE: "80"
+    volumes:
+      - ./lightrag/entity_types_game.yaml:/app/entity_types_game.yaml:ro
+`
+	if err := validateComposeLightRAGEnv([]byte(deprecatedCompose)); err == nil {
+		t.Fatalf("expected validateComposeLightRAGEnv to reject deprecated ENTITY_TYPES")
 	}
 }

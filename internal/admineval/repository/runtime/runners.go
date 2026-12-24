@@ -183,9 +183,10 @@ func (r *KnowledgeRunner) SearchKnowledge(ctx context.Context, query, mode, game
 			sources[sk] = true
 		}
 		items = append(items, admineval.KBSearchItem{
-			Kind:      kind,
-			SourceKey: ev.SourceKey,
-			Text:      ev.Text,
+			Kind:       kind,
+			SourceKey:  ev.SourceKey,
+			Text:       ev.Text,
+			Attributes: ev.Attributes,
 		})
 	}
 	return admineval.KBSearchOutput{
@@ -336,13 +337,13 @@ const judgeSystemPromptAssistantE2E = `<role>
 </output_contract>`
 
 const judgeSystemPromptKBRecall = `<role>
-你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge），负责评测知识库召回结果（kb_recall）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
+你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge），依据 RAGAS（Context Precision / Context Entity Recall）与 GraphRAG（Comprehensiveness / 多跳关联深度）标准，评测游戏知识库与知识图谱召回结果（kb_recall）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
 </role>
 
 <rubric>
-- faithfulness（忠实度 1-5）：召回片段是否真实属于目标游戏与主题，是否存在跨游戏串味或无关噪声混入。
-- relevance（相关性 1-5）：召回内容与【评测输入/问题】检索词的语义匹配程度。
-- completeness（完整性 1-5）：召回片段是否覆盖查询涉及的关键维度（机制、配置、更新或玩法要点）。若末尾含截断说明，不得因预览截断扣分。
+- faithfulness（忠实度与纯净度 1-5）：对应 RAGAS Context Precision——召回片段、实体与关系是否严格归属目标游戏与主题，零跨游戏串台、零 PC 硬件配置/商店促销/周边/URL 等垃圾噪声混入。
+- relevance（相关性与实体覆盖 1-5）：对应 RAGAS Context Entity Recall——召回内容与图谱节点是否精准命中【评测输入/问题】涉及的核心 Boss、职业、流派、武器、义体、护符或机制实体。
+- completeness（全面性与多跳深度 1-5）：对应 GraphRAG Comprehensiveness——召回片段与图谱关系是否完整覆盖问题涉及的多维机制或跨实体联动要点（如招式→克制、职业→兼职/难度、流派→核心装备）。若末尾含截断说明，不得因预览截断扣分。
 </rubric>
 
 <output_contract>

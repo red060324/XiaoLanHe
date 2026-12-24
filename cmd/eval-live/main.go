@@ -96,7 +96,7 @@ type evalCLIReport struct {
 
 func main() {
 	var (
-		seedFlag    = flag.Bool("seed", false, "idempotently seed the 24-case Golden Eval Set into eval_case")
+		seedFlag    = flag.Bool("seed", false, "idempotently seed the 32-case Golden Eval Set into eval_case")
 		syncGolden  = flag.Bool("sync-golden", false, "update existing golden-* eval cases in place and create any missing golden cases (never modifies eval_run history)")
 		runOffline  = flag.Bool("run-offline", false, "run deterministic offline fixture + 70-case replay suite")
 		runLive     = flag.Bool("run-live", false, "run bounded sequential live evaluation batches against the seeded golden cases")

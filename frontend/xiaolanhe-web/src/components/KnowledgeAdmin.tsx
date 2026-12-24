@@ -5,6 +5,7 @@ import {
   KnowledgeDocumentPage,
   createKnowledgeDocument,
   deleteKnowledgeDocument,
+  fetchKnowledgeURL,
   getKnowledgeTrack,
   listKnowledgeDocuments,
 } from '../lib/api';
@@ -59,6 +60,7 @@ export default function KnowledgeAdmin() {
   const [documentPage, setDocumentPage] = useState<KnowledgeDocumentPage>(emptyKnowledgePage);
   const [knowledgeAvailable, setKnowledgeAvailable] = useState<boolean | null>(null);
   const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [fetchingUrl, setFetchingUrl] = useState(false);
   const [knowledgeNotice, setKnowledgeNotice] = useState('');
   const [knowledgeError, setKnowledgeError] = useState('');
   const generation = useRef(0);
@@ -143,6 +145,37 @@ export default function KnowledgeAdmin() {
     }
   }
 
+  async function handleFetchURL() {
+    const targetUrl = draft.sourceUrl.trim();
+    if (!targetUrl || fetchingUrl) return;
+    if ((draft.title.trim() !== '' || draft.contentText.trim() !== '') && !window.confirm('当前表单已填写标题或正文，确认用抓取结果覆盖草稿吗？')) {
+      return;
+    }
+    const current = generation.current;
+    setFetchingUrl(true);
+    setKnowledgeError('');
+    setKnowledgeNotice('');
+    try {
+      const fetched = await fetchKnowledgeURL(targetUrl);
+      if (generation.current !== current) return;
+      setDraft((prev) => ({
+        ...prev,
+        title: fetched.title || prev.title,
+        contentText: fetched.contentText,
+        sourceType: fetched.sourceType || prev.sourceType,
+        gameCode: prev.gameCode.trim() ? prev.gameCode : (fetched.suggestedGameCode ?? ''),
+      }));
+      const truncHint = fetched.truncated ? '（超长已按段落边界截断）' : '';
+      setKnowledgeNotice(`已通过 ${fetched.extractor} 抓取清洗正文，请审阅后再提交入库${truncHint}。`);
+    } catch (error) {
+      if (generation.current === current) {
+        setKnowledgeError(message(error, '网页正文抓取失败，请检查 URL 是否可公开访问或改为手工粘贴'));
+      }
+    } finally {
+      if (generation.current === current) setFetchingUrl(false);
+    }
+  }
+
   async function removeDocument(documentId: string) {
     if (!window.confirm('确认删除这份知识文档？删除完成前可能仍可被检索。')) return;
     setKnowledgeBusy(true);
@@ -196,9 +229,10 @@ export default function KnowledgeAdmin() {
                 />
               </label>
               <label>
-                游戏标识
+                游戏标识（英文 slug）
                 <input
                   aria-label="游戏标识"
+                  placeholder="例如：black-myth-wukong"
                   maxLength={64}
                   value={draft.gameCode}
                   onChange={(event) => setDraft({ ...draft, gameCode: event.target.value })}
@@ -223,16 +257,28 @@ export default function KnowledgeAdmin() {
                 />
               </label>
             </div>
-            <label>
-              来源 URL
-              <input
-                aria-label="来源 URL"
-                type="url"
-                maxLength={2048}
-                value={draft.sourceUrl}
-                onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })}
-              />
-            </label>
+            <div className="knowledge-url-field">
+              <label htmlFor="knowledge-source-url">来源 URL</label>
+              <div className="settings-actions">
+                <input
+                  id="knowledge-source-url"
+                  aria-label="来源 URL"
+                  type="url"
+                  placeholder="https://bg3.wiki/wiki/Classes 或公开攻略页 URL"
+                  maxLength={2048}
+                  value={draft.sourceUrl}
+                  onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })}
+                />
+                <button
+                  className="outline-button"
+                  type="button"
+                  disabled={fetchingUrl || !draft.sourceUrl.trim()}
+                  onClick={() => void handleFetchURL()}
+                >
+                  {fetchingUrl ? '抓取清洗中…' : '抓取网页正文'}
+                </button>
+              </div>
+            </div>
             <label>
               正文
               <textarea
@@ -245,7 +291,7 @@ export default function KnowledgeAdmin() {
               />
             </label>
             <div className="settings-actions">
-              <button type="submit" disabled={knowledgeBusy}>
+              <button type="submit" disabled={knowledgeBusy || fetchingUrl}>
                 提交并跟踪索引
               </button>
               <button
@@ -275,9 +321,11 @@ export default function KnowledgeAdmin() {
               documents.map((document) => (
                 <article key={document.documentId}>
                   <div>
-                    <strong>{document.sourceKey}</strong>
+                    <strong>{document.title || document.sourceKey}</strong>
                     <span>
+                      {document.gameCode ? `[${document.gameCode}] · ` : ''}
                       {document.status} · {document.chunksCount} chunks · {document.contentLength} chars
+                      {document.title ? ` · ${document.sourceKey}` : ''}
                     </span>
                   </div>
                   <button

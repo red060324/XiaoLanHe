@@ -71,10 +71,21 @@ type SearchResult struct {
 
 type Document struct {
 	DocumentID, SourceKey, Status string
+	Title, SourceType, GameCode   string
 	ContentLength, ChunksCount    int
 	CreatedAt, UpdatedAt          time.Time
 	FailureCode                   string
 	TrackID                       string
+}
+
+type FetchedPage struct {
+	URL               string
+	Title             string
+	ContentText       string
+	SourceType        string
+	Extractor         string
+	SuggestedGameCode string
+	Truncated         bool
 }
 
 type Track struct {
@@ -136,18 +147,88 @@ type Health struct {
 	PipelineActive, RecoveryRequired                         bool
 }
 
-var managedSourcePattern = regexp.MustCompile(`^(xlh-[0-9a-f]{64}\.txt|xlh-legacy-[1-9][0-9]*\.txt)$`)
+var (
+	managedSourcePattern = regexp.MustCompile(`^(xlh-[0-9a-f]{64}\.txt|xlh-g-[a-z0-9][a-z0-9_-]{0,63}-[0-9a-f]{64}\.txt|xlh-legacy-[1-9][0-9]*\.txt)$`)
+	gameCodeSlugPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	gameScopedKeyPattern = regexp.MustCompile(`^xlh-g-([a-z0-9][a-z0-9_-]{0,63})-[0-9a-f]{64}\.txt$`)
+)
 
 func IsManagedSource(value string) bool {
 	value = strings.TrimSpace(value)
 	return value == path.Base(value) && managedSourcePattern.MatchString(value)
 }
 
+// ExtractSourceGameCode extracts the canonical game slug embedded in one or
+// more <SEP>-separated managed source keys (xlh-g-<slug>-<64hex>.txt).
+// Returns "" when no game-scoped key is present or when multiple distinct games
+// appear in the same merged source list.
+func ExtractSourceGameCode(sourceKey string) string {
+	var found string
+	for _, part := range strings.Split(sourceKey, "<SEP>") {
+		part = strings.TrimSpace(part)
+		m := gameScopedKeyPattern.FindStringSubmatch(part)
+		if len(m) != 2 {
+			continue
+		}
+		if found == "" {
+			found = m[1]
+		} else if found != m[1] {
+			return ""
+		}
+	}
+	return found
+}
+
+// SourceKeyConflictsGame reports whether any <SEP>-separated segment of
+// sourceKey carries an explicit game slug that differs from wantGameCode.
+func SourceKeyConflictsGame(sourceKey, wantGameCode string) bool {
+	want := strings.ToLower(strings.TrimSpace(wantGameCode))
+	if want == "" {
+		return false
+	}
+	for _, part := range strings.Split(sourceKey, "<SEP>") {
+		part = strings.TrimSpace(part)
+		m := gameScopedKeyPattern.FindStringSubmatch(part)
+		if len(m) == 2 && m[1] != want {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseEnvelopeMetadata extracts Title, Source-Type, and Game-Code headers from
+// a LightRAG document envelope or content_summary preview.
+func ParseEnvelopeMetadata(summary string) (title, sourceType, gameCode string) {
+	lines := strings.Split(summary, "\n")
+	maxLines := len(lines)
+	if maxLines > 12 {
+		maxLines = 12
+	}
+	for i := 0; i < maxLines; i++ {
+		line := strings.TrimSpace(lines[i])
+		switch {
+		case len(line) >= len("Title:") && strings.EqualFold(line[:len("Title:")], "Title:"):
+			if title == "" {
+				title = strings.TrimSpace(line[len("Title:"):])
+			}
+		case len(line) >= len("Source-Type:") && strings.EqualFold(line[:len("Source-Type:")], "Source-Type:"):
+			if sourceType == "" {
+				sourceType = strings.TrimSpace(line[len("Source-Type:"):])
+			}
+		case len(line) >= len("Game-Code:") && strings.EqualFold(line[:len("Game-Code:")], "Game-Code:"):
+			if gameCode == "" {
+				gameCode = strings.ToLower(strings.TrimSpace(line[len("Game-Code:"):]))
+			}
+		}
+	}
+	return title, sourceType, gameCode
+}
+
 func NormalizeDraft(draft DocumentDraft) (DocumentDraft, string, string, error) {
 	draft.SourceType = strings.TrimSpace(draft.SourceType)
 	draft.Title = strings.TrimSpace(draft.Title)
 	draft.SourceURL = strings.TrimSpace(draft.SourceURL)
-	draft.GameCode = strings.TrimSpace(draft.GameCode)
+	draft.GameCode = strings.ToLower(strings.TrimSpace(draft.GameCode))
 	draft.RegionCode = strings.TrimSpace(draft.RegionCode)
 	draft.PatchVersion = strings.TrimSpace(draft.PatchVersion)
 	draft.ContentText = strings.TrimSpace(draft.ContentText)
@@ -165,6 +246,9 @@ func NormalizeDraft(draft DocumentDraft) (DocumentDraft, string, string, error) 
 			return DocumentDraft{}, "", "", ErrInvalidInput
 		}
 	}
+	if draft.GameCode != "" && !gameCodeSlugPattern.MatchString(draft.GameCode) {
+		return DocumentDraft{}, "", "", ErrInvalidInput
+	}
 	for _, value := range []string{draft.SourceType, draft.Title, draft.SourceURL, draft.GameCode, draft.RegionCode, draft.PatchVersion} {
 		if hasUnsafeHeaderRune(value) {
 			return DocumentDraft{}, "", "", ErrInvalidInput
@@ -180,13 +264,16 @@ func NormalizeDraft(draft DocumentDraft) (DocumentDraft, string, string, error) 
 		SourceType, Title, SourceURL, GameCode, RegionCode, PatchVersion, ContentText string
 	}{draft.SourceType, draft.Title, draft.SourceURL, draft.GameCode, draft.RegionCode, draft.PatchVersion, draft.ContentText})
 	sum := sha256.Sum256(canonical)
-	sourceKey := "xlh-" + hex.EncodeToString(sum[:]) + ".txt"
+	hashHex := hex.EncodeToString(sum[:])
+	sourceKey := "xlh-" + hashHex + ".txt"
+	if draft.GameCode != "" {
+		sourceKey = "xlh-g-" + draft.GameCode + "-" + hashHex + ".txt"
+	}
 	var envelope strings.Builder
 	envelope.WriteString("XiaoLanHe-Knowledge-v1\n")
 	writeHeader := func(name, value string) { envelope.WriteString(name + ": " + value + "\n") }
 	writeHeader("Title", draft.Title)
 	writeHeader("Source-Type", draft.SourceType)
-	writeHeader("Source-URL", draft.SourceURL)
 	writeHeader("Game-Code", draft.GameCode)
 	writeHeader("Region-Code", draft.RegionCode)
 	writeHeader("Patch-Version", draft.PatchVersion)

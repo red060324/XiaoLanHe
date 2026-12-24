@@ -41,9 +41,25 @@ type SearchResponse struct {
 	Mode     string             `json:"mode"`
 	Items    []EvidenceResponse `json:"items"`
 }
+type FetchURLRequest struct {
+	URL string `json:"url"`
+}
+
+type FetchedPageResponse struct {
+	URL               string `json:"url"`
+	Title             string `json:"title"`
+	ContentText       string `json:"contentText"`
+	SourceType        string `json:"sourceType"`
+	Extractor         string `json:"extractor"`
+	SuggestedGameCode string `json:"suggestedGameCode,omitempty"`
+	Truncated         bool   `json:"truncated,omitempty"`
+}
+
 type DocumentResponse struct {
 	DocumentID    string  `json:"documentId"`
 	SourceKey     string  `json:"sourceKey"`
+	Title         string  `json:"title,omitempty"`
+	GameCode      string  `json:"gameCode,omitempty"`
 	Status        string  `json:"status"`
 	ContentLength int     `json:"contentLength"`
 	ChunksCount   int     `json:"chunksCount"`
@@ -143,6 +159,18 @@ func PresentGraph(value entity.GraphSnapshot) GraphResponse {
 		IsTruncated: value.IsTruncated,
 	}
 }
+func PresentFetchedPage(value entity.FetchedPage) FetchedPageResponse {
+	return FetchedPageResponse{
+		URL:               value.URL,
+		Title:             value.Title,
+		ContentText:       value.ContentText,
+		SourceType:        value.SourceType,
+		Extractor:         value.Extractor,
+		SuggestedGameCode: value.SuggestedGameCode,
+		Truncated:         value.Truncated,
+	}
+}
+
 func presentDocuments(values []entity.Document) []DocumentResponse {
 	result := make([]DocumentResponse, len(values))
 	for i, value := range values {
@@ -151,7 +179,18 @@ func presentDocuments(values []entity.Document) []DocumentResponse {
 			copy := value.FailureCode
 			failure = &copy
 		}
-		result[i] = DocumentResponse{DocumentID: value.DocumentID, SourceKey: value.SourceKey, Status: value.Status, ContentLength: value.ContentLength, ChunksCount: value.ChunksCount, CreatedAt: formatTime(value.CreatedAt), UpdatedAt: formatTime(value.UpdatedAt), FailureCode: failure}
+		result[i] = DocumentResponse{
+			DocumentID:    value.DocumentID,
+			SourceKey:     value.SourceKey,
+			Title:         value.Title,
+			GameCode:      value.GameCode,
+			Status:        value.Status,
+			ContentLength: value.ContentLength,
+			ChunksCount:   value.ChunksCount,
+			CreatedAt:     formatTime(value.CreatedAt),
+			UpdatedAt:     formatTime(value.UpdatedAt),
+			FailureCode:   failure,
+		}
 	}
 	return result
 }

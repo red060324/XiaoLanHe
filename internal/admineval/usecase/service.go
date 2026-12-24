@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/red060324/XiaoLanHe/internal/admineval/entity"
+	knowledgeentity "github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
@@ -699,7 +700,13 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 		citationApplicable := out.CitableEvidenceCount > 0
 		citationValid := true
 		if citationApplicable {
-			citationValid = out.CitationCount > 0 && out.ValidCitationCount == out.CitationCount
+			if out.CitationCount > 0 {
+				citationValid = out.ValidCitationCount == out.CitationCount
+			} else {
+				// Internal evidence (catalog/forum/lightrag) is never cited inline.
+				// Only exempt 0 external citations when T3_PLANNING was served with local catalog matches.
+				citationValid = strings.EqualFold(out.Tier, "T3_PLANNING") && out.SourceCounts["catalog"] > 0 && out.ValidCitationCount == out.CitationCount
+			}
 		}
 		answerChars := utf8.RuneCountInString(strings.TrimSpace(out.Text))
 		minCharsOK := tc.Expected.MinChars == 0 || answerChars >= tc.Expected.MinChars
@@ -746,33 +753,77 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 		}
 		var combined strings.Builder
 		previews := make([]map[string]any, 0, len(out.Items))
+		wantGame := strings.ToLower(strings.TrimSpace(tc.Input.GameCode))
+		crossGameLeakCount := 0
 		for _, chunk := range out.Items {
+			if name := strings.TrimSpace(chunk.Attributes["name"]); name != "" {
+				combined.WriteString(name)
+				combined.WriteString(": ")
+			} else if src := strings.TrimSpace(chunk.Attributes["source"]); src != "" {
+				tgt := strings.TrimSpace(chunk.Attributes["target"])
+				combined.WriteString(src)
+				if tgt != "" {
+					combined.WriteString(" -> ")
+					combined.WriteString(tgt)
+				}
+				combined.WriteString(": ")
+			}
 			combined.WriteString(chunk.Text)
 			combined.WriteByte('\n')
-			previews = append(previews, map[string]any{
+
+			if wantGame != "" {
+				leaked := knowledgeentity.SourceKeyConflictsGame(chunk.SourceKey, wantGame)
+				if !leaked {
+					_, _, envGame := knowledgeentity.ParseEnvelopeMetadata(chunk.Text)
+					if envGame != "" && !strings.EqualFold(envGame, wantGame) {
+						leaked = true
+					}
+				}
+				if leaked {
+					crossGameLeakCount++
+				}
+			}
+
+			preview := map[string]any{
 				"kind":      chunk.Kind,
 				"sourceKey": chunk.SourceKey,
 				"snippet":   entity.TruncateRunes(chunk.Text, 400),
-			})
+			}
+			if len(chunk.Attributes) > 0 {
+				preview["attributes"] = chunk.Attributes
+			}
+			previews = append(previews, preview)
 		}
 		combinedText := combined.String()
 		judgeOutput = combinedText
 		item.OutputPreview = entity.TruncateRunes(combinedText, entity.MaxOutputPreviewRunes)
 
 		kwCoverage := computeKeywordCoverage(combinedText, tc.Expected.ExpectedKeywords)
+		entityRecall := computeKeywordCoverage(combinedText, tc.Expected.ExpectedEntities)
+		forbiddenHitCount := countMatchedKeywords(combinedText, tc.Expected.ForbiddenKeywords)
+		cleanlinessRate := 0.0
+		if len(out.Items) > 0 {
+			cleanlinessRate = math.Round((1.0-float64(crossGameLeakCount)/float64(len(out.Items)))*1000) / 1000
+		}
+		graphSignalCount := out.KindCounts["entity"] + out.KindCounts["relationship"]
 		minHits := tc.Expected.MinHits
 		if minHits <= 0 {
 			minHits = 1
 		}
 		item.Metrics = map[string]any{
-			"mode":            out.Mode,
-			"hitCount":        len(out.Items),
-			"kindCounts":      out.KindCounts,
-			"uniqueSources":   out.UniqueSources,
-			"keywordCoverage": kwCoverage,
-			"items":           previews,
+			"mode":               out.Mode,
+			"hitCount":           len(out.Items),
+			"kindCounts":         out.KindCounts,
+			"uniqueSources":      out.UniqueSources,
+			"keywordCoverage":    kwCoverage,
+			"entityRecall":       entityRecall,
+			"crossGameLeakCount": crossGameLeakCount,
+			"cleanlinessRate":    cleanlinessRate,
+			"forbiddenHitCount":  forbiddenHitCount,
+			"graphSignalCount":   graphSignalCount,
+			"items":              previews,
 		}
-		item.Passed = len(out.Items) >= minHits && kwCoverage >= 1.0
+		item.Passed = len(out.Items) >= minHits && kwCoverage >= 1.0 && entityRecall >= 0.8 && crossGameLeakCount == 0 && forbiddenHitCount == 0
 
 	case entity.CaseTypeWebExtract:
 		judgeQuestion = tc.Input.ExtractQuery
@@ -1105,14 +1156,23 @@ func computeKeywordCoverage(text string, keywords []string) float64 {
 	if len(keywords) == 0 {
 		return 1.0
 	}
+	matched := countMatchedKeywords(text, keywords)
+	return math.Round((float64(matched)/float64(len(keywords)))*1000) / 1000
+}
+
+func countMatchedKeywords(text string, keywords []string) int {
+	if len(keywords) == 0 {
+		return 0
+	}
 	lower := strings.ToLower(text)
 	matched := 0
 	for _, kw := range keywords {
-		if strings.Contains(lower, strings.ToLower(strings.TrimSpace(kw))) {
+		trimmed := strings.ToLower(strings.TrimSpace(kw))
+		if trimmed != "" && strings.Contains(lower, trimmed) {
 			matched++
 		}
 	}
-	return math.Round((float64(matched)/float64(len(keywords)))*1000) / 1000
+	return matched
 }
 
 func computeSetMetrics(expected, actual []string) (precision, recall float64) {

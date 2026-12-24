@@ -72,9 +72,10 @@ type AssistantDiagnosticRunner interface {
 }
 
 type KBSearchItem struct {
-	Kind      string
-	SourceKey string
-	Text      string
+	Kind       string
+	SourceKey  string
+	Text       string
+	Attributes map[string]string
 }
 
 type KBSearchOutput struct {

@@ -17,5 +17,6 @@ RUN pip install --no-cache-dir \
     uvicorn
 
 RUN mkdir -p /app/data/rag_storage /app/data/inputs
+COPY entity_types_game.yaml /app/entity_types_game.yaml
 EXPOSE 9621
 CMD ["lightrag-server"]

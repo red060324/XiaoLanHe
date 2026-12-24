@@ -97,12 +97,24 @@ export type KnowledgeAccepted = {
 export type KnowledgeDocument = {
   documentId: string;
   sourceKey: string;
+  title?: string;
+  gameCode?: string;
   status: string;
   contentLength: number;
   chunksCount: number;
   createdAt?: string;
   updatedAt?: string;
   failureCode?: string | null;
+};
+
+export type KnowledgeFetchedPage = {
+  url: string;
+  title: string;
+  contentText: string;
+  sourceType: string;
+  extractor: string;
+  suggestedGameCode?: string;
+  truncated?: boolean;
 };
 
 export type KnowledgeTrack = {
@@ -446,6 +458,14 @@ export async function createKnowledgeDocument(draft: KnowledgeDocumentDraft): Pr
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(draft)
+  });
+}
+
+export async function fetchKnowledgeURL(url: string): Promise<KnowledgeFetchedPage> {
+  return requestJSON<KnowledgeFetchedPage>('/api/admin/knowledge/fetch-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url })
   });
 }
 
