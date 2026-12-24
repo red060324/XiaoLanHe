@@ -52,13 +52,13 @@ a shared 2 vCPU / 2 GiB ECS node:
    high-entropy credentials (`XLH_POSTGRES_PASSWORD`, `XLH_REDIS_PASSWORD`,
    `XLH_LIGHTRAG_API_KEY` >= 32 chars, DashScope and Tavily keys). Never commit
    `deploy/ecs-2g.env`.
-2. Start or update the stack (always include `-p deploy` to match the CI/CD project name and avoid duplicate containers):
+2. Start or maintain the stack (always include `-p deploy` to match the CI/CD project name and avoid duplicate containers). On production ECS, `/opt/xiaolanhe` is a **deployment runtime directory** that consumes CI/CD release artifacts (not a manual `git pull` development workspace); the host retains only private `deploy/ecs-2g.env` credentials and persistent Docker volumes:
 
 ```bash
 # Initial bootstrap on a fresh host
 docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --build
 
-# Production app-only restart or Compose port-binding sync (no local build on 2G ECS)
+# Emergency app-only manual restart (routine Compose & image updates are synced automatically by CI/CD)
 XLH_APP_IMAGE=crpi-80dvxw9gjxwditzc-vpc.cn-hangzhou.personal.cr.aliyuncs.com/red-1/xiaolanhe:latest \
   docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build --no-deps xiaolanhe
 ```
@@ -82,12 +82,20 @@ curl -fsS http://127.0.0.1:8088/readyz
   `Repository checks` (`verify`) and evaluates `scripts/check-deploy-needed.sh`
   (`should_deploy`). Docs/Spec-only pushes stop after `verify`; runtime, build,
   Compose, or workflow changes (and any `workflow_dispatch`) proceed to build
-  and push the immutable image to Aliyun ACR -> pull by `@sha256` digest from
-  VPC ACR on the Hangzhou ECS host -> recreate `xiaolanhe` with
-  `--no-build --no-deps` while keeping `deploy/ecs-2g.env` strictly read-only
-  and leaving stateful containers untouched -> verify `/healthz` and running
-  container `.Image == expected` -> prune only stale `xiaolanhe` tags and
-  dangling layers.
+  and push the immutable image to Aliyun ACR -> upload `deploy/docker-compose.ecs-2g.yml`
+  to an isolated `/tmp/xlh-compose-sync-<run_id>-<attempt>` staging directory ->
+  validate it with `docker compose ... config --quiet` against the host's
+  strictly read-only `deploy/ecs-2g.env` and atomically replace
+  `/opt/xiaolanhe/deploy/docker-compose.ecs-2g.yml` (leaving the existing file
+  untouched on validation failure) -> pull by `@sha256` digest from VPC ACR ->
+  recreate `xiaolanhe` with `--no-build --no-deps` -> verify `/healthz`,
+  running container `.Image == expected`, and port binding -> prune only stale
+  `xiaolanhe` tags and dangling layers.
+- **Stateful services boundary**: because CI/CD intentionally runs
+  `up -d --no-build --no-deps xiaolanhe`, Compose changes affecting stateful
+  containers (`postgres`, `redis`, `lightrag`, `searxng`) are synced to disk
+  without automatically restarting those containers; apply stateful service
+  changes deliberately during a planned maintenance window.
 
 ### Domain, HTTPS & Cookie Security
 
