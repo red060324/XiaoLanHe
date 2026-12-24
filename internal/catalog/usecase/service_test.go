@@ -175,12 +175,25 @@ func (s *catalogStore) FindBySlug(_ context.Context, slug string, pricing Pricin
 	s.slug, s.pricing, s.viewerID = slug, pricing, viewerID
 	return s.game, nil
 }
-func (s *catalogStore) FindDetailedBySlugs(_ context.Context, _ []string, pricing Pricing, viewerID int64) ([]entity.Game, error) {
+func (s *catalogStore) FindDetailedBySlugs(_ context.Context, slugs []string, pricing Pricing, viewerID int64) ([]entity.Game, error) {
 	s.pricing, s.viewerID = pricing, viewerID
 	if s.game.Slug != "" {
 		return []entity.Game{s.game}, nil
 	}
-	return s.items, nil
+	if len(slugs) == 0 {
+		return s.items, nil
+	}
+	bySlug := make(map[string]entity.Game, len(s.items))
+	for _, g := range s.items {
+		bySlug[g.Slug] = g
+	}
+	out := make([]entity.Game, 0, len(slugs))
+	for _, slug := range slugs {
+		if g, ok := bySlug[slug]; ok {
+			out = append(out, g)
+		}
+	}
+	return out, nil
 }
 func (s *catalogStore) FindPurchaseOffer(_ context.Context, _ int64, pricing Pricing) (entity.PurchaseOffer, error) {
 	s.pricing = pricing
@@ -200,4 +213,106 @@ func (s *catalogStore) OwnsEdition(_ context.Context, userID, editionID int64) (
 func (s *catalogStore) Save(_ context.Context, id int64, draft entity.Draft) (entity.Game, error) {
 	s.id, s.draft, s.saved = id, draft, true
 	return s.game, nil
+}
+
+func TestServiceSearchDetailedMatchSummary(t *testing.T) {
+	hades := entity.Game{
+		ID:        10,
+		Slug:      "hades",
+		Name:      "哈迪斯",
+		Summary:   "快节奏高口碑动作肉鸽 Roguelike 地牢游戏",
+		Platforms: []string{"pc", "switch"},
+		Editions:  []entity.Edition{{ID: 101, Name: "标准版", Prices: []entity.Price{{Region: "CN", Currency: "CNY", AmountMinor: 7800}}}},
+	}
+	wukong := entity.Game{
+		ID:        11,
+		Slug:      "black-myth-wukong",
+		Name:      "黑神话：悟空",
+		Summary:   "国产 3A 动作角色扮演 ARPG 游戏",
+		Platforms: []string{"pc", "ps5"},
+		Editions:  []entity.Edition{{ID: 102, Name: "标准版", Prices: []entity.Price{{Region: "CN", Currency: "CNY", AmountMinor: 26800}}}},
+	}
+	store := &catalogStore{items: []entity.Game{hades, wukong}}
+	svc := NewService(store)
+
+	// Default MatchSummary=false preserves T1 exact disambiguation (0 matches for genre-only recommendation query).
+	t1Res, err := svc.SearchDetailed(context.Background(), DetailedSearchInput{
+		Query:    "150元以内PC肉鸽游戏推荐",
+		Region:   "CN",
+		Currency: "CNY",
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatalf("T1 SearchDetailed err=%v", err)
+	}
+	if len(t1Res.Items) != 0 {
+		t.Fatalf("expected 0 items when MatchSummary=false on genre query, got %+v", t1Res.Items)
+	}
+
+	// MatchSummary=true matches genre & platform synonyms and returns Hades.
+	t3Res, err := svc.SearchDetailed(context.Background(), DetailedSearchInput{
+		Query:        "150元以内PC肉鸽游戏推荐",
+		Region:       "CN",
+		Currency:     "CNY",
+		Limit:        10,
+		MatchSummary: true,
+	})
+	if err != nil {
+		t.Fatalf("T3 SearchDetailed err=%v", err)
+	}
+	if len(t3Res.Items) == 0 {
+		t.Fatalf("expected MatchSummary=true to hit catalog games")
+	}
+	foundHades := false
+	for _, g := range t3Res.Items {
+		if g.Slug == "hades" {
+			foundHades = true
+		}
+	}
+	if !foundHades {
+		t.Fatalf("expected hades matched by 肉鸽/Roguelike synonym, got %+v", t3Res.Items)
+	}
+
+	// Genre-less query falls back to broad platform/active candidates.
+	broadRes, err := svc.SearchDetailed(context.Background(), DetailedSearchInput{
+		Query:        "推荐几个好玩的 PC 游戏",
+		Region:       "CN",
+		Currency:     "CNY",
+		Limit:        10,
+		MatchSummary: true,
+	})
+	if err != nil {
+		t.Fatalf("broad SearchDetailed err=%v", err)
+	}
+	if len(broadRes.Items) != 2 {
+		t.Fatalf("expected genre-less broad fallback to return both PC games, got %d", len(broadRes.Items))
+	}
+
+	// ASCII word-boundary protection: "Genshin Impact" / "Factorio" must not false-trigger "act" or "ns",
+	// and non-roguelike "空洞骑士" must not match "肉鸽".
+	hollow := entity.Game{
+		ID: 12, Slug: "hollow-knight", Name: "空洞骑士", Summary: "经典类银河恶魔城探索冒险游戏",
+		Platforms: []string{"pc", "switch"},
+	}
+	sim := entity.Game{
+		ID: 13, Slug: "stardew-valley", Name: "星露谷物语", Summary: "温馨农场模拟经营游戏",
+		Platforms: []string{"pc", "switch"},
+	}
+	store2 := &catalogStore{items: []entity.Game{hades, hollow, sim}}
+	svc2 := NewService(store2)
+
+	if slugs := matchCatalogBySummary("推荐类似 Genshin Impact 和 Factorio 的游戏", store2.items, 10); len(slugs) != 3 {
+		t.Fatalf("expected no false 'act'/'ns' genre filter on Genshin Impact/Factorio (broad fallback returns all 3), got %v", slugs)
+	}
+	roguelikeRes, err := svc2.SearchDetailed(context.Background(), DetailedSearchInput{
+		Query: "推荐 PC 肉鸽游戏", Region: "CN", Currency: "CNY", Limit: 10, MatchSummary: true,
+	})
+	if err != nil {
+		t.Fatalf("roguelikeRes err=%v", err)
+	}
+	for _, g := range roguelikeRes.Items {
+		if g.Slug == "hollow-knight" {
+			t.Fatalf("hollow-knight must not match roguelike query, got %+v", roguelikeRes.Items)
+		}
+	}
 }

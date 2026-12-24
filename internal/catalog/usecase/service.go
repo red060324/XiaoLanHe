@@ -122,11 +122,12 @@ func (s *Service) List(ctx context.Context, in ListInput) (ListResult, error) {
 }
 
 type DetailedSearchInput struct {
-	Query    string
-	Region   string
-	Currency string
-	Limit    int
-	ViewerID int64
+	Query        string
+	Region       string
+	Currency     string
+	Limit        int
+	ViewerID     int64
+	MatchSummary bool
 }
 
 type DetailedSearchResult struct {
@@ -185,6 +186,9 @@ func (s *Service) SearchDetailed(ctx context.Context, in DetailedSearchInput) (D
 			slugs = append(slugs, candidate.Game.Slug)
 		}
 	}
+	if in.MatchSummary && len(slugs) == 0 {
+		slugs = matchCatalogBySummary(query, catalogPool, limit)
+	}
 	items, err := s.loadDetailedGames(ctx, slugs, pricing, in.ViewerID)
 	if err != nil {
 		return DetailedSearchResult{}, err
@@ -212,6 +216,132 @@ func (s *Service) loadDetailedGames(ctx context.Context, slugs []string, pricing
 		return []entity.Game{}, nil
 	}
 	return s.store.FindDetailedBySlugs(ctx, slugs, pricing, viewerID)
+}
+
+type summaryGenreGroup struct {
+	queryTriggers []string
+	haystackTerms []string
+}
+
+var catalogSummaryGenreGroups = []summaryGenreGroup{
+	{
+		queryTriggers: []string{"肉鸽", "roguelike", "roguelite", "轻度rogue", "爬塔", "地牢"},
+		haystackTerms: []string{"肉鸽", "roguelike", "roguelite", "rogue", "类rogue", "随机", "牌组", "卡牌", "爬塔", "冥界", "黑帝斯", "哈迪斯", "尖塔", "小丑牌", "死亡细胞", "吸血鬼幸存者"},
+	},
+	{
+		queryTriggers: []string{"动作", "action", "act", "格斗", "砍杀"},
+		haystackTerms: []string{"动作", "action", "战斗", "格斗", "砍杀", "连招", "快节奏"},
+	},
+	{
+		queryTriggers: []string{"魂类", "类魂", "soulslike", "souls"},
+		haystackTerms: []string{"魂", "souls", "受苦", "只狼", "法环", "匹诺曹", "黑神话"},
+	},
+	{
+		queryTriggers: []string{"rpg", "角色扮演", "arpg", "crpg", "jrpg"},
+		haystackTerms: []string{"rpg", "角色扮演", "剧情", "冒险", "回合制", "博德之门", "巫师", "赛博朋克", "女神异闻录"},
+	},
+	{
+		queryTriggers: []string{"合作", "联机", "双人", "多人", "派对", "co-op", "coop"},
+		haystackTerms: []string{"合作", "联机", "双人", "多人", "派对", "好友", "co-op", "双人成行", "双影奇境", "猛兽派对", "饥荒"},
+	},
+	{
+		queryTriggers: []string{"策略", "战略", "strategy", "卡牌", "经营", "建造", "模拟"},
+		haystackTerms: []string{"策略", "战略", "卡牌", "建造", "殖民", "模拟", "自动化", "文明", "戴森球", "缺氧", "星露谷"},
+	},
+	{
+		queryTriggers: []string{"生存", "survival", "沙盒", "开放世界", "open world"},
+		haystackTerms: []string{"生存", "沙盒", "开放世界", "探索", "建造", "帕鲁", "泰拉瑞亚", "饥荒"},
+	},
+	{
+		queryTriggers: []string{"射击", "fps", "tps", "吃鸡", "枪战"},
+		haystackTerms: []string{"射击", "枪战", "战术", "fps", "apex", "反恐精英", "绝地求生", "绝地潜兵"},
+	},
+}
+
+func matchCatalogBySummary(query string, pool []entity.Game, limit int) []string {
+	if limit <= 0 || len(pool) == 0 {
+		return nil
+	}
+	lowerQ := strings.ToLower(strings.TrimSpace(query))
+
+	var activeGroups []summaryGenreGroup
+	for _, g := range catalogSummaryGenreGroups {
+		for _, trig := range g.queryTriggers {
+			if containsCatalogToken(lowerQ, trig) {
+				activeGroups = append(activeGroups, g)
+				break
+			}
+		}
+	}
+
+	var wantPlatforms []string
+	for _, p := range []struct {
+		trig string
+		code string
+	}{
+		{"pc", "pc"}, {"电脑", "pc"}, {"steam", "pc"},
+		{"switch", "switch"}, {"ns", "switch"}, {"任天堂", "switch"},
+		{"ps5", "ps5"}, {"playstation", "ps5"},
+		{"xbox", "xbox"},
+	} {
+		if containsCatalogToken(lowerQ, p.trig) {
+			wantPlatforms = append(wantPlatforms, p.code)
+		}
+	}
+
+	type scored struct {
+		slug  string
+		score int
+	}
+	var matches []scored
+	for _, game := range pool {
+		haystack := strings.ToLower(game.Name + " " + game.Slug + " " + game.Summary + " " + strings.Join(game.Aliases, " "))
+		score := 0
+		genreMatched := false
+		for _, g := range activeGroups {
+			for _, term := range g.haystackTerms {
+				if strings.Contains(haystack, term) {
+					score += 5
+					genreMatched = true
+					break
+				}
+			}
+		}
+		if len(activeGroups) > 0 && !genreMatched {
+			continue
+		}
+		for _, wp := range wantPlatforms {
+			for _, gp := range game.Platforms {
+				if strings.EqualFold(gp, wp) {
+					score += 2
+					break
+				}
+			}
+		}
+		if len(activeGroups) == 0 {
+			// Broad genre-less recommendation query (e.g. "推荐便宜游戏"): include catalog games
+			// so EvaluateCatalogCandidates can apply deterministic budget/platform constraints.
+			score += 1
+		}
+		if score > 0 {
+			matches = append(matches, scored{slug: game.Slug, score: score})
+		}
+	}
+
+	// Stable descending sort by score.
+	for i := 1; i < len(matches); i++ {
+		for j := i; j > 0 && matches[j].score > matches[j-1].score; j-- {
+			matches[j], matches[j-1] = matches[j-1], matches[j]
+		}
+	}
+	slugs := make([]string, 0, min(limit, len(matches)))
+	for _, m := range matches {
+		if len(slugs) >= limit {
+			break
+		}
+		slugs = append(slugs, m.slug)
+	}
+	return slugs
 }
 
 func (s *Service) Get(ctx context.Context, slug, region, currency string, viewerID int64) (entity.Game, error) {
@@ -289,6 +419,41 @@ func validateDraft(draft *entity.Draft) error {
 		}
 	}
 	return nil
+}
+
+func containsCatalogToken(lower, token string) bool {
+	if token == "" {
+		return false
+	}
+	asciiOnly := true
+	for i := 0; i < len(token); i++ {
+		if token[i] >= 0x80 {
+			asciiOnly = false
+			break
+		}
+	}
+	if !asciiOnly {
+		return strings.Contains(lower, token)
+	}
+	start := 0
+	for {
+		idx := strings.Index(lower[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(token)
+		leftOK := pos == 0 || !isCatalogASCIIAlphaNum(lower[pos-1])
+		rightOK := end == len(lower) || !isCatalogASCIIAlphaNum(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+func isCatalogASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 func normalizePricing(region, currency string) (Pricing, error) {

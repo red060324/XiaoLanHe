@@ -50,6 +50,7 @@ const (
 type evalServiceAPI interface {
 	ListCases(ctx context.Context, caseType adminevalentity.CaseType, limit int) ([]adminevalentity.EvalCase, error)
 	CreateCase(ctx context.Context, actorID int64, c adminevalentity.EvalCase) (adminevalentity.EvalCase, error)
+	UpdateCase(ctx context.Context, id int64, item adminevalentity.EvalCase) (adminevalentity.EvalCase, error)
 	RunOfflineSuite(ctx context.Context, actorID int64, label string) (adminevalentity.EvalRun, error)
 	RunLive(ctx context.Context, actorID int64, req admineval.LiveRunRequest) (adminevalentity.EvalRun, error)
 }
@@ -57,6 +58,7 @@ type evalServiceAPI interface {
 type seedSummary struct {
 	Total   int `json:"total"`
 	Created int `json:"created"`
+	Updated int `json:"updated,omitempty"`
 	Skipped int `json:"skipped"`
 }
 
@@ -95,6 +97,7 @@ type evalCLIReport struct {
 func main() {
 	var (
 		seedFlag    = flag.Bool("seed", false, "idempotently seed the 24-case Golden Eval Set into eval_case")
+		syncGolden  = flag.Bool("sync-golden", false, "update existing golden-* eval cases in place and create any missing golden cases (never modifies eval_run history)")
 		runOffline  = flag.Bool("run-offline", false, "run deterministic offline fixture + 70-case replay suite")
 		runLive     = flag.Bool("run-live", false, "run bounded sequential live evaluation batches against the seeded golden cases")
 		caseType    = flag.String("case-type", "all", "filter live cases: all | assistant_e2e | kb_recall | web_extract | preference_extract")
@@ -104,8 +107,8 @@ func main() {
 	)
 	flag.Parse()
 
-	if !*seedFlag && !*runOffline && !*runLive {
-		slog.Error("at least one of --seed, --run-offline, or --run-live is required")
+	if !*seedFlag && !*syncGolden && !*runOffline && !*runLive {
+		slog.Error("at least one of --seed, --sync-golden, --run-offline, or --run-live is required")
 		os.Exit(2)
 	}
 	if _, err := normalizeCaseTypeFilter(*caseType); err != nil {
@@ -151,6 +154,7 @@ func main() {
 
 	report, err := executeEvalCLI(rootCtx, svc, cliOptions{
 		Seed:        *seedFlag,
+		SyncGolden:  *syncGolden,
 		RunOffline:  *runOffline,
 		RunLive:     *runLive,
 		CaseType:    *caseType,
@@ -172,6 +176,7 @@ func main() {
 
 type cliOptions struct {
 	Seed        bool
+	SyncGolden  bool
 	RunOffline  bool
 	RunLive     bool
 	CaseType    string
@@ -194,7 +199,13 @@ func executeEvalCLI(ctx context.Context, svc evalServiceAPI, opts cliOptions) (e
 		CaseType:    strings.ToLower(strings.TrimSpace(opts.CaseType)),
 	}
 
-	if opts.Seed {
+	if opts.SyncGolden {
+		synced, syncErr := syncGoldenCases(ctx, svc, golden.DefaultCases())
+		if syncErr != nil {
+			return report, fmt.Errorf("sync golden cases: %w", syncErr)
+		}
+		report.Seed = &synced
+	} else if opts.Seed {
 		seeded, seedErr := seedGoldenCases(ctx, svc, golden.DefaultCases())
 		if seedErr != nil {
 			return report, fmt.Errorf("seed golden cases: %w", seedErr)
@@ -294,6 +305,42 @@ func seedGoldenCases(ctx context.Context, svc evalServiceAPI, cases []adminevale
 			return summary, fmt.Errorf("create golden case %q: %w", c.CaseKey, createErr)
 		}
 		seenKeys[strings.TrimSpace(c.CaseKey)] = true
+		summary.Created++
+	}
+	return summary, nil
+}
+
+func syncGoldenCases(ctx context.Context, svc evalServiceAPI, cases []adminevalentity.EvalCase) (seedSummary, error) {
+	existing, err := svc.ListCases(ctx, "", adminevalentity.MaxCaseListLimit)
+	if err != nil {
+		return seedSummary{}, err
+	}
+	byKey := make(map[string]adminevalentity.EvalCase, len(existing))
+	for _, c := range existing {
+		key := strings.TrimSpace(c.CaseKey)
+		if key != "" {
+			byKey[key] = c
+		}
+	}
+	summary := seedSummary{Total: len(cases)}
+	for _, c := range cases {
+		key := strings.TrimSpace(c.CaseKey)
+		if !strings.HasPrefix(key, "golden-") {
+			summary.Skipped++
+			continue
+		}
+		if cur, exists := byKey[key]; exists {
+			if _, updateErr := svc.UpdateCase(ctx, cur.ID, c); updateErr != nil {
+				return summary, fmt.Errorf("update golden case %q: %w", c.CaseKey, updateErr)
+			}
+			summary.Updated++
+			continue
+		}
+		created, createErr := svc.CreateCase(ctx, 0, c)
+		if createErr != nil {
+			return summary, fmt.Errorf("create golden case %q: %w", c.CaseKey, createErr)
+		}
+		byKey[key] = created
 		summary.Created++
 	}
 	return summary, nil

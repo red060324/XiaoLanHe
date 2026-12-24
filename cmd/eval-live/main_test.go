@@ -44,6 +44,18 @@ func (f *fakeEvalService) CreateCase(_ context.Context, _ int64, c adminevalenti
 	return c, nil
 }
 
+func (f *fakeEvalService) UpdateCase(_ context.Context, id int64, item adminevalentity.EvalCase) (adminevalentity.EvalCase, error) {
+	for i := range f.cases {
+		if f.cases[i].ID == id {
+			item.ID = id
+			item.CaseKey = f.cases[i].CaseKey
+			f.cases[i] = item
+			return item, nil
+		}
+	}
+	return adminevalentity.EvalCase{}, adminevalentity.ErrNotFound
+}
+
 func (f *fakeEvalService) RunOfflineSuite(_ context.Context, _ int64, label string) (adminevalentity.EvalRun, error) {
 	f.nextRunID++
 	return adminevalentity.EvalRun{
@@ -215,5 +227,57 @@ func TestExecuteEvalCLIFilterJudgeAndJSON(t *testing.T) {
 	raw, err := json.Marshal(report)
 	if err != nil || len(raw) == 0 {
 		t.Fatalf("report JSON marshal failed: %v", err)
+	}
+}
+
+func TestSyncGoldenCasesUpdatesOnlyGoldenInPlaceAndWorksStandalone(t *testing.T) {
+	svc := &fakeEvalService{}
+	// Seed custom non-golden case + outdated golden-web-01 case.
+	customCase, _ := svc.CreateCase(context.Background(), 1, adminevalentity.EvalCase{
+		CaseKey:  "custom-admin-01",
+		Title:    "管理员自定义评测",
+		CaseType: adminevalentity.CaseTypeWebExtract,
+		Input:    adminevalentity.EvalCaseInput{URL: "https://example.com"},
+	})
+	oldWeb01, _ := svc.CreateCase(context.Background(), 1, adminevalentity.EvalCase{
+		CaseKey:  "golden-web-01",
+		Title:    "旧版标题",
+		CaseType: adminevalentity.CaseTypeWebExtract,
+		Input:    adminevalentity.EvalCaseInput{URL: "https://www.heishenhua.com/"},
+	})
+
+	report, err := executeEvalCLI(context.Background(), svc, cliOptions{
+		SyncGolden: true,
+		Label:      "sync-only",
+	})
+	if err != nil {
+		t.Fatalf("standalone --sync-golden err=%v", err)
+	}
+	if report.Seed == nil || report.Seed.Total != 24 || report.Seed.Updated != 1 || report.Seed.Created != 23 {
+		t.Fatalf("unexpected sync summary: %+v", report.Seed)
+	}
+	if len(svc.liveReqs) != 0 || report.Offline != nil {
+		t.Fatalf("standalone --sync-golden should not run live or offline eval")
+	}
+
+	var gotCustom, gotWeb01, gotWeb03 adminevalentity.EvalCase
+	for _, c := range svc.cases {
+		switch c.CaseKey {
+		case customCase.CaseKey:
+			gotCustom = c
+		case "golden-web-01":
+			gotWeb01 = c
+		case "golden-web-03":
+			gotWeb03 = c
+		}
+	}
+	if gotCustom.Title != "管理员自定义评测" {
+		t.Fatalf("sync-golden modified non-golden case: %+v", gotCustom)
+	}
+	if gotWeb01.ID != oldWeb01.ID || gotWeb01.Input.URL != "https://store.steampowered.com/app/2358720/Black_Myth_Wukong/" {
+		t.Fatalf("golden-web-01 was not updated in place: %+v", gotWeb01)
+	}
+	if gotWeb03.Input.URL != "https://www.heishenhua.com/" || gotWeb03.Expected.ExpectedErrorClass != "empty_shell" {
+		t.Fatalf("golden-web-03 mismatch: %+v", gotWeb03)
 	}
 }

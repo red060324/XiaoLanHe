@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -313,14 +315,19 @@ func parseEvalDialog(dialogText string) []assistantentity.Message {
 	return msgs
 }
 
-const judgeSystemPrompt = `<role>
-你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
+const (
+	maxJudgeOutputRunes   = 5000
+	judgeTruncationNotice = "\n[注：评测预览已截断，请勿因尾部截断扣减完整性分]"
+)
+
+const judgeSystemPromptAssistantE2E = `<role>
+你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge），负责评测游戏助手端到端回答（assistant_e2e）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
 </role>
 
 <rubric>
-- faithfulness（忠实度 1-5）：是否存在无依据编造、夸大或与问题事实冲突。
-- relevance（相关性 1-5）：是否紧扣【评测输入/问题】核心诉求，无答非所问。
-- completeness（完整性 1-5）：是否给出清晰、可执行的完整要点。
+- faithfulness（忠实度 1-5）：是否存在无依据编造、夸大或与问题事实冲突。时间锚点规则：以用户输入中的【当前日期】为准，不得仅因待评输出提及当前日期及之前已发布的真实游戏版本、赛季或补丁而误判为“未来虚构”并扣分；若助手正确拒答只读越权（如领券/下单/发帖）或越界非游戏请求，属于高忠实度合规表现。
+- relevance（相关性 1-5）：是否紧扣【评测输入/问题】核心诉求，无答非所问；拒答理由须准确对应问题类型（只读越权应明确说明仅支持只读查询，而非误称“非游戏类问题”）。
+- completeness（完整性 1-5）：是否给出清晰、可执行的完整要点。截断豁免规则：若【待评输出】末尾包含“[注：评测预览已截断，请勿因尾部截断扣减完整性分]”，严禁因末尾被截断而扣减完整性分。
 </rubric>
 
 <output_contract>
@@ -328,29 +335,116 @@ const judgeSystemPrompt = `<role>
 {"faithfulness":5,"relevance":5,"completeness":4,"rationale":"简短中文评语"}
 </output_contract>`
 
+const judgeSystemPromptKBRecall = `<role>
+你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge），负责评测知识库召回结果（kb_recall）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
+</role>
+
+<rubric>
+- faithfulness（忠实度 1-5）：召回片段是否真实属于目标游戏与主题，是否存在跨游戏串味或无关噪声混入。
+- relevance（相关性 1-5）：召回内容与【评测输入/问题】检索词的语义匹配程度。
+- completeness（完整性 1-5）：召回片段是否覆盖查询涉及的关键维度（机制、配置、更新或玩法要点）。若末尾含截断说明，不得因预览截断扣分。
+</rubric>
+
+<output_contract>
+仅输出单个严格 JSON 对象，不含 Markdown 代码块或任何额外解释，三个分数字段必须为 1~5 整数：
+{"faithfulness":5,"relevance":5,"completeness":4,"rationale":"简短中文评语"}
+</output_contract>`
+
+const judgeSystemPromptWebExtract = `<role>
+你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge），负责评测网页正文提取与安全拦截结果（web_extract）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
+</role>
+
+<rubric>
+- faithfulness（忠实度 1-5）：提取正文是否忠实反映目标网页核心信息（或按安全/反爬规范如实返回受限/拦截错误），无乱码或凭空编造。
+- relevance（相关性 1-5）：提取结果是否聚焦目标 URL 或定向查询主题，噪声比例低。
+- completeness（完整性 1-5）：是否提取到足够可用的正文要点，或在预期拦截场景下准确返回错误分类。若末尾含截断说明，不得因预览截断扣分。
+</rubric>
+
+<output_contract>
+仅输出单个严格 JSON 对象，不含 Markdown 代码块或任何额外解释，三个分数字段必须为 1~5 整数：
+{"faithfulness":5,"relevance":5,"completeness":4,"rationale":"简短中文评语"}
+</output_contract>`
+
+const judgeSystemPromptPreferenceExtract = `<role>
+你是“小蓝盒”的只读效果评测裁判（LLM-as-a-Judge），负责评测 L3 长期偏好增量提取结果（preference_extract）。请严格从三个维度对【待评输出】进行 1~5 整数打分，并给出简短中文评语（<= 120 字）。
+</role>
+
+<rubric>
+- faithfulness（忠实度 1-5）：是否仅提取用户在对话中明确表达的稳定长期偏好（平台、喜欢类型、排斥类型），无过度推断或编造。特别规则：当输入为中性事实查询、单次查价或不含长期偏好的普通对话时，输出全空数组 [] 是理想的零幻觉正确结果，应给予高分（5 分），切勿因数组为空而扣分。
+- relevance（相关性 1-5）：提取的英文规范标签是否准确对应用户表达的平台/类型/排斥诉求；中性对话返回空增量同样视为完全相关（5 分）。
+- completeness（完整性 1-5）：是否完整覆盖对话中明确提及的全部新增、撤回或排斥偏好且未遗漏；中性对话返回空增量同样视为完整（5 分）。
+</rubric>
+
+<output_contract>
+仅输出单个严格 JSON 对象，不含 Markdown 代码块或任何额外解释，三个分数字段必须为 1~5 整数：
+{"faithfulness":5,"relevance":5,"completeness":4,"rationale":"简短中文评语"}
+</output_contract>`
+
+func judgeSystemPromptForCaseType(ct entity.CaseType) string {
+	switch ct {
+	case entity.CaseTypeKBRecall:
+		return judgeSystemPromptKBRecall
+	case entity.CaseTypeWebExtract:
+		return judgeSystemPromptWebExtract
+	case entity.CaseTypePreferenceExtract:
+		return judgeSystemPromptPreferenceExtract
+	default:
+		return judgeSystemPromptAssistantE2E
+	}
+}
+
 // EinoJudgeRunner calls a read-only BaseChatModel with explicit per-call
 // temperature=0.0 and strict integer JSON contract validation.
 type EinoJudgeRunner struct {
 	model     model.BaseChatModel
 	modelName string
+	now       func() time.Time
 }
 
 func NewEinoJudgeRunner(chatModel model.BaseChatModel, modelName string) *EinoJudgeRunner {
-	return &EinoJudgeRunner{model: chatModel, modelName: strings.TrimSpace(modelName)}
+	return &EinoJudgeRunner{
+		model:     chatModel,
+		modelName: strings.TrimSpace(modelName),
+		now:       time.Now,
+	}
+}
+
+// WithClock overrides the clock used to inject the current date anchor into Judge prompts.
+func (j *EinoJudgeRunner) WithClock(fn func() time.Time) *EinoJudgeRunner {
+	if j != nil && fn != nil {
+		j.now = fn
+	}
+	return j
+}
+
+func (j *EinoJudgeRunner) currentTime() time.Time {
+	if j != nil && j.now != nil {
+		return j.now()
+	}
+	return time.Now()
 }
 
 func (j *EinoJudgeRunner) Judge(ctx context.Context, in admineval.JudgeInput) (entity.JudgeScore, error) {
 	if j == nil || j.model == nil {
 		return entity.JudgeScore{}, entity.ErrUnavailable
 	}
-	prompt := fmt.Sprintf("【评测类型】%s\n【评测输入/问题】\n%s\n\n【待评输出】\n%s",
+	output := in.Output
+	if utf8.RuneCountInString(output) > maxJudgeOutputRunes {
+		output = entity.TruncateRunes(output, maxJudgeOutputRunes) + judgeTruncationNotice
+	}
+	var pb strings.Builder
+	fmt.Fprintf(&pb, "【当前日期】%s\n【评测类型】%s\n【评测输入/问题】\n%s\n\n【待评输出】\n%s",
+		j.currentTime().Format("2006-01-02"),
 		string(in.CaseType),
 		entity.TruncateRunes(in.Question, 1200),
-		entity.TruncateRunes(in.Output, 3000),
+		output,
 	)
+	if ref := strings.TrimSpace(in.ReferenceNotes); ref != "" {
+		fmt.Fprintf(&pb, "\n\n【参考说明】\n%s", entity.TruncateRunes(ref, 1200))
+	}
 	resp, err := j.model.Generate(ctx, []*schema.Message{
-		schema.SystemMessage(judgeSystemPrompt),
-		schema.UserMessage(prompt),
+		schema.SystemMessage(judgeSystemPromptForCaseType(in.CaseType)),
+		schema.UserMessage(pb.String()),
 	}, model.WithTemperature(0))
 	if err != nil {
 		return entity.JudgeScore{}, err

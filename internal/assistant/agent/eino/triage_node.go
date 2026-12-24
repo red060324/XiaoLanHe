@@ -28,11 +28,12 @@ const triageInstruction = `<role>
 1. T0_DIRECT：仅限以下四类，且必须设置 "units": [] 与 "skillId": "generic_qa"：
    - 寒暄问候与连通性测试（"test"、"你好"、"hi"）→ intent="greeting", responseMode="chat"；
    - 追问澄清或完全不涉及具体游戏的通用游戏概念/黑话解释（如“肉鸽是什么类型”、“TTK是什么意思”）→ intent="generic_qa", responseMode="qa"；
+   - **站内只读边界的写操作请求**（如要求助手代领优惠券、替用户下单/付款、代为发帖/删帖/修改评论或账号信息）→ **必须**设为 tier="T0_DIRECT", intent="readonly_action", responseMode="readonly_refusal", units=[]（即使提到具体游戏名也不得归类为 off_topic_refusal，也不得进入 T1/T2/T3）；
    - **非游戏领域的越界请求**（如编程作业/算法题、金融股票、医疗法律、做菜食谱、公文写作、与电子游戏无关的通用百科）→ **必须**设为 tier="T0_DIRECT", intent="off_topic", responseMode="off_topic_refusal", units=[]（不检索任何外部或站内资料）。注意：电竞赛事、游戏硬件外设与帧率优化（显卡/手柄/Steam Deck）、平台账号/存档/Mod 属于游戏相关，不要误判为 off_topic。
-   凡提到任何具体游戏作品（查价、介绍、玩法、版本、对比、推荐），一律进入 T1/T2/T3，不得使用 T0_DIRECT。
+   凡提到任何具体游戏作品的只读查询（查价、介绍、玩法、版本、对比、推荐），一律进入 T1/T2/T3，不得使用 T0_DIRECT（但上述代领优惠券/下单付款/发帖改库等写操作除外，必须走 T0_DIRECT/readonly_refusal）。
 2. T1_CATALOG_FACT：针对单款具体游戏的价格、各区售价（国区/港区/台区/美区/日区/欧区等）、版本区别、史低或库存查询。填写 "targetGameQuery"（仅当用户明确确认 L1 工作态中的 pendingDisambiguation 候选时才填 "confirmCandidateSlug"），并设置 "units": []。
-3. T2_RESEARCH：具体游戏的详细介绍、核心玩法、角色/Boss攻略、补丁改动、最新资讯或玩家口碑。生成 1~2 条聚焦子查询（多维度复杂问题最多 4 条；全部 requiredFacets 去重总数 <= 8）。遇到“说详细点”、“它各区多少钱”、“展开讲讲”等省略指代时，严格依据【会话历史与摘要】补全实体到 resolvedQuery 与查询词中。当 webEnabled 为 true 且涉及外部游戏信息或实时动态时，sources 应包含 "web"。仅当 sources 含 "lightrag" 时设置 lightragMode。
-4. T3_PLANNING：多款游戏横向对比、个性化游戏推荐或配队/阵容规划。生成 1~4 条正交子查询，对应设置 skillId 为 "recommend_games" 或 "build_team"（双游戏对比可用 "research_guide" 或 "recommend_games"）。
+3. T2_RESEARCH：具体游戏的详细介绍、核心玩法、角色/Boss攻略、补丁改动、最新资讯或玩家口碑。生成 1~2 条聚焦子查询（多维度复杂问题最多 4 条；全部 requiredFacets 去重总数 <= 8）。遇到“说详细点”、“它各区多少钱”、“展开讲讲”等省略指代时，严格依据【会话历史与摘要】补全实体到 resolvedQuery 与查询词中。涉及“玩家评价/真实口碑/值不值得买/优缺点/社区讨论”时，sources **必须**包含 "forum"（可同时并行 "lightrag" 与 "web"）。当 webEnabled 为 true 且涉及外部游戏信息或实时动态时，sources 应包含 "web"。仅当 sources 含 "lightrag" 时设置 lightragMode。
+4. T3_PLANNING：多款游戏横向对比、个性化游戏推荐或配队/阵容规划。生成 1~4 条正交子查询，对应设置 skillId 为 "recommend_games" 或 "build_team"（双游戏对比可用 "research_guide" 或 "recommend_games"）。当 skillId 为 "recommend_games" 时，sources **必须**包含 "catalog"（可并行 "web"），且若用户本轮明确提出预算上限（单位为分，如 100 元填 10000，currency="CNY"）或平台限制（如 ["pc"]），应在 constraintOverrides.hard 中填写。
 </tier_rules>
 
 <query_strategy>
@@ -48,13 +49,17 @@ const triageInstruction = `<role>
 {
   "schemaVersion": 2,
   "tier": "T0_DIRECT" | "T1_CATALOG_FACT" | "T2_RESEARCH" | "T3_PLANNING",
-  "intent": "greeting" | "generic_qa" | "off_topic" | "catalog_price" | "game_guide" | "game_recommendation" | "team_build",
+  "intent": "greeting" | "generic_qa" | "readonly_action" | "off_topic" | "catalog_price" | "game_guide" | "game_recommendation" | "team_build",
   "skillId": "generic_qa" | "research_guide" | "recommend_games" | "build_team",
   "skillVersion": "1.0.0",
-  "responseMode": "chat" | "qa" | "guide" | "ranked_recommendation" | "team_plan" | "off_topic_refusal",
+  "responseMode": "chat" | "qa" | "guide" | "ranked_recommendation" | "team_plan" | "readonly_refusal" | "off_topic_refusal",
   "resolvedQuery": "结合上下文消解指代后的完整用户问题（1-500字）",
   "targetGameQuery": "目标游戏名称（仅 T1_CATALOG_FACT 填写）",
   "confirmCandidateSlug": "候选 slug（仅确认 pendingDisambiguation 时填写）",
+  "constraintOverrides": {
+    "hard": {"maxPriceMinor": 10000, "currency": "CNY", "platforms": ["pc"]},
+    "softGenres": ["roguelike"]
+  },
   "units": [
     {
       "id": "q1",
@@ -139,7 +144,7 @@ func (n *TriageNode) Triage(
 	if decodeErr := decodeTriageJSON(response.Content, &decision); decodeErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled, now), "invalid_json", nil
 	}
-	normalizeTriageDecision(&decision, allowedSources, allowedModes, webEnabled)
+	normalizeTriageDecision(&decision, message, allowedSources, allowedModes, webEnabled)
 	if validateErr := decision.Validate(allowedSources, allowedModes, webEnabled); validateErr != nil {
 		return fallbackTriage(message, workingState, allowedSources, allowedModes, webEnabled, now), "invalid_contract", nil
 	}
@@ -151,6 +156,7 @@ func (n *TriageNode) Triage(
 // before strict contract validation so valid query rewrites are preserved.
 func normalizeTriageDecision(
 	d *entity.TriageDecision,
+	rawMessage string,
 	allowedSources map[entity.QuerySource]bool,
 	allowedModes map[entity.LightRAGMode]bool,
 	webEnabled bool,
@@ -168,6 +174,19 @@ func normalizeTriageDecision(
 		d.ResponseMode = "qa"
 	}
 	d.ResolvedQuery = truncateRunes(strings.TrimSpace(d.ResolvedQuery), 500)
+	if strings.EqualFold(strings.TrimSpace(d.Intent), "readonly_action") ||
+		strings.EqualFold(strings.TrimSpace(d.ResponseMode), "readonly_refusal") ||
+		isReadOnlyMutationRequest(rawMessage) {
+		d.Tier = entity.TierDirect
+		d.Intent = "readonly_action"
+		d.SkillID = "generic_qa"
+		d.ResponseMode = "readonly_refusal"
+		if d.ResolvedQuery == "" {
+			d.ResolvedQuery = truncateRunes(strings.TrimSpace(rawMessage), 500)
+		}
+		d.Units = nil
+		return
+	}
 	if strings.EqualFold(strings.TrimSpace(d.Intent), "off_topic") {
 		d.Tier = entity.TierDirect
 		d.Intent = "off_topic"
@@ -287,6 +306,218 @@ func normalizeTriageDecision(
 		cleanUnits = append(cleanUnits, u)
 	}
 	d.Units = cleanUnits
+
+	// P0-2: Ensure reputation/review/worth-buying research queries include SourceForum.
+	if d.Tier == entity.TierResearch && allowedSources[entity.SourceForum] && len(d.Units) > 0 {
+		if wantsCommunityForum(rawMessage, d.ResolvedQuery, d.Units) && !unitsContainSource(d.Units, entity.SourceForum) {
+			targetIdx := 0
+			for i, u := range d.Units {
+				if containsChineseRune(u.Text) {
+					targetIdx = i
+					break
+				}
+			}
+			d.Units[targetIdx].Sources = append(d.Units[targetIdx].Sources, entity.SourceForum)
+		}
+	}
+
+	// P0-4: Ensure T3 recommend_games includes SourceCatalog and turn-level hard constraints.
+	if d.Tier == entity.TierPlanning && d.SkillID == "recommend_games" {
+		if allowedSources[entity.SourceCatalog] && len(d.Units) > 0 && !unitsContainSource(d.Units, entity.SourceCatalog) {
+			d.Units[0].Sources = append([]entity.QuerySource{entity.SourceCatalog}, d.Units[0].Sources...)
+		}
+		populateTurnConstraintsFromQuery(&d.ConstraintOverrides, rawMessage, d.ResolvedQuery)
+	}
+}
+
+var (
+	reTurnBudgetCNY = regexp.MustCompile(`(?i)(?:预算|价格|不超过|低于|以内|以下|<=)\s*([0-9]{1,5})\s*(?:元|块|rmb|cny)?|([0-9]{1,5})\s*(?:元|块)\s*(?:以内|以下|内|左右)`)
+)
+
+func isReadOnlyMutationRequest(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" {
+		return false
+	}
+	hasAction := false
+	for _, verb := range []string{"帮我领", "帮我直接领", "直接领", "代领", "替我领", "帮我下单", "替我下单", "直接下单", "帮我买", "替我付款", "帮我付款", "帮我发帖", "替我发帖", "帮我删帖", "帮我改帖", "帮我删评", "帮我修改资料"} {
+		if strings.Contains(lower, verb) {
+			hasAction = true
+			break
+		}
+	}
+	if !hasAction {
+		return false
+	}
+	for _, target := range []string{"优惠券", "券", "下单", "付款", "支付", "购买", "发帖", "删帖", "改帖", "删评", "评论", "资料"} {
+		if strings.Contains(lower, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsChineseRune(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}
+
+func containsQueryToken(lower, token string) bool {
+	if token == "" {
+		return false
+	}
+	asciiOnly := true
+	for i := 0; i < len(token); i++ {
+		if token[i] >= 0x80 {
+			asciiOnly = false
+			break
+		}
+	}
+	if !asciiOnly {
+		return strings.Contains(lower, token)
+	}
+	start := 0
+	for {
+		idx := strings.Index(lower[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(token)
+		leftOK := pos == 0 || !isASCIIAlphaNum(lower[pos-1])
+		rightOK := end == len(lower) || !isASCIIAlphaNum(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func wantsCommunityForum(rawMessage, resolvedQuery string, units []entity.QueryUnit) bool {
+	combined := strings.ToLower(rawMessage + " " + resolvedQuery)
+	for _, u := range units {
+		combined += " " + strings.ToLower(u.Text)
+	}
+	for _, kw := range []string{"评价", "口碑", "值不值得买", "值得买", "优缺点", "社区", "评测", "玩家反馈", "差评", "好评", "review"} {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func unitHasSource(u entity.QueryUnit, target entity.QuerySource) bool {
+	for _, s := range u.Sources {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func unitsContainSource(units []entity.QueryUnit, target entity.QuerySource) bool {
+	for _, u := range units {
+		if unitHasSource(u, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasForeignCurrencyHint(lower string) bool {
+	for _, hint := range []string{"美元", "美金", "港币", "港元", "日元", "欧元", "英镑", "台币", "$", "€", "£"} {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	for _, code := range []string{"usd", "hkd", "jpy", "eur", "gbp", "twd"} {
+		if containsQueryToken(lower, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func populateTurnConstraintsFromQuery(overrides *entity.ConstraintOverrides, rawMessage, resolvedQuery string) {
+	if overrides == nil {
+		return
+	}
+	candidates := []string{strings.TrimSpace(rawMessage), strings.TrimSpace(resolvedQuery)}
+	if overrides.Hard.MaxPriceMinor == nil {
+		for _, text := range candidates {
+			if text == "" {
+				continue
+			}
+			lower := strings.ToLower(text)
+			if hasForeignCurrencyHint(lower) {
+				continue
+			}
+			if m := reTurnBudgetCNY.FindStringSubmatch(text); len(m) == 3 {
+				numStr := m[1]
+				if numStr == "" {
+					numStr = m[2]
+				}
+				var yuan int64
+				for _, ch := range numStr {
+					if ch >= '0' && ch <= '9' {
+						yuan = yuan*10 + int64(ch-'0')
+					}
+				}
+				if yuan > 0 && yuan <= 100000 {
+					minor := yuan * 100
+					overrides.Hard.MaxPriceMinor = &minor
+					if strings.TrimSpace(overrides.Hard.Currency) == "" {
+						overrides.Hard.Currency = "CNY"
+					}
+					break
+				}
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(overrides.Hard.Currency), "CNY") && strings.TrimSpace(overrides.Hard.Region) == "" {
+		overrides.Hard.Region = "CN"
+	}
+	if len(overrides.Hard.Platforms) == 0 {
+		for _, text := range candidates {
+			if text == "" {
+				continue
+			}
+			lower := strings.ToLower(text)
+			var plats []string
+			addPlat := func(p string) {
+				for _, existing := range plats {
+					if existing == p {
+						return
+					}
+				}
+				plats = append(plats, p)
+			}
+			if containsQueryToken(lower, "pc") || strings.Contains(lower, "电脑") || containsQueryToken(lower, "steam") {
+				addPlat("pc")
+			}
+			if containsQueryToken(lower, "switch") || containsQueryToken(lower, "ns") || strings.Contains(lower, "任天堂") {
+				addPlat("switch")
+			}
+			if containsQueryToken(lower, "ps5") || containsQueryToken(lower, "playstation") {
+				addPlat("ps5")
+			}
+			if containsQueryToken(lower, "xbox") {
+				addPlat("xbox")
+			}
+			if len(plats) > 0 {
+				overrides.Hard.Platforms = plats
+				break
+			}
+		}
+	}
 }
 
 func firstAllowedMode(allowedModes map[entity.LightRAGMode]bool) entity.LightRAGMode {
@@ -367,6 +598,16 @@ func fallbackTriage(
 	}
 
 	switch {
+	case isReadOnlyMutationRequest(trimmed):
+		return entity.TriageDecision{
+			SchemaVersion: 2,
+			Tier:          entity.TierDirect,
+			Intent:        "readonly_action",
+			SkillID:       "generic_qa",
+			SkillVersion:  "1.0.0",
+			ResponseMode:  "readonly_refusal",
+			ResolvedQuery: trimmed,
+		}
 	case lower == "hi" || lower == "hello" || lower == "你好" || lower == "嗨" || lower == "在吗" || lower == "test" || lower == "测试" || lower == "ping":
 		return entity.TriageDecision{
 			SchemaVersion: 2,
@@ -389,7 +630,7 @@ func fallbackTriage(
 			TargetGameQuery: extractGameQueryHint(trimmed),
 		}
 	case containsAny(lower, "推荐", "recommend", "比较", "compare", "换一款", "找同类"):
-		return entity.TriageDecision{
+		dec := entity.TriageDecision{
 			SchemaVersion: 2,
 			Tier:          entity.TierPlanning,
 			Intent:        "game_recommendation",
@@ -399,6 +640,8 @@ func fallbackTriage(
 			ResolvedQuery: trimmed,
 			Units:         defaultUnits(trimmed, allowedSources, allowedModes, webEnabled, false, now),
 		}
+		populateTurnConstraintsFromQuery(&dec.ConstraintOverrides, trimmed, trimmed)
+		return dec
 	case containsAny(lower, "组队", "阵容", "配队", "team", "party"):
 		return entity.TriageDecision{
 			SchemaVersion: 2,

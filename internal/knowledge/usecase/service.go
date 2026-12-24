@@ -50,14 +50,95 @@ func (s *Service) Search(ctx context.Context, in entity.SearchInput) (entity.Sea
 	if utf8.RuneCountInString(in.Query) < 1 || utf8.RuneCountInString(in.Query) > 100 || !in.Mode.Valid() || in.Limit < 1 || in.Limit > 10 || !optionalKnowledgeFilter(in.GameCode, 64) || !optionalKnowledgeFilter(in.RegionCode, 32) {
 		return entity.SearchResult{}, entity.ErrInvalidInput
 	}
-	result, err := s.provider.Search(ctx, in)
+	providerIn := in
+	if in.GameCode != "" {
+		expanded := in.Limit * 2
+		if expanded > 10 {
+			expanded = 10
+		}
+		providerIn.Limit = expanded
+	}
+	result, err := s.provider.Search(ctx, providerIn)
 	if err != nil {
 		return entity.SearchResult{}, err
 	}
-	if len(result.Items) > in.Limit {
+	if in.GameCode != "" {
+		result.Items = filterEvidenceByGameCode(result.Items, in.GameCode, in.Limit)
+	} else if len(result.Items) > in.Limit {
 		result.Items = result.Items[:in.Limit]
 	}
 	return result, nil
+}
+
+// filterEvidenceByGameCode performs a 2-pass envelope header + SourceKey filter
+// so LightRAG chunks, continuation chunks, entities, and relationships tagged
+// with a different Game-Code never contaminate a game-scoped retrieval.
+func filterEvidenceByGameCode(items []entity.Evidence, wantGameCode string, limit int) []entity.Evidence {
+	want := strings.ToLower(strings.TrimSpace(wantGameCode))
+	if want == "" || len(items) == 0 {
+		if len(items) > limit && limit > 0 {
+			return items[:limit]
+		}
+		return items
+	}
+	matchedSources := make(map[string]bool)
+	conflictSources := make(map[string]bool)
+	itemCodes := make([]string, len(items))
+	for i, ev := range items {
+		code := extractEnvelopeGameCode(ev.Text)
+		itemCodes[i] = code
+		sk := strings.ToLower(strings.TrimSpace(ev.SourceKey))
+		if code == "" || sk == "" {
+			continue
+		}
+		if code == want {
+			matchedSources[sk] = true
+		} else {
+			conflictSources[sk] = true
+		}
+	}
+
+	matched := make([]entity.Evidence, 0, len(items))
+	neutral := make([]entity.Evidence, 0, len(items))
+	for i, ev := range items {
+		code := itemCodes[i]
+		sk := strings.ToLower(strings.TrimSpace(ev.SourceKey))
+		if code != "" && code != want {
+			continue
+		}
+		if code == "" && sk != "" && conflictSources[sk] && !matchedSources[sk] {
+			continue
+		}
+		if code == want || (sk != "" && matchedSources[sk]) {
+			matched = append(matched, ev)
+		} else {
+			neutral = append(neutral, ev)
+		}
+	}
+
+	out := append(matched, neutral...)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func extractEnvelopeGameCode(text string) string {
+	lines := strings.Split(text, "\n")
+	maxLines := len(lines)
+	if maxLines > 12 {
+		maxLines = 12
+	}
+	for i := 0; i < maxLines; i++ {
+		line := strings.TrimSpace(lines[i])
+		if len(line) < len("Game-Code:") {
+			continue
+		}
+		if strings.EqualFold(line[:len("Game-Code:")], "Game-Code:") {
+			return strings.ToLower(strings.TrimSpace(line[len("Game-Code:"):]))
+		}
+	}
+	return ""
 }
 
 func (s *Service) Create(ctx context.Context, principal auth.Principal, draft entity.DocumentDraft) (entity.AcceptedDocument, error) {
