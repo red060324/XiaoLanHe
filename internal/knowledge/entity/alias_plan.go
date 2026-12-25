@@ -9,13 +9,18 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
-	GraphAliasCategorySingleAlias = "compatible_single_alias"
-	GraphAliasCategoryMultiAlias  = "compatible_multi_alias"
-	GraphAliasCategoryOverride    = "override_merge"
-	GraphAliasCategoryBrand       = "brand_alias"
+	GraphAliasCategorySingleAlias     = "compatible_single_alias"
+	GraphAliasCategoryMultiAlias      = "compatible_multi_alias"
+	GraphAliasCategoryCrossLangMirror = "cross_lang_mirror"
+	GraphAliasCategoryOverride        = "override_merge"
+	GraphAliasCategoryBrand           = "brand_alias"
+
+	GraphAliasOverrideKindSameBase        = "same_base"
+	GraphAliasOverrideKindCrossLangMirror = "cross_lang_mirror"
 
 	GraphAliasStatusKeepSeparate          = "resolved_keep_separate"
 	GraphAliasStatusAlreadySatisfiedSplit = "already_satisfied_keep_separate"
@@ -37,6 +42,7 @@ type GraphAliasOverrideFile struct {
 }
 
 type GraphAliasOverrideGroup struct {
+	Kind   string                `json:"kind,omitempty"`
 	Game   string                `json:"game"`
 	Names  []string              `json:"names"`
 	Merges []GraphAliasMergeSpec `json:"merges"`
@@ -81,15 +87,16 @@ type GraphAliasInvalidOverride struct {
 }
 
 type GraphAliasPlanSummary struct {
-	TotalEntities         int `json:"totalEntities"`
-	CandidateEntities     int `json:"candidateEntities"`
-	MergeGroupCount       int `json:"mergeGroupCount"`
-	MergeSourceCount      int `json:"mergeSourceCount"`
-	SingleAliasGroupCount int `json:"singleAliasGroupCount"`
-	ReviewGroupCount      int `json:"reviewGroupCount"`
-	ResolvedSeparateCount int `json:"resolvedSeparateCount"`
-	AlreadySatisfiedCount int `json:"alreadySatisfiedCount"`
-	InvalidOverrideCount  int `json:"invalidOverrideCount"`
+	TotalEntities             int `json:"totalEntities"`
+	CandidateEntities         int `json:"candidateEntities"`
+	MergeGroupCount           int `json:"mergeGroupCount"`
+	MergeSourceCount          int `json:"mergeSourceCount"`
+	SingleAliasGroupCount     int `json:"singleAliasGroupCount"`
+	CrossLangMirrorGroupCount int `json:"crossLangMirrorGroupCount"`
+	ReviewGroupCount          int `json:"reviewGroupCount"`
+	ResolvedSeparateCount     int `json:"resolvedSeparateCount"`
+	AlreadySatisfiedCount     int `json:"alreadySatisfiedCount"`
+	InvalidOverrideCount      int `json:"invalidOverrideCount"`
 }
 
 type GraphAliasPlan struct {
@@ -99,6 +106,104 @@ type GraphAliasPlan struct {
 	ReviewGroups     []GraphAliasReviewGroup     `json:"reviewGroups"`
 	ResolvedGroups   []GraphAliasResolvedGroup   `json:"resolvedGroups"`
 	InvalidOverrides []GraphAliasInvalidOverride `json:"invalidOverrides"`
+}
+
+type bilingualKind string
+
+const (
+	bilingualKindOther       bilingualKind = "other"
+	bilingualKindBilingual   bilingualKind = "bilingual"
+	bilingualKindReversed    bilingualKind = "reversed"
+	bilingualKindBareEnglish bilingualKind = "bare_english"
+)
+
+type bilingualClassification struct {
+	kind      bilingualKind
+	cnBase    string
+	rawEng    string
+	normEng   string
+	truncated bool
+}
+
+// ClassifyBilingualEntityName classifies an entity name into "bilingual"
+// (Han-containing base + English alias), "reversed" (English base +
+// Han-containing alias), "bare_english" (ASCII English without Han), or "other".
+func ClassifyBilingualEntityName(name string) (kind, cnBase, normEng string, truncated bool) {
+	cl := classifyBilingualEntity(name)
+	return string(cl.kind), cl.cnBase, cl.normEng, cl.truncated
+}
+
+func classifyBilingualEntity(name string) bilingualClassification {
+	base, alias, hasAlias := SplitGraphEntityName(name)
+	if base == "" {
+		return bilingualClassification{kind: bilingualKindOther}
+	}
+	if hasAlias {
+		if containsHan(base) && isEnglishPhrase(alias) {
+			norm, trunc := NormalizeGraphAlias(alias)
+			if norm != "" {
+				return bilingualClassification{
+					kind:      bilingualKindBilingual,
+					cnBase:    base,
+					rawEng:    alias,
+					normEng:   norm,
+					truncated: trunc,
+				}
+			}
+		} else if isEnglishPhrase(base) && containsHan(alias) {
+			norm, trunc := NormalizeGraphAlias(base)
+			if norm != "" {
+				return bilingualClassification{
+					kind:      bilingualKindReversed,
+					cnBase:    alias,
+					rawEng:    base,
+					normEng:   norm,
+					truncated: trunc,
+				}
+			}
+		}
+		return bilingualClassification{kind: bilingualKindOther}
+	}
+	if isEnglishPhrase(base) {
+		norm, trunc := NormalizeGraphAlias(base)
+		if norm != "" {
+			return bilingualClassification{
+				kind:      bilingualKindBareEnglish,
+				rawEng:    base,
+				normEng:   norm,
+				truncated: trunc,
+			}
+		}
+	}
+	return bilingualClassification{kind: bilingualKindOther}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEnglishPhrase(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || containsHan(trimmed) {
+		return false
+	}
+	hasLetter := false
+	for _, r := range trimmed {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+			hasLetter = true
+			continue
+		}
+		if (r >= 0x20 && r <= 0x7E) || r == '’' || r == '…' {
+			continue
+		}
+		return false
+	}
+	return hasLetter
 }
 
 func ParseGraphAliasOverrides(raw []byte) (*GraphAliasOverrideFile, error) {
@@ -145,6 +250,7 @@ func NormalizeGraphAlias(alias string) (norm string, truncated bool) {
 	s = strings.ReplaceAll(s, "…", "")
 	s = strings.ReplaceAll(s, "...", "")
 	s = strings.Trim(s, " \t\r\n.")
+	s = strings.Join(strings.Fields(s), " ")
 	if len(s) >= 4 && strings.HasSuffix(s, "s") &&
 		!strings.HasSuffix(s, "ss") &&
 		!strings.HasSuffix(s, "us") &&
@@ -193,14 +299,23 @@ func StrictSingleGameCode(sourceKey string) (string, bool) {
 
 // GraphAliasCandidateNames selects the minimal deterministic subset of graph
 // labels whose source file_paths must be fetched to compute an alias plan:
-// 1. Entities sharing a base name with at least one other entity
-// 2. Brand-misnamed entities (base "小蓝盒" / "XiaoLanHe")
-// 3. Entities whose normalized alias matches a brand-misnamed entity's alias
-// 4. Entities named in loaded overrides (to verify already_satisfied single targets)
+//  1. Entities sharing a base name with at least one other entity
+//  2. Brand-misnamed entities (base "小蓝盒" / "XiaoLanHe")
+//  3. Entities whose normalized alias matches a brand-misnamed entity's alias
+//  4. Entities named in loaded overrides (to verify already_satisfied single targets)
+//  5. Cross-language mirror candidates (normalized English key has both bilingual
+//     and bare_english/reversed members)
 func GraphAliasCandidateNames(allNames []string, overrides *GraphAliasOverrideFile) []string {
 	baseCount := make(map[string]int, len(allNames))
 	brandAliases := make(map[string]bool)
 	uniqueNames := make(map[string]bool, len(allNames))
+	type engBucket struct {
+		hasBilingual bool
+		hasPeer      bool
+		names        []string
+	}
+	engBuckets := make(map[string]*engBucket)
+
 	for _, raw := range allNames {
 		name := strings.TrimSpace(raw)
 		if name == "" || uniqueNames[name] {
@@ -216,6 +331,29 @@ func GraphAliasCandidateNames(allNames []string, overrides *GraphAliasOverrideFi
 			}
 		} else {
 			baseCount[base]++
+			cl := classifyBilingualEntity(name)
+			if cl.kind != bilingualKindOther && cl.normEng != "" {
+				b := engBuckets[cl.normEng]
+				if b == nil {
+					b = &engBucket{}
+					engBuckets[cl.normEng] = b
+				}
+				b.names = append(b.names, name)
+				if cl.kind == bilingualKindBilingual {
+					b.hasBilingual = true
+				} else {
+					b.hasPeer = true
+				}
+			}
+		}
+	}
+
+	mirrorCandidateNames := make(map[string]bool)
+	for _, b := range engBuckets {
+		if b.hasBilingual && b.hasPeer {
+			for _, n := range b.names {
+				mirrorCandidateNames[n] = true
+			}
 		}
 	}
 
@@ -233,7 +371,7 @@ func GraphAliasCandidateNames(allNames []string, overrides *GraphAliasOverrideFi
 	candidates := make([]string, 0)
 	for name := range uniqueNames {
 		base, alias, hasAlias := SplitGraphEntityName(name)
-		if IsBrandEntityBase(base) || baseCount[base] > 1 || overrideNames[name] {
+		if IsBrandEntityBase(base) || baseCount[base] > 1 || overrideNames[name] || mirrorCandidateNames[name] {
 			candidates = append(candidates, name)
 			continue
 		}
@@ -252,8 +390,20 @@ type gameBaseKey struct {
 	base string
 }
 
+type gameEngKey struct {
+	game string
+	eng  string
+}
+
+type gameEntityKey struct {
+	game string
+	name string
+}
+
 type validatedOverride struct {
-	key       gameBaseKey
+	kind      string // same_base | cross_lang_mirror
+	baseKey   gameBaseKey
+	engKey    gameEngKey
 	names     []string
 	nameSet   map[string]bool
 	merges    []GraphAliasMergeSpec
@@ -328,48 +478,133 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		})
 	}
 
-	// Validate overrides up front.
-	validOverrides := make(map[gameBaseKey]*validatedOverride)
-	invalidOverrideReasons := make(map[gameBaseKey]string)
+	// Validate overrides up front across dual keyspaces: same_base and cross_lang_mirror.
+	validSameBaseOverrides := make(map[gameBaseKey]*validatedOverride)
+	invalidSameBaseReasons := make(map[gameBaseKey]string)
+	validMirrorOverrides := make(map[gameEngKey]*validatedOverride)
+	invalidMirrorReasons := make(map[gameEngKey]string)
+
 	if overrides != nil {
 		if overrides.Version != 1 {
 			plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
 				Reason: fmt.Sprintf("invalid_version:%d", overrides.Version),
 			})
 		} else {
-			seenOverrideKeys := make(map[gameBaseKey]bool)
+			seenSameBaseKeys := make(map[gameBaseKey]bool)
+			seenMirrorKeys := make(map[gameEngKey]bool)
+			allValid := make([]*validatedOverride, 0, len(overrides.Groups))
+
 			for _, grp := range overrides.Groups {
-				vo, invReason, key := validateOverrideGroup(grp)
+				vo, invReason, label := validateOverrideGroup(grp)
 				if invReason != "" {
 					plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
 						Game:   strings.TrimSpace(grp.Game),
-						Base:   key.base,
+						Base:   label,
 						Names:  sortedDedup(grp.Names),
 						Reason: invReason,
 					})
-					if key.game != "" && key.base != "" {
-						invalidOverrideReasons[key] = invReason
+					kind := strings.ToLower(strings.TrimSpace(grp.Kind))
+					game := strings.ToLower(strings.TrimSpace(grp.Game))
+					if game != "" && label != "" {
+						if kind == GraphAliasOverrideKindCrossLangMirror {
+							invalidMirrorReasons[gameEngKey{game: game, eng: label}] = invReason
+						} else if kind == "" || kind == GraphAliasOverrideKindSameBase {
+							invalidSameBaseReasons[gameBaseKey{game: game, base: label}] = invReason
+						}
 					}
 					continue
 				}
-				if seenOverrideKeys[vo.key] {
-					plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
-						Game:   vo.key.game,
-						Base:   vo.key.base,
-						Names:  vo.names,
-						Reason: "duplicate_group",
-					})
-					delete(validOverrides, vo.key)
-					invalidOverrideReasons[vo.key] = "duplicate_group"
+				if vo.kind == GraphAliasOverrideKindCrossLangMirror {
+					if seenMirrorKeys[vo.engKey] {
+						plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+							Game:   vo.engKey.game,
+							Base:   vo.engKey.eng,
+							Names:  vo.names,
+							Reason: "duplicate_group",
+						})
+						delete(validMirrorOverrides, vo.engKey)
+						invalidMirrorReasons[vo.engKey] = "duplicate_group"
+						continue
+					}
+					seenMirrorKeys[vo.engKey] = true
+					validMirrorOverrides[vo.engKey] = vo
+					allValid = append(allValid, vo)
+				} else {
+					if seenSameBaseKeys[vo.baseKey] {
+						plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+							Game:   vo.baseKey.game,
+							Base:   vo.baseKey.base,
+							Names:  vo.names,
+							Reason: "duplicate_group",
+						})
+						delete(validSameBaseOverrides, vo.baseKey)
+						invalidSameBaseReasons[vo.baseKey] = "duplicate_group"
+						continue
+					}
+					seenSameBaseKeys[vo.baseKey] = true
+					validSameBaseOverrides[vo.baseKey] = vo
+					allValid = append(allValid, vo)
+				}
+			}
+
+			// Detect cross-group entity overlap across same_base and cross_lang_mirror overrides.
+			entityOwners := make(map[gameEntityKey][]*validatedOverride)
+			for _, vo := range allValid {
+				if vo.kind == GraphAliasOverrideKindCrossLangMirror {
+					if validMirrorOverrides[vo.engKey] != vo {
+						continue
+					}
+				} else {
+					if validSameBaseOverrides[vo.baseKey] != vo {
+						continue
+					}
+				}
+				game := vo.baseKey.game
+				if vo.kind == GraphAliasOverrideKindCrossLangMirror {
+					game = vo.engKey.game
+				}
+				for _, n := range vo.names {
+					ek := gameEntityKey{game: game, name: n}
+					entityOwners[ek] = append(entityOwners[ek], vo)
+				}
+			}
+			overlapped := make(map[*validatedOverride]bool)
+			for _, owners := range entityOwners {
+				if len(owners) > 1 {
+					for _, vo := range owners {
+						overlapped[vo] = true
+					}
+				}
+			}
+			for _, vo := range allValid {
+				if !overlapped[vo] {
 					continue
 				}
-				seenOverrideKeys[vo.key] = true
-				validOverrides[vo.key] = vo
+				if vo.kind == GraphAliasOverrideKindCrossLangMirror {
+					delete(validMirrorOverrides, vo.engKey)
+					invalidMirrorReasons[vo.engKey] = "overlapping_override_entity"
+					plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+						Game:   vo.engKey.game,
+						Base:   vo.engKey.eng,
+						Names:  vo.names,
+						Reason: "overlapping_override_entity",
+					})
+				} else {
+					delete(validSameBaseOverrides, vo.baseKey)
+					invalidSameBaseReasons[vo.baseKey] = "overlapping_override_entity"
+					plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+						Game:   vo.baseKey.game,
+						Base:   vo.baseKey.base,
+						Names:  vo.names,
+						Reason: "overlapping_override_entity",
+					})
+				}
 			}
 		}
 	}
 
-	// Track per-game entity resolution state for step 7 brand matching.
+	// Track per-game entity resolution state across Stage A (same_base),
+	// Stage B (cross_lang_mirror), and Stage C (brand).
 	type entityResolution struct {
 		status string // "merged", "resolved", "review", "standalone"
 		target string
@@ -382,7 +617,8 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		resolutions[game][name] = entityResolution{status: status, target: target}
 	}
 
-	// Map (game, target) -> index in plan.Merges so brand entities can coalesce cleanly.
+	// Map (game, target) -> index in plan.Merges so multi-stage actions coalesce cleanly
+	// and preserve the invariant Targets ∩ Sources == ∅.
 	type mergeTargetKey struct {
 		game   string
 		target string
@@ -390,6 +626,23 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 	mergeIdxByTarget := make(map[mergeTargetKey]int)
 	addOrCoalesceMerge := func(action GraphAliasMergeAction) {
 		action.Sources = filterOutTarget(sortedDedup(action.Sources), action.Target)
+		if len(action.Sources) == 0 {
+			return
+		}
+		// If any source was previously a target in plan.Merges, fold its sources
+		// directly into action.Target and invalidate the superseded merge action
+		// so Targets ∩ Sources == ∅ always holds.
+		expanded := make([]string, 0, len(action.Sources))
+		for _, src := range action.Sources {
+			expanded = append(expanded, src)
+			srcKey := mergeTargetKey{game: action.Game, target: src}
+			if oldIdx, wasTarget := mergeIdxByTarget[srcKey]; wasTarget {
+				expanded = append(expanded, plan.Merges[oldIdx].Sources...)
+				plan.Merges[oldIdx].Sources = nil
+				delete(mergeIdxByTarget, srcKey)
+			}
+		}
+		action.Sources = filterOutTarget(sortedDedup(expanded), action.Target)
 		if len(action.Sources) == 0 {
 			return
 		}
@@ -402,8 +655,17 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		mergeIdxByTarget[mk] = len(plan.Merges)
 		plan.Merges = append(plan.Merges, action)
 	}
+	retargetResolutions := func(game string, mergedSources []string, newTarget string) {
+		srcSet := makeSet(mergedSources)
+		for name, res := range resolutions[game] {
+			if srcSet[name] || (res.status == "merged" && srcSet[res.target]) {
+				setRes(game, name, "merged", newTarget)
+			}
+		}
+		setRes(game, newTarget, "resolved", newTarget)
+	}
 
-	// Sort all (game, base) keys deterministically.
+	// === Stage A: Same-base grouping ===
 	keys := make([]gameBaseKey, 0, len(normalByKey))
 	for k := range normalByKey {
 		keys = append(keys, k)
@@ -423,7 +685,7 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		}
 
 		// Fail-closed if an invalid override targeted this group.
-		if invReason, hasInv := invalidOverrideReasons[key]; hasInv {
+		if invReason, hasInv := invalidSameBaseReasons[key]; hasInv {
 			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
 				Game:   key.game,
 				Base:   key.base,
@@ -436,8 +698,7 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 			continue
 		}
 
-		// Step 6: Overrides take precedence over automatic compatibility rules.
-		if ov, hasOv := validOverrides[key]; hasOv {
+		if ov, hasOv := validSameBaseOverrides[key]; hasOv {
 			ov.matched = true
 			switch {
 			case stringSlicesEqual(members, ov.names):
@@ -493,7 +754,6 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 				}
 
 			case len(ov.merges) > 0 && len(ov.surviving) >= 2 && stringSlicesEqual(members, ov.surviving):
-				// Partial merge already completed; protect remaining keep-separate pair from single-alias auto-merge.
 				plan.ResolvedGroups = append(plan.ResolvedGroups, GraphAliasResolvedGroup{
 					Game:   key.game,
 					Base:   key.base,
@@ -506,7 +766,6 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 				}
 
 			case len(ov.merges) > 0 && isStrictBetween(ov.survSet, members, ov.nameSet):
-				// Mid-execution partial subset: emit only remaining merges whose target and sources are still present.
 				memberSet := makeSet(members)
 				mergedSources := make(map[string]string)
 				emitted := 0
@@ -582,7 +841,7 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 			continue
 		}
 
-		// Step 4 & 5: Automatic compatibility check & canonical target selection (U6).
+		// Automatic compatibility check & bilingual-first canonical target selection.
 		compat, singleAlias := isAutoCompatible(members)
 		if !compat {
 			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
@@ -621,21 +880,21 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		}
 	}
 
-	// Check unmatched valid overrides (lone surviving target -> already_satisfied; else group_not_found).
-	unmatchedKeys := make([]gameBaseKey, 0)
-	for k, ov := range validOverrides {
+	// Check unmatched valid same_base overrides.
+	unmatchedBaseKeys := make([]gameBaseKey, 0)
+	for k, ov := range validSameBaseOverrides {
 		if !ov.matched {
-			unmatchedKeys = append(unmatchedKeys, k)
+			unmatchedBaseKeys = append(unmatchedBaseKeys, k)
 		}
 	}
-	sort.Slice(unmatchedKeys, func(i, j int) bool {
-		if unmatchedKeys[i].game != unmatchedKeys[j].game {
-			return unmatchedKeys[i].game < unmatchedKeys[j].game
+	sort.Slice(unmatchedBaseKeys, func(i, j int) bool {
+		if unmatchedBaseKeys[i].game != unmatchedBaseKeys[j].game {
+			return unmatchedBaseKeys[i].game < unmatchedBaseKeys[j].game
 		}
-		return unmatchedKeys[i].base < unmatchedKeys[j].base
+		return unmatchedBaseKeys[i].base < unmatchedBaseKeys[j].base
 	})
-	for _, k := range unmatchedKeys {
-		ov := validOverrides[k]
+	for _, k := range unmatchedBaseKeys {
+		ov := validSameBaseOverrides[k]
 		if len(ov.merges) > 0 && len(ov.surviving) == 1 {
 			loneTarget := ov.surviving[0]
 			if existing := normalByKey[k]; len(existing) == 1 && existing[0] == loneTarget {
@@ -657,7 +916,358 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		})
 	}
 
-	// Step 7: Brand-name resolution (excluded from step 3 normal grouping).
+	// === Stage B: Cross-language mirror grouping ===
+	mirrorByKey := make(map[gameEngKey][]string)
+	for game, names := range nonBrandByGame {
+		for _, name := range names {
+			cl := classifyBilingualEntity(name)
+			if cl.kind == bilingualKindOther || cl.normEng == "" {
+				continue
+			}
+			mk := gameEngKey{game: game, eng: cl.normEng}
+			mirrorByKey[mk] = append(mirrorByKey[mk], name)
+		}
+	}
+
+	mirrorKeys := make([]gameEngKey, 0, len(mirrorByKey))
+	for mk := range mirrorByKey {
+		mirrorKeys = append(mirrorKeys, mk)
+	}
+	sort.Slice(mirrorKeys, func(i, j int) bool {
+		if mirrorKeys[i].game != mirrorKeys[j].game {
+			return mirrorKeys[i].game < mirrorKeys[j].game
+		}
+		return mirrorKeys[i].eng < mirrorKeys[j].eng
+	})
+
+	for _, mk := range mirrorKeys {
+		members := sortedDedup(mirrorByKey[mk])
+
+		if invReason, hasInv := invalidMirrorReasons[mk]; hasInv {
+			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+				Game:   mk.game,
+				Base:   mk.eng,
+				Names:  members,
+				Reason: "invalid_override:" + invReason,
+			})
+			for _, m := range members {
+				setRes(mk.game, m, "review", "")
+			}
+			continue
+		}
+
+		// Cross-language mirror overrides take precedence.
+		if ov, hasOv := validMirrorOverrides[mk]; hasOv {
+			if len(members) == 1 && len(ov.merges) > 0 && len(ov.surviving) == 1 && members[0] == ov.surviving[0] {
+				ov.matched = true
+				plan.ResolvedGroups = append(plan.ResolvedGroups, GraphAliasResolvedGroup{
+					Game:   mk.game,
+					Base:   mk.eng,
+					Names:  members,
+					Status: GraphAliasStatusAlreadySatisfied,
+					Reason: ov.reason,
+				})
+				setRes(mk.game, members[0], "resolved", members[0])
+				continue
+			}
+			if len(members) < 2 {
+				continue
+			}
+			ov.matched = true
+			// Check if any member is already blocked in Stage A review.
+			blockedInReview := false
+			for _, m := range members {
+				if res, ok := resolutions[mk.game][m]; ok && res.status == "review" {
+					blockedInReview = true
+					break
+				}
+			}
+			if blockedInReview {
+				plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+					Game:   mk.game,
+					Base:   mk.eng,
+					Names:  members,
+					Reason: "mirror_target_in_review",
+				})
+				for _, m := range members {
+					setRes(mk.game, m, "review", "")
+				}
+				continue
+			}
+			switch {
+			case stringSlicesEqual(members, ov.names):
+				if len(ov.merges) == 0 {
+					plan.ResolvedGroups = append(plan.ResolvedGroups, GraphAliasResolvedGroup{
+						Game:   mk.game,
+						Base:   mk.eng,
+						Names:  members,
+						Status: GraphAliasStatusKeepSeparate,
+						Reason: ov.reason,
+					})
+					for _, m := range members {
+						setRes(mk.game, m, "resolved", m)
+					}
+				} else {
+					for _, ms := range ov.merges {
+						addOrCoalesceMerge(GraphAliasMergeAction{
+							Game:     mk.game,
+							Base:     mk.eng,
+							Target:   ms.Target,
+							Sources:  ms.Sources,
+							Category: GraphAliasCategoryOverride,
+							Reason:   ov.reason,
+						})
+						retargetResolutions(mk.game, ms.Sources, ms.Target)
+					}
+				}
+			case len(ov.merges) > 0 && len(ov.surviving) >= 2 && stringSlicesEqual(members, ov.surviving):
+				plan.ResolvedGroups = append(plan.ResolvedGroups, GraphAliasResolvedGroup{
+					Game:   mk.game,
+					Base:   mk.eng,
+					Names:  members,
+					Status: GraphAliasStatusAlreadySatisfiedSplit,
+					Reason: ov.reason,
+				})
+				for _, m := range members {
+					setRes(mk.game, m, "resolved", m)
+				}
+			case len(ov.merges) > 0 && isStrictBetween(ov.survSet, members, ov.nameSet):
+				memberSet := makeSet(members)
+				emitted := 0
+				for _, ms := range ov.merges {
+					if !memberSet[ms.Target] {
+						continue
+					}
+					var remSources []string
+					for _, s := range ms.Sources {
+						if memberSet[s] {
+							remSources = append(remSources, s)
+						}
+					}
+					if len(remSources) == 0 {
+						continue
+					}
+					addOrCoalesceMerge(GraphAliasMergeAction{
+						Game:     mk.game,
+						Base:     mk.eng,
+						Target:   ms.Target,
+						Sources:  remSources,
+						Category: GraphAliasCategoryOverride,
+						Reason:   ov.reason,
+					})
+					retargetResolutions(mk.game, remSources, ms.Target)
+					emitted++
+				}
+				if emitted == 0 {
+					plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+						Game:   mk.game,
+						Base:   mk.eng,
+						Names:  ov.names,
+						Reason: "member_mismatch",
+					})
+					plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+						Game:   mk.game,
+						Base:   mk.eng,
+						Names:  members,
+						Reason: "invalid_override:member_mismatch",
+					})
+					for _, m := range members {
+						setRes(mk.game, m, "review", "")
+					}
+				}
+			default:
+				plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+					Game:   mk.game,
+					Base:   mk.eng,
+					Names:  ov.names,
+					Reason: "member_mismatch",
+				})
+				plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+					Game:   mk.game,
+					Base:   mk.eng,
+					Names:  members,
+					Reason: "invalid_override:member_mismatch",
+				})
+				for _, m := range members {
+					setRes(mk.game, m, "review", "")
+				}
+			}
+			continue
+		}
+
+		// Automatic cross-language mirror detection requires at least 1 bilingual
+		// member and at least 1 mirror peer (bare_english or reversed).
+		hasBilingual := false
+		hasPeer := false
+		hasTruncated := false
+		for _, m := range members {
+			cl := classifyBilingualEntity(m)
+			if cl.truncated {
+				hasTruncated = true
+			}
+			if cl.kind == bilingualKindBilingual {
+				hasBilingual = true
+			} else if cl.kind == bilingualKindBareEnglish || cl.kind == bilingualKindReversed {
+				hasPeer = true
+			}
+		}
+		if !hasBilingual || !hasPeer {
+			continue
+		}
+
+		if hasTruncated {
+			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+				Game:   mk.game,
+				Base:   mk.eng,
+				Names:  members,
+				Reason: "mirror_truncated_alias",
+			})
+			for _, m := range members {
+				setRes(mk.game, m, "review", "")
+			}
+			continue
+		}
+
+		// Inspect Stage A resolutions for all members.
+		inReview := false
+		overriddenNonBilingual := false
+		bilingualTargetSet := make(map[string]bool)
+		var peerMembers []string
+
+		for _, m := range members {
+			cl := classifyBilingualEntity(m)
+			res, hasRes := resolutions[mk.game][m]
+			if hasRes && res.status == "review" {
+				inReview = true
+				break
+			}
+			rep := m
+			if hasRes && res.target != "" {
+				rep = res.target
+			}
+			if cl.kind == bilingualKindBilingual {
+				repCl := classifyBilingualEntity(rep)
+				if repCl.kind != bilingualKindBilingual || repCl.truncated {
+					overriddenNonBilingual = true
+					break
+				}
+				bilingualTargetSet[rep] = true
+			} else {
+				peerMembers = append(peerMembers, m)
+			}
+		}
+
+		if inReview {
+			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+				Game:   mk.game,
+				Base:   mk.eng,
+				Names:  members,
+				Reason: "mirror_target_in_review",
+			})
+			for _, m := range members {
+				setRes(mk.game, m, "review", "")
+			}
+			continue
+		}
+		if overriddenNonBilingual {
+			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+				Game:   mk.game,
+				Base:   mk.eng,
+				Names:  members,
+				Reason: "mirror_target_overridden_non_bilingual",
+			})
+			for _, m := range members {
+				setRes(mk.game, m, "review", "")
+			}
+			continue
+		}
+		if len(bilingualTargetSet) != 1 {
+			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+				Game:   mk.game,
+				Base:   mk.eng,
+				Names:  members,
+				Reason: "mirror_ambiguous_chinese",
+			})
+			for _, m := range members {
+				setRes(mk.game, m, "review", "")
+			}
+			continue
+		}
+
+		var finalTarget string
+		for t := range bilingualTargetSet {
+			finalTarget = t
+		}
+		tgtCl := classifyBilingualEntity(finalTarget)
+
+		// Verify reversed Chinese match and short-English guard on every peer.
+		guardFailReason := ""
+		for _, peer := range peerMembers {
+			pCl := classifyBilingualEntity(peer)
+			if pCl.kind == bilingualKindReversed {
+				if pCl.cnBase != tgtCl.cnBase {
+					guardFailReason = "mirror_ambiguous_chinese"
+					break
+				}
+			} else if pCl.kind == bilingualKindBareEnglish {
+				if len(pCl.normEng) < 2 {
+					guardFailReason = "mirror_short_english_key"
+					break
+				}
+				if len(pCl.normEng) == 2 && pCl.rawEng != tgtCl.rawEng {
+					guardFailReason = "mirror_short_english_key"
+					break
+				}
+			}
+		}
+		if guardFailReason != "" {
+			plan.ReviewGroups = append(plan.ReviewGroups, GraphAliasReviewGroup{
+				Game:   mk.game,
+				Base:   mk.eng,
+				Names:  members,
+				Reason: guardFailReason,
+			})
+			for _, m := range members {
+				setRes(mk.game, m, "review", "")
+			}
+			continue
+		}
+
+		addOrCoalesceMerge(GraphAliasMergeAction{
+			Game:     mk.game,
+			Base:     tgtCl.cnBase,
+			Target:   finalTarget,
+			Sources:  peerMembers,
+			Category: GraphAliasCategoryCrossLangMirror,
+			Reason:   "cross_language_mirror",
+		})
+		retargetResolutions(mk.game, peerMembers, finalTarget)
+	}
+
+	// Check unmatched valid cross_lang_mirror overrides.
+	unmatchedMirrorKeys := make([]gameEngKey, 0)
+	for mk, ov := range validMirrorOverrides {
+		if !ov.matched {
+			unmatchedMirrorKeys = append(unmatchedMirrorKeys, mk)
+		}
+	}
+	sort.Slice(unmatchedMirrorKeys, func(i, j int) bool {
+		if unmatchedMirrorKeys[i].game != unmatchedMirrorKeys[j].game {
+			return unmatchedMirrorKeys[i].game < unmatchedMirrorKeys[j].game
+		}
+		return unmatchedMirrorKeys[i].eng < unmatchedMirrorKeys[j].eng
+	})
+	for _, mk := range unmatchedMirrorKeys {
+		ov := validMirrorOverrides[mk]
+		plan.InvalidOverrides = append(plan.InvalidOverrides, GraphAliasInvalidOverride{
+			Game:   mk.game,
+			Base:   mk.eng,
+			Names:  ov.names,
+			Reason: "group_not_found",
+		})
+	}
+
+	// === Stage C: Brand-name resolution (reads updated Stage A+B resolutions) ===
 	brandGames := make([]string, 0, len(brandByGame))
 	for g := range brandByGame {
 		brandGames = append(brandGames, g)
@@ -665,7 +1275,6 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 	sort.Strings(brandGames)
 	for _, game := range brandGames {
 		brands := sortedDedup(brandByGame[game])
-		// Build alias index for non-brand entities in this game.
 		aliasIndex := make(map[string][]string)
 		for _, cand := range nonBrandByGame[game] {
 			_, alias, hasAlias := SplitGraphEntityName(cand)
@@ -747,6 +1356,15 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		}
 	}
 
+	// Compact out any superseded merge actions whose sources were folded into a later target.
+	compactedMerges := make([]GraphAliasMergeAction, 0, len(plan.Merges))
+	for _, m := range plan.Merges {
+		if len(m.Sources) > 0 {
+			compactedMerges = append(compactedMerges, m)
+		}
+	}
+	plan.Merges = compactedMerges
+
 	// Final deterministic sorting.
 	sort.Slice(plan.Merges, func(i, j int) bool {
 		if plan.Merges[i].Game != plan.Merges[j].Game {
@@ -798,6 +1416,9 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 		if m.Category == GraphAliasCategorySingleAlias {
 			summary.SingleAliasGroupCount++
 		}
+		if m.Category == GraphAliasCategoryCrossLangMirror {
+			summary.CrossLangMirrorGroupCount++
+		}
 	}
 	for _, rg := range plan.ResolvedGroups {
 		if rg.Status == GraphAliasStatusKeepSeparate || rg.Status == GraphAliasStatusAlreadySatisfiedSplit {
@@ -812,27 +1433,65 @@ func PlanGraphAliasMerges(records []GraphEntityRecord, overrides *GraphAliasOver
 	return plan
 }
 
-func validateOverrideGroup(grp GraphAliasOverrideGroup) (*validatedOverride, string, gameBaseKey) {
+func validateOverrideGroup(grp GraphAliasOverrideGroup) (*validatedOverride, string, string) {
 	game := strings.ToLower(strings.TrimSpace(grp.Game))
+	kind := strings.ToLower(strings.TrimSpace(grp.Kind))
+	if kind == "" {
+		kind = GraphAliasOverrideKindSameBase
+	}
+	if kind != GraphAliasOverrideKindSameBase && kind != GraphAliasOverrideKindCrossLangMirror {
+		return nil, "invalid_kind", kind
+	}
+
 	names := sortedDedup(grp.Names)
-	var base string
-	for _, n := range names {
-		b, _, _ := SplitGraphEntityName(n)
-		if base == "" {
-			base = b
-		} else if b != base {
-			return nil, "mixed_bases", gameBaseKey{game: game, base: base}
+	var baseKey gameBaseKey
+	var engKey gameEngKey
+	var label string
+
+	if kind == GraphAliasOverrideKindCrossLangMirror {
+		var eng string
+		for _, n := range names {
+			b, _, _ := SplitGraphEntityName(n)
+			if IsBrandEntityBase(b) {
+				return nil, "brand_base_not_allowed", eng
+			}
+			cl := classifyBilingualEntity(n)
+			if cl.kind == bilingualKindOther || cl.normEng == "" {
+				return nil, "invalid_mirror_member", eng
+			}
+			if cl.truncated {
+				return nil, "truncated_mirror_member", eng
+			}
+			if eng == "" {
+				eng = cl.normEng
+			} else if cl.normEng != eng {
+				return nil, "mixed_english_keys", eng
+			}
+		}
+		engKey = gameEngKey{game: game, eng: eng}
+		label = eng
+	} else {
+		var base string
+		for _, n := range names {
+			b, _, _ := SplitGraphEntityName(n)
+			if base == "" {
+				base = b
+			} else if b != base {
+				return nil, "mixed_bases", base
+			}
+		}
+		baseKey = gameBaseKey{game: game, base: base}
+		label = base
+		if IsBrandEntityBase(base) {
+			return nil, "brand_base_not_allowed", label
 		}
 	}
-	key := gameBaseKey{game: game, base: base}
+
 	if game == "" {
-		return nil, "empty_game", key
+		return nil, "empty_game", label
 	}
 	if len(names) < 2 {
-		return nil, "too_few_names", key
-	}
-	if IsBrandEntityBase(base) {
-		return nil, "brand_base_not_allowed", key
+		return nil, "too_few_names", label
 	}
 	nameSet := makeSet(names)
 	seenTargets := make(map[string]bool)
@@ -841,29 +1500,29 @@ func validateOverrideGroup(grp GraphAliasOverrideGroup) (*validatedOverride, str
 	for _, ms := range grp.Merges {
 		target := strings.TrimSpace(ms.Target)
 		if target == "" {
-			return nil, "empty_target", key
+			return nil, "empty_target", label
 		}
 		if !nameSet[target] {
-			return nil, "target_not_in_names", key
+			return nil, "target_not_in_names", label
 		}
 		if seenTargets[target] {
-			return nil, "duplicate_target", key
+			return nil, "duplicate_target", label
 		}
 		seenTargets[target] = true
 
 		sources := sortedDedup(ms.Sources)
 		if len(sources) == 0 {
-			return nil, "empty_sources", key
+			return nil, "empty_sources", label
 		}
 		for _, s := range sources {
 			if !nameSet[s] {
-				return nil, "source_not_in_names", key
+				return nil, "source_not_in_names", label
 			}
 			if s == target {
-				return nil, "target_in_sources", key
+				return nil, "target_in_sources", label
 			}
 			if seenSources[s] {
-				return nil, "overlapping_sources", key
+				return nil, "overlapping_sources", label
 			}
 			seenSources[s] = true
 		}
@@ -871,7 +1530,7 @@ func validateOverrideGroup(grp GraphAliasOverrideGroup) (*validatedOverride, str
 	}
 	for t := range seenTargets {
 		if seenSources[t] {
-			return nil, "target_in_sources", key
+			return nil, "target_in_sources", label
 		}
 	}
 	sort.Slice(cleanMerges, func(i, j int) bool {
@@ -884,14 +1543,16 @@ func validateOverrideGroup(grp GraphAliasOverrideGroup) (*validatedOverride, str
 		}
 	}
 	return &validatedOverride{
-		key:       key,
+		kind:      kind,
+		baseKey:   baseKey,
+		engKey:    engKey,
 		names:     names,
 		nameSet:   nameSet,
 		merges:    cleanMerges,
 		surviving: surviving,
 		survSet:   makeSet(surviving),
 		reason:    strings.TrimSpace(grp.Reason),
-	}, "", key
+	}, "", label
 }
 
 // isAutoCompatible checks whether a same-(game, base) group can be merged
@@ -953,10 +1614,11 @@ func aliasesPairCompatible(s1 string, t1 bool, s2 string, t2 bool) bool {
 	return next == ' ' || next == ',' || next == ':' || next == '-'
 }
 
-// pickCanonicalTarget implements U6: prefer the bare Chinese name if present;
-// otherwise pick the non-truncated alias with shortest normalized length
-// (tie-break by raw name lexicographically); if all members are truncated,
-// apply the same shortest-normalized / raw-lex rule across all members.
+// pickCanonicalTarget implements bilingual-first three-tier deterministic
+// priority so English remains searchable in GraphLabels:
+// 1. Shortest normalized non-truncated valid alias (tiebreak raw lex)
+// 2. Bare name (when all aliases are truncated or invalid)
+// 3. Shortest normalized truncated alias (tiebreak raw lex)
 func pickCanonicalTarget(members []string) string {
 	type candidate struct {
 		raw       string
@@ -964,33 +1626,43 @@ func pickCanonicalTarget(members []string) string {
 		norm      string
 		truncated bool
 	}
-	cands := make([]candidate, 0, len(members))
-	anyNonTruncated := false
+	var validBilingual []candidate
+	var bare []string
+	var truncated []candidate
+
 	for _, m := range members {
 		_, alias, hasAlias := SplitGraphEntityName(m)
 		if !hasAlias {
-			return m
-		}
-		norm, trunc := NormalizeGraphAlias(alias)
-		if !trunc {
-			anyNonTruncated = true
-		}
-		cands = append(cands, candidate{raw: m, hasAlias: true, norm: norm, truncated: trunc})
-	}
-	pool := make([]candidate, 0, len(cands))
-	for _, c := range cands {
-		if anyNonTruncated && c.truncated {
+			bare = append(bare, m)
 			continue
 		}
-		pool = append(pool, c)
-	}
-	sort.Slice(pool, func(i, j int) bool {
-		if len(pool[i].norm) != len(pool[j].norm) {
-			return len(pool[i].norm) < len(pool[j].norm)
+		norm, trunc := NormalizeGraphAlias(alias)
+		if norm != "" && !trunc {
+			validBilingual = append(validBilingual, candidate{raw: m, hasAlias: true, norm: norm, truncated: false})
+		} else {
+			truncated = append(truncated, candidate{raw: m, hasAlias: true, norm: norm, truncated: true})
 		}
-		return pool[i].raw < pool[j].raw
+	}
+	if len(validBilingual) > 0 {
+		sort.Slice(validBilingual, func(i, j int) bool {
+			if len(validBilingual[i].norm) != len(validBilingual[j].norm) {
+				return len(validBilingual[i].norm) < len(validBilingual[j].norm)
+			}
+			return validBilingual[i].raw < validBilingual[j].raw
+		})
+		return validBilingual[0].raw
+	}
+	if len(bare) > 0 {
+		sort.Strings(bare)
+		return bare[0]
+	}
+	sort.Slice(truncated, func(i, j int) bool {
+		if len(truncated[i].norm) != len(truncated[j].norm) {
+			return len(truncated[i].norm) < len(truncated[j].norm)
+		}
+		return truncated[i].raw < truncated[j].raw
 	})
-	return pool[0].raw
+	return truncated[0].raw
 }
 
 func computePlanDigest(plan GraphAliasPlan) string {

@@ -1,6 +1,8 @@
 package entity
 
 import (
+	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -59,5 +61,35 @@ func TestValidateAndNormalizeCaseBounds(t *testing.T) {
 	}
 	if len([]rune(js.Rationale)) > MaxJudgeRationaleRunes {
 		t.Fatalf("rationale exceeded %d runes: %d", MaxJudgeRationaleRunes, len([]rune(js.Rationale)))
+	}
+}
+
+func TestValidateAndNormalizeExpected(t *testing.T) {
+	// Valid MinPrecision & ExpectedRemoveGenres.
+	got, err := ValidateAndNormalizeExpected(EvalCaseExpected{
+		ExpectedRemoveGenres: []string{"Soulslike", "soulslike"},
+		MinPrecision:         0.8,
+	})
+	if err != nil {
+		t.Fatalf("valid expected failed: %v", err)
+	}
+	if len(got.ExpectedRemoveGenres) != 1 || got.ExpectedRemoveGenres[0] != "Soulslike" || got.MinPrecision != 0.8 {
+		t.Fatalf("unexpected normalized expected: %+v", got)
+	}
+
+	// NaN, +Inf, -Inf, <0, >1 rejected with ErrInvalidInput.
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.1, 1.1} {
+		if _, err := ValidateAndNormalizeExpected(EvalCaseExpected{MinPrecision: bad}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("MinPrecision=%v want ErrInvalidInput, got %v", bad, err)
+		}
+	}
+
+	// >10 ExpectedRemoveGenres rejected.
+	tooMany := make([]string, 11)
+	for i := range tooMany {
+		tooMany[i] = "g" + strings.Repeat("x", i+1)
+	}
+	if _, err := ValidateAndNormalizeExpected(EvalCaseExpected{ExpectedRemoveGenres: tooMany}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf(">10 ExpectedRemoveGenres want ErrInvalidInput, got %v", err)
 	}
 }

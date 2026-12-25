@@ -26,7 +26,7 @@ func TestPlanGraphAliasMerges(t *testing.T) {
 		}
 	})
 
-	t.Run("bare+single alias prefers bare name and marks riskNote", func(t *testing.T) {
+	t.Run("bare+single alias prefers bilingual canonical name and marks riskNote", func(t *testing.T) {
 		recs := []GraphEntityRecord{
 			{Name: "义体(Cyberware)", SourceKey: gameSrc("cyberpunk-2077", "a")},
 			{Name: "义体", SourceKey: gameSrc("cyberpunk-2077", "b")},
@@ -36,8 +36,19 @@ func TestPlanGraphAliasMerges(t *testing.T) {
 			t.Fatalf("plan=%+v", plan)
 		}
 		m := plan.Merges[0]
-		if m.Target != "义体" || !reflect.DeepEqual(m.Sources, []string{"义体(Cyberware)"}) || m.Category != GraphAliasCategorySingleAlias || m.RiskNote == "" {
+		if m.Target != "义体(Cyberware)" || !reflect.DeepEqual(m.Sources, []string{"义体"}) || m.Category != GraphAliasCategorySingleAlias || m.RiskNote == "" {
 			t.Fatalf("merge=%+v", m)
+		}
+	})
+
+	t.Run("bare+truncated alias falls back to bare name", func(t *testing.T) {
+		recs := []GraphEntityRecord{
+			{Name: "义体(Cyber...)", SourceKey: gameSrc("cyberpunk-2077", "a")},
+			{Name: "义体", SourceKey: gameSrc("cyberpunk-2077", "b")},
+		}
+		plan := PlanGraphAliasMerges(recs, nil, len(recs))
+		if len(plan.Merges) != 1 || plan.Merges[0].Target != "义体" || !reflect.DeepEqual(plan.Merges[0].Sources, []string{"义体(Cyber...)"}) {
+			t.Fatalf("plan=%+v", plan)
 		}
 	})
 
@@ -190,9 +201,9 @@ func TestPlanGraphAliasMerges(t *testing.T) {
 			t.Fatalf("expected 1 coalesced merge action, got %+v", plan.Merges)
 		}
 		m := plan.Merges[0]
-		wantSources := []string{"XiaoLanHe(Slay the Spires)", "小蓝盒(Slay the Spire)", "杀戮尖塔(Slay the Spire)"}
-		if m.Target != "杀戮尖塔" || !reflect.DeepEqual(m.Sources, wantSources) {
-			t.Fatalf("coalesced merge=%+v want target=杀戮尖塔 sources=%v", m, wantSources)
+		wantSources := []string{"XiaoLanHe(Slay the Spires)", "小蓝盒(Slay the Spire)", "杀戮尖塔"}
+		if m.Target != "杀戮尖塔(Slay the Spire)" || !reflect.DeepEqual(m.Sources, wantSources) {
+			t.Fatalf("coalesced merge=%+v want target=杀戮尖塔(Slay the Spire) sources=%v", m, wantSources)
 		}
 		reasons := map[string]bool{}
 		for _, rg := range plan.ReviewGroups {
@@ -443,4 +454,296 @@ func TestGraphAliasOverrides(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("cross_lang_mirror overrides positive, post-apply idempotency, and invalid fail-closed", func(t *testing.T) {
+		apex := gameSrc("apex-legends", "d")
+		recs := []GraphEntityRecord{
+			{Name: "突击位(Assault)", SourceKey: apex},
+			{Name: "进攻(Assault)", SourceKey: apex},
+			{Name: "Assault(突击)", SourceKey: apex},
+		}
+		ov := &GraphAliasOverrideFile{
+			Version: 1,
+			Groups: []GraphAliasOverrideGroup{{
+				Kind:   GraphAliasOverrideKindCrossLangMirror,
+				Game:   "apex-legends",
+				Names:  []string{"突击位(Assault)", "进攻(Assault)", "Assault(突击)"},
+				Merges: []GraphAliasMergeSpec{{Target: "突击位(Assault)", Sources: []string{"Assault(突击)", "进攻(Assault)"}}},
+				Reason: "same Apex Assault class",
+			}},
+		}
+
+		// Candidate pre-filter must include all mirror override members.
+		cands := GraphAliasCandidateNames([]string{"突击位(Assault)", "进攻(Assault)", "Assault(突击)", "无关实体"}, ov)
+		if !reflect.DeepEqual(cands, []string{"Assault(突击)", "突击位(Assault)", "进攻(Assault)"}) {
+			t.Fatalf("cands=%v", cands)
+		}
+
+		p1 := PlanGraphAliasMerges(recs, ov, len(recs))
+		if len(p1.InvalidOverrides) != 0 || len(p1.ReviewGroups) != 0 || len(p1.Merges) != 1 {
+			t.Fatalf("p1=%+v", p1)
+		}
+		if p1.Merges[0].Target != "突击位(Assault)" || !reflect.DeepEqual(p1.Merges[0].Sources, []string{"Assault(突击)", "进攻(Assault)"}) {
+			t.Fatalf("merge=%+v", p1.Merges[0])
+		}
+
+		// Simulate post-apply lone surviving target -> already_satisfied idempotency.
+		after := []GraphEntityRecord{{Name: "突击位(Assault)", SourceKey: apex}}
+		p2 := PlanGraphAliasMerges(after, ov, len(after))
+		if len(p2.Merges) != 0 || len(p2.ReviewGroups) != 0 || len(p2.InvalidOverrides) != 0 {
+			t.Fatalf("post-apply mirror replan must be clean, got %+v", p2)
+		}
+		if len(p2.ResolvedGroups) != 1 || p2.ResolvedGroups[0].Status != GraphAliasStatusAlreadySatisfied {
+			t.Fatalf("expected already_satisfied, got %+v", p2.ResolvedGroups)
+		}
+
+		// Invalid cross_lang_mirror override conditions must fail closed.
+		invalidCases := []struct {
+			name   string
+			recs   []GraphEntityRecord
+			ov     *GraphAliasOverrideFile
+			reason string
+		}{
+			{
+				name: "unknown kind",
+				recs: recs,
+				ov: &GraphAliasOverrideFile{Version: 1, Groups: []GraphAliasOverrideGroup{{
+					Kind: "unknown_kind", Game: "apex-legends", Names: []string{"突击位(Assault)", "进攻(Assault)"},
+				}}},
+				reason: "invalid_kind",
+			},
+			{
+				name: "mixed english keys",
+				recs: recs,
+				ov: &GraphAliasOverrideFile{Version: 1, Groups: []GraphAliasOverrideGroup{{
+					Kind: GraphAliasOverrideKindCrossLangMirror, Game: "apex-legends",
+					Names: []string{"突击位(Assault)", "控制位(Controller)"},
+				}}},
+				reason: "mixed_english_keys",
+			},
+			{
+				name: "brand member rejected",
+				recs: recs,
+				ov: &GraphAliasOverrideFile{Version: 1, Groups: []GraphAliasOverrideGroup{{
+					Kind: GraphAliasOverrideKindCrossLangMirror, Game: "apex-legends",
+					Names: []string{"小蓝盒(Assault)", "突击位(Assault)"},
+				}}},
+				reason: "brand_base_not_allowed",
+			},
+			{
+				name: "overlapping entity across same_base and cross_lang_mirror",
+				recs: []GraphEntityRecord{
+					{Name: "突击位(Assault)", SourceKey: apex},
+					{Name: "突击位(Attack)", SourceKey: apex},
+					{Name: "进攻(Assault)", SourceKey: apex},
+				},
+				ov: &GraphAliasOverrideFile{Version: 1, Groups: []GraphAliasOverrideGroup{
+					{
+						Kind:  GraphAliasOverrideKindSameBase,
+						Game:  "apex-legends",
+						Names: []string{"突击位(Assault)", "突击位(Attack)"},
+					},
+					{
+						Kind:  GraphAliasOverrideKindCrossLangMirror,
+						Game:  "apex-legends",
+						Names: []string{"突击位(Assault)", "进攻(Assault)"},
+					},
+				}},
+				reason: "overlapping_override_entity",
+			},
+		}
+		for _, tc := range invalidCases {
+			t.Run(tc.name, func(t *testing.T) {
+				p := PlanGraphAliasMerges(tc.recs, tc.ov, len(tc.recs))
+				if len(p.Merges) != 0 {
+					t.Fatalf("expected 0 merges for %s, got %+v", tc.name, p.Merges)
+				}
+				found := false
+				for _, inv := range p.InvalidOverrides {
+					if inv.Reason == tc.reason {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected invalid reason %q, got %+v", tc.reason, p.InvalidOverrides)
+				}
+			})
+		}
+	})
+}
+
+func TestPlanGraphAliasCrossLangMirror(t *testing.T) {
+	apex := gameSrc("apex-legends", "a")
+	hk := gameSrc("hollow-knight", "b")
+
+	t.Run("bare english, reversed bilingual, and exact 2-char acronym auto-merge deterministically", func(t *testing.T) {
+		allNames := []string{
+			"Apex Legends", "Apex英雄(Apex Legends)",
+			"Ballistic(弹道)", "弹道(Ballistic)",
+			"RP", "排位点数(RP)",
+			"无关实体",
+		}
+		cands := GraphAliasCandidateNames(allNames, nil)
+		if len(cands) != 6 {
+			t.Fatalf("expected 6 mirror candidates (excluding 无关实体), got %v", cands)
+		}
+
+		recsA := []GraphEntityRecord{
+			{Name: "Apex Legends", SourceKey: apex},
+			{Name: "Apex英雄(Apex Legends)", SourceKey: apex},
+			{Name: "Ballistic(弹道)", SourceKey: apex},
+			{Name: "弹道(Ballistic)", SourceKey: apex},
+			{Name: "RP", SourceKey: apex},
+			{Name: "排位点数(RP)", SourceKey: apex},
+		}
+		recsB := []GraphEntityRecord{recsA[5], recsA[1], recsA[3], recsA[0], recsA[4], recsA[2]}
+		pA := PlanGraphAliasMerges(recsA, nil, len(allNames))
+		pB := PlanGraphAliasMerges(recsB, nil, len(allNames))
+
+		if pA.PlanDigest != pB.PlanDigest {
+			t.Fatalf("shuffled mirror input digest mismatch: %s vs %s", pA.PlanDigest, pB.PlanDigest)
+		}
+		if len(pA.Merges) != 3 || len(pA.ReviewGroups) != 0 || pA.Summary.CrossLangMirrorGroupCount != 3 {
+			t.Fatalf("pA=%+v", pA)
+		}
+		want := map[string][]string{
+			"Apex英雄(Apex Legends)": {"Apex Legends"},
+			"弹道(Ballistic)":        {"Ballistic(弹道)"},
+			"排位点数(RP)":             {"RP"},
+		}
+		for _, m := range pA.Merges {
+			if !reflect.DeepEqual(m.Sources, want[m.Target]) || m.Category != GraphAliasCategoryCrossLangMirror {
+				t.Fatalf("unexpected mirror merge %+v", m)
+			}
+		}
+	})
+
+	t.Run("chained same-base + mirror + brand converges to single action with disjoint Targets and Sources", func(t *testing.T) {
+		recs := []GraphEntityRecord{
+			// Chain 1: bare Chinese + bilingual + bare English + brand misnaming
+			{Name: "Apex英雄", SourceKey: apex},
+			{Name: "Apex英雄(Apex Legends)", SourceKey: apex},
+			{Name: "Apex Legends", SourceKey: apex},
+			{Name: "小蓝盒(Apex Legends)", SourceKey: apex},
+			// Chain 2: plural same-base + bare English
+			{Name: "护符(Charm)", SourceKey: hk},
+			{Name: "护符(Charms)", SourceKey: hk},
+			{Name: "Charms", SourceKey: hk},
+		}
+		plan := PlanGraphAliasMerges(recs, nil, len(recs))
+		if len(plan.ReviewGroups) != 0 || len(plan.Merges) != 2 {
+			t.Fatalf("expected 2 coalesced merges and 0 review, got %+v", plan)
+		}
+
+		// Verify Targets ∩ Sources == ∅ invariant across all merges.
+		targets := make(map[string]bool)
+		sources := make(map[string]bool)
+		for _, m := range plan.Merges {
+			targets[m.Target] = true
+			for _, s := range m.Sources {
+				sources[s] = true
+			}
+		}
+		for tgt := range targets {
+			if sources[tgt] {
+				t.Fatalf("invariant violated: target %q also appears in sources (%+v)", tgt, plan.Merges)
+			}
+		}
+
+		byTarget := map[string][]string{}
+		for _, m := range plan.Merges {
+			byTarget[m.Target] = m.Sources
+		}
+		wantApex := []string{"Apex Legends", "Apex英雄", "小蓝盒(Apex Legends)"}
+		if !reflect.DeepEqual(byTarget["Apex英雄(Apex Legends)"], wantApex) {
+			t.Fatalf("apex chain sources=%v want=%v", byTarget["Apex英雄(Apex Legends)"], wantApex)
+		}
+		wantCharm := []string{"Charms", "护符(Charms)"}
+		if !reflect.DeepEqual(byTarget["护符(Charm)"], wantCharm) {
+			t.Fatalf("charm chain sources=%v want=%v", byTarget["护符(Charm)"], wantCharm)
+		}
+	})
+}
+
+func TestPlanGraphAliasCrossLangMirrorGuards(t *testing.T) {
+	apex := gameSrc("apex-legends", "a")
+	sts := gameSrc("slay-the-spire", "b")
+	bmw := gameSrc("black-myth-wukong", "c")
+
+	recs := []GraphEntityRecord{
+		// 1. Cross-game single entity (<SEP>)
+		{Name: "催化剂(Catalyst)", SourceKey: apex + "<SEP>" + sts},
+		{Name: "Catalyst(催化剂)", SourceKey: apex},
+		// 2. Two distinct single-game entities sharing English key -> must NEVER merge
+		{Name: "迪文(Divine)", SourceKey: gameSrc("hollow-knight", "d")},
+		{Name: "Divine", SourceKey: sts},
+		// 3. Multi-Chinese ambiguous mirror group (Apex Assault)
+		{Name: "突击位(Assault)", SourceKey: apex},
+		{Name: "进攻(Assault)", SourceKey: apex},
+		{Name: "Assault(突击)", SourceKey: apex},
+		// 4. Reversed Chinese mismatch
+		{Name: "控制位(Controller)", SourceKey: apex},
+		{Name: "Controller(控制)", SourceKey: apex},
+		// 5. Same-base review group blocks mirror auto-merge
+		{Name: "愤怒(Anger)", SourceKey: sts},
+		{Name: "愤怒(Wrath)", SourceKey: sts},
+		{Name: "Anger", SourceKey: sts},
+		// 6. Truncated alias blocks mirror auto-merge
+		{Name: "Apex英雄(Apex...)", SourceKey: apex},
+		{Name: "Apex", SourceKey: apex},
+		// 7. 1-char bare English & case-mismatched 2-char bare English rejected
+		{Name: "甲等(A)", SourceKey: apex},
+		{Name: "A", SourceKey: apex},
+		{Name: "护甲等级(AC)", SourceKey: apex},
+		{Name: "ac", SourceKey: apex},
+	}
+
+	plan := PlanGraphAliasMerges(recs, nil, len(recs))
+	if len(plan.Merges) != 0 {
+		t.Fatalf("expected 0 merges across all guard counterexamples, got %+v", plan.Merges)
+	}
+	reasons := map[string]bool{}
+	for _, rg := range plan.ReviewGroups {
+		reasons[rg.Reason] = true
+	}
+	for _, want := range []string{
+		"cross_game_or_unscoped",
+		"mirror_ambiguous_chinese",
+		"mirror_target_in_review",
+		"mirror_truncated_alias",
+		"mirror_short_english_key",
+	} {
+		if !reasons[want] {
+			t.Fatalf("missing expected review reason %q in %+v", want, plan.ReviewGroups)
+		}
+	}
+
+	// 8. Stage A override merging bilingual into bare Chinese blocks mirror merge into deleted node.
+	ov := &GraphAliasOverrideFile{
+		Version: 1,
+		Groups: []GraphAliasOverrideGroup{{
+			Game:   "black-myth-wukong",
+			Names:  []string{"劈棍", "劈棍(Smash Stance)", "劈棍(Splitting Staff)"},
+			Merges: []GraphAliasMergeSpec{{Target: "劈棍", Sources: []string{"劈棍(Smash Stance)", "劈棍(Splitting Staff)"}}},
+		}},
+	}
+	recsWithOverride := []GraphEntityRecord{
+		{Name: "劈棍", SourceKey: bmw},
+		{Name: "劈棍(Smash Stance)", SourceKey: bmw},
+		{Name: "劈棍(Splitting Staff)", SourceKey: bmw},
+		{Name: "Smash Stance", SourceKey: bmw},
+	}
+	pOv := PlanGraphAliasMerges(recsWithOverride, ov, len(recsWithOverride))
+	if len(pOv.Merges) != 1 || pOv.Merges[0].Target != "劈棍" {
+		t.Fatalf("only override merge should run, got %+v", pOv.Merges)
+	}
+	foundOverriddenReview := false
+	for _, rg := range pOv.ReviewGroups {
+		if rg.Reason == "mirror_target_overridden_non_bilingual" {
+			foundOverriddenReview = true
+		}
+	}
+	if !foundOverriddenReview {
+		t.Fatalf("expected mirror_target_overridden_non_bilingual review group, got %+v", pOv.ReviewGroups)
+	}
 }

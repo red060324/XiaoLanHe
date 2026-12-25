@@ -221,3 +221,60 @@ func TestGraphAliasClientEndpointsAndContracts(t *testing.T) {
 		}
 	})
 }
+
+func TestGraphHealthSnapshotAndType(t *testing.T) {
+	t.Run("snapshot preserves blank entity_type as UNKNOWN and steps down when response exceeds 8 MiB", func(t *testing.T) {
+		var seenLimits []string
+		oversizedPad := strings.Repeat("x", maxHealthSnapshotBytes+1024)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/graphs" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			label := r.URL.Query().Get("label")
+			if label == "*" {
+				maxNodes := r.URL.Query().Get("max_nodes")
+				seenLimits = append(seenLimits, maxNodes)
+				if maxNodes == "1000" {
+					// Simulate oversized >8 MiB response at max_nodes=1000.
+					_, _ = w.Write([]byte(`{"nodes":[],"padding":"` + oversizedPad + `"}`))
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"is_truncated": false,
+					"nodes": []map[string]any{
+						{"id": "1", "properties": map[string]any{"entity_id": "Apex英雄(Apex Legends)", "entity_type": "Content"}},
+						{"id": "2", "properties": map[string]any{"entity_id": "Apex Legends", "entity_type": ""}},
+					},
+					"edges": []map[string]any{{"id": "e1", "source": "1", "target": "2"}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"nodes": []map[string]any{
+					{"id": "2", "properties": map[string]any{"entity_id": label, "entity_type": "  "}},
+				},
+			})
+		}))
+		defer server.Close()
+
+		c := testAliasClient(t, server.URL, 5*time.Second, 5*time.Second)
+		samples, truncated, err := c.GraphTypeSnapshot(context.Background(), 1000)
+		if err != nil {
+			t.Fatalf("GraphTypeSnapshot err=%v", err)
+		}
+		if !truncated {
+			t.Fatalf("expected truncated=true after 1000->500 step-down")
+		}
+		if len(seenLimits) != 2 || seenLimits[0] != "1000" || seenLimits[1] != "500" {
+			t.Fatalf("expected ladder [1000 500], got %v", seenLimits)
+		}
+		if len(samples) != 2 || samples[0].EntityType != "content" || samples[1].EntityType != "UNKNOWN" {
+			t.Fatalf("samples=%+v", samples)
+		}
+
+		typ, err := c.GraphEntityType(context.Background(), "Apex Legends")
+		if err != nil || typ != "UNKNOWN" {
+			t.Fatalf("GraphEntityType=%q err=%v want UNKNOWN", typ, err)
+		}
+	})
+}

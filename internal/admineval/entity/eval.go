@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -245,19 +246,21 @@ type EvalCaseInput struct {
 }
 
 type EvalCaseExpected struct {
-	ExpectedTier       string   `json:"expectedTier,omitempty"`
-	ExpectedSkill      string   `json:"expectedSkill,omitempty"`
-	ExpectedRoute      string   `json:"expectedRoute,omitempty"`
-	ExpectedErrorClass string   `json:"expectedErrorClass,omitempty"`
-	ExpectNoDelta      bool     `json:"expectNoDelta,omitempty"`
-	ExpectedKeywords   []string `json:"expectedKeywords,omitempty"`
-	ExpectedEntities   []string `json:"expectedEntities,omitempty"`
-	ForbiddenKeywords  []string `json:"forbiddenKeywords,omitempty"`
-	MinHits            int      `json:"minHits,omitempty"`
-	MinChars           int      `json:"minChars,omitempty"`
-	ExpectedGenres     []string `json:"expectedGenres,omitempty"`
-	ExpectedPlatforms  []string `json:"expectedPlatforms,omitempty"`
-	ExpectedDisliked   []string `json:"expectedDisliked,omitempty"`
+	ExpectedTier         string   `json:"expectedTier,omitempty"`
+	ExpectedSkill        string   `json:"expectedSkill,omitempty"`
+	ExpectedRoute        string   `json:"expectedRoute,omitempty"`
+	ExpectedErrorClass   string   `json:"expectedErrorClass,omitempty"`
+	ExpectNoDelta        bool     `json:"expectNoDelta,omitempty"`
+	ExpectedKeywords     []string `json:"expectedKeywords,omitempty"`
+	ExpectedEntities     []string `json:"expectedEntities,omitempty"`
+	ForbiddenKeywords    []string `json:"forbiddenKeywords,omitempty"`
+	MinHits              int      `json:"minHits,omitempty"`
+	MinChars             int      `json:"minChars,omitempty"`
+	ExpectedGenres       []string `json:"expectedGenres,omitempty"`
+	ExpectedRemoveGenres []string `json:"expectedRemoveGenres,omitempty"`
+	ExpectedPlatforms    []string `json:"expectedPlatforms,omitempty"`
+	ExpectedDisliked     []string `json:"expectedDisliked,omitempty"`
+	MinPrecision         float64  `json:"minPrecision,omitempty"`
 }
 
 type EvalCase struct {
@@ -374,6 +377,9 @@ func ValidateAndNormalizeExpected(exp EvalCaseExpected) (EvalCaseExpected, error
 	if exp.MinHits < 0 || exp.MinHits > 50 || exp.MinChars < 0 || exp.MinChars > 50000 {
 		return EvalCaseExpected{}, ErrInvalidInput
 	}
+	if math.IsNaN(exp.MinPrecision) || math.IsInf(exp.MinPrecision, 0) || exp.MinPrecision < 0 || exp.MinPrecision > 1 {
+		return EvalCaseExpected{}, ErrInvalidInput
+	}
 	var err error
 	if exp.ExpectedKeywords, err = NormalizeStringList(exp.ExpectedKeywords, MaxExpectedKeywords, MaxKeywordRunes); err != nil {
 		return EvalCaseExpected{}, err
@@ -385,6 +391,9 @@ func ValidateAndNormalizeExpected(exp EvalCaseExpected) (EvalCaseExpected, error
 		return EvalCaseExpected{}, err
 	}
 	if exp.ExpectedGenres, err = NormalizeStringList(exp.ExpectedGenres, 10, MaxKeywordRunes); err != nil {
+		return EvalCaseExpected{}, err
+	}
+	if exp.ExpectedRemoveGenres, err = NormalizeStringList(exp.ExpectedRemoveGenres, 10, MaxKeywordRunes); err != nil {
 		return EvalCaseExpected{}, err
 	}
 	if exp.ExpectedPlatforms, err = NormalizeStringList(exp.ExpectedPlatforms, 10, MaxKeywordRunes); err != nil {

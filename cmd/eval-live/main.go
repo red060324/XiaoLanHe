@@ -6,11 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"math"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	openai "github.com/cloudwego/eino-ext/components/model/openai"
 	redisclient "github.com/redis/go-redis/v9"
@@ -45,6 +50,14 @@ const (
 	maxE2ENormalPerBatch     = 5
 	maxE2EDeepSearchPerBatch = 2
 	maxOtherPerBatch         = 10
+
+	suiteRegression = "regression"
+	suiteCapability = "capability"
+	suiteAll        = "all"
+
+	maxEvalLabelRunes             = 96
+	maxEvalTrials                 = 5
+	evalLiveAdvisoryLockKey int64 = 7824610931425
 )
 
 type evalServiceAPI interface {
@@ -82,8 +95,30 @@ type batchReport struct {
 	Items       []adminevalentity.EvalRunItem `json:"items"`
 }
 
+type caseTrialStat struct {
+	CaseKey   string `json:"caseKey"`
+	PassCount int    `json:"passCount"`
+	Trials    int    `json:"trials"`
+	PassAtK   bool   `json:"passAtK"`
+	PassPowK  bool   `json:"passPowK"`
+}
+
+type trialStatsSummary struct {
+	Trials            int             `json:"trials"`
+	TotalCases        int             `json:"totalCases"`
+	PlannedSlots      int             `json:"plannedSlots"`
+	CompletedSlots    int             `json:"completedSlots"`
+	IncompleteBatches int             `json:"incompleteBatches"`
+	PassAt1           float64         `json:"passAt1"`
+	PassAtK           float64         `json:"passAtK"`
+	PassPowK          float64         `json:"passPowK"`
+	Cases             []caseTrialStat `json:"cases"`
+}
+
 type evalCLIReport struct {
 	Label       string                   `json:"label"`
+	Suite       string                   `json:"suite"`
+	Trials      int                      `json:"trials"`
 	EnableJudge bool                     `json:"enableJudge"`
 	CaseType    string                   `json:"caseType"`
 	Seed        *seedSummary             `json:"seed,omitempty"`
@@ -92,86 +127,158 @@ type evalCLIReport struct {
 	TotalLive   int                      `json:"totalLive"`
 	PassedLive  int                      `json:"passedLive"`
 	LiveRate    float64                  `json:"livePassRate"`
+	TrialStats  *trialStatsSummary       `json:"trialStats,omitempty"`
+}
+
+type evalRuntime struct {
+	svc             evalServiceAPI
+	acquireLiveLock func(ctx context.Context) (func(), bool, error)
+	cleanup         func()
 }
 
 func main() {
-	var (
-		seedFlag    = flag.Bool("seed", false, "idempotently seed the 32-case Golden Eval Set into eval_case")
-		syncGolden  = flag.Bool("sync-golden", false, "update existing golden-* eval cases in place and create any missing golden cases (never modifies eval_run history)")
-		runOffline  = flag.Bool("run-offline", false, "run deterministic offline fixture + 70-case replay suite")
-		runLive     = flag.Bool("run-live", false, "run bounded sequential live evaluation batches against the seeded golden cases")
-		caseType    = flag.String("case-type", "all", "filter live cases: all | assistant_e2e | kb_recall | web_extract | preference_extract")
-		enableJudge = flag.Bool("enable-judge", false, "enable optional temperature=0 LLM-as-a-Judge scoring")
-		label       = flag.String("label", "golden-baseline", "label prefix for persisted eval runs")
-		jsonOut     = flag.Bool("json", true, "emit structured JSON diagnostic report to stdout")
-	)
-	flag.Parse()
-
-	if !*seedFlag && !*syncGolden && !*runOffline && !*runLive {
-		slog.Error("at least one of --seed, --sync-golden, --run-offline, or --run-live is required")
-		os.Exit(2)
-	}
-	if _, err := normalizeCaseTypeFilter(*caseType); err != nil {
-		slog.Error("invalid --case-type", "value", *caseType, "error", err)
-		os.Exit(2)
-	}
-
 	// Send slog output to stderr so --json stdout stays clean machine-readable JSON.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
+	os.Exit(runCLI(ctx, os.Args[1:], os.Stdout, os.Stderr, defaultEvalRuntimeFactory))
+}
+
+func defaultEvalRuntimeFactory(ctx context.Context, withLiveRunners bool) (evalRuntime, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("load config failed", "error", err)
-		os.Exit(1)
+		return evalRuntime{}, fmt.Errorf("load config: %w", err)
 	}
 	cfg.Database.MaxOpenConnections = 4
 	cfg.Database.MaxIdleConnections = 2
 
-	rootCtx := context.Background()
-	openCtx, openCancel := context.WithTimeout(rootCtx, 30*time.Second)
+	openCtx, openCancel := context.WithTimeout(ctx, 30*time.Second)
 	stores, err := storage.Open(openCtx, cfg.DatabaseURL, cfg.Database)
 	openCancel()
 	if err != nil {
-		slog.Error("open storage failed", "error", err)
-		os.Exit(1)
+		return evalRuntime{}, fmt.Errorf("open storage: %w", err)
 	}
-	defer stores.Close()
 
-	migCtx, migCancel := context.WithTimeout(rootCtx, 30*time.Second)
+	migCtx, migCancel := context.WithTimeout(ctx, 30*time.Second)
 	err = stores.Migrate(migCtx)
 	migCancel()
 	if err != nil {
-		slog.Error("migrate database failed", "error", err)
-		os.Exit(1)
+		stores.Close()
+		return evalRuntime{}, fmt.Errorf("migrate database: %w", err)
 	}
 
-	svc, cleanup, err := buildAdminEvalService(rootCtx, cfg, stores, *runLive)
+	svc, svcCleanup, err := buildAdminEvalService(ctx, cfg, stores, withLiveRunners)
 	if err != nil {
-		slog.Error("build admineval service failed", "error", err)
-		os.Exit(1)
+		stores.Close()
+		return evalRuntime{}, fmt.Errorf("build admineval service: %w", err)
 	}
-	defer cleanup()
+	return evalRuntime{
+		svc: svc,
+		acquireLiveLock: func(lockCtx context.Context) (func(), bool, error) {
+			return stores.TryAcquireAdvisoryLock(lockCtx, evalLiveAdvisoryLockKey)
+		},
+		cleanup: func() {
+			svcCleanup()
+			stores.Close()
+		},
+	}, nil
+}
 
-	report, err := executeEvalCLI(rootCtx, svc, cliOptions{
+func runCLI(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	runtimeFactory func(ctx context.Context, withLiveRunners bool) (evalRuntime, error),
+) int {
+	fs := flag.NewFlagSet("eval-live", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		seedFlag    = fs.Bool("seed", false, "idempotently seed selected suite eval cases into eval_case")
+		syncGolden  = fs.Bool("sync-golden", false, "update existing selected suite eval cases in place and create any missing cases (never modifies eval_run history)")
+		runOffline  = fs.Bool("run-offline", false, "run deterministic offline fixture + 70-case replay suite")
+		runLive     = fs.Bool("run-live", false, "run bounded sequential live evaluation batches against the selected suite")
+		suiteFlag   = fs.String("suite", suiteRegression, "select eval suite: regression (golden-*) | capability (cap-*) | all")
+		trialsFlag  = fs.Int("trials", 1, "number of sequential live eval trials (1..5) for pass@1 / pass@k / pass^k")
+		caseType    = fs.String("case-type", "all", "filter live cases: all | assistant_e2e | kb_recall | web_extract | preference_extract")
+		enableJudge = fs.Bool("enable-judge", false, "enable optional temperature=0 LLM-as-a-Judge scoring")
+		label       = fs.String("label", "golden-baseline", "label prefix for persisted eval runs (max 96 runes)")
+		jsonOut     = fs.Bool("json", true, "emit structured JSON diagnostic report to stdout")
+	)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if !*seedFlag && !*syncGolden && !*runOffline && !*runLive {
+		fmt.Fprintln(stderr, "error: at least one of --seed, --sync-golden, --run-offline, or --run-live is required")
+		return 2
+	}
+	if _, err := normalizeCaseTypeFilter(*caseType); err != nil {
+		fmt.Fprintf(stderr, "error: invalid --case-type %q: %v\n", *caseType, err)
+		return 2
+	}
+	suite, err := normalizeSuiteFilter(*suiteFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: invalid --suite %q: %v\n", *suiteFlag, err)
+		return 2
+	}
+	if *trialsFlag < 1 || *trialsFlag > maxEvalTrials {
+		fmt.Fprintf(stderr, "error: --trials must be between 1 and %d, got %d\n", maxEvalTrials, *trialsFlag)
+		return 2
+	}
+	trimmedLabel := strings.TrimSpace(*label)
+	if utf8.RuneCountInString(trimmedLabel) > maxEvalLabelRunes {
+		fmt.Fprintf(stderr, "error: --label length exceeds max %d runes\n", maxEvalLabelRunes)
+		return 2
+	}
+
+	rt, err := runtimeFactory(ctx, *runLive)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: init eval runtime: %v\n", err)
+		return 1
+	}
+	if rt.cleanup != nil {
+		defer rt.cleanup()
+	}
+
+	if *runLive && rt.acquireLiveLock != nil {
+		release, acquired, lockErr := rt.acquireLiveLock(ctx)
+		if lockErr != nil {
+			fmt.Fprintf(stderr, "error: acquire live eval advisory lock: %v\n", lockErr)
+			return 1
+		}
+		if !acquired {
+			fmt.Fprintln(stderr, "error: another live eval-live process is already running (advisory lock busy)")
+			return 1
+		}
+		defer release()
+	}
+
+	report, execErr := executeEvalCLI(ctx, rt.svc, cliOptions{
 		Seed:        *seedFlag,
 		SyncGolden:  *syncGolden,
 		RunOffline:  *runOffline,
 		RunLive:     *runLive,
+		Suite:       suite,
+		Trials:      *trialsFlag,
 		CaseType:    *caseType,
 		EnableJudge: *enableJudge,
-		Label:       *label,
+		Label:       trimmedLabel,
 	})
-	if err != nil {
-		slog.Error("eval-live execution failed", "error", err)
-		os.Exit(1)
-	}
 
 	if *jsonOut {
 		raw, _ := json.MarshalIndent(report, "", "  ")
-		fmt.Println(string(raw))
+		fmt.Fprintln(stdout, string(raw))
 	} else {
-		fmt.Printf("label=%s live=%d/%d (%.1f%%)\n", report.Label, report.PassedLive, report.TotalLive, report.LiveRate*100)
+		fmt.Fprintf(stdout, "label=%s suite=%s trials=%d live=%d/%d (%.1f%%)\n",
+			report.Label, report.Suite, report.Trials, report.PassedLive, report.TotalLive, report.LiveRate*100)
 	}
+	if execErr != nil {
+		fmt.Fprintf(stderr, "error: eval-live execution failed: %v\n", execErr)
+		return 1
+	}
+	return 0
 }
 
 type cliOptions struct {
@@ -179,6 +286,8 @@ type cliOptions struct {
 	SyncGolden  bool
 	RunOffline  bool
 	RunLive     bool
+	Suite       string
+	Trials      int
 	CaseType    string
 	EnableJudge bool
 	Label       string
@@ -189,26 +298,43 @@ func executeEvalCLI(ctx context.Context, svc evalServiceAPI, opts cliOptions) (e
 	if err != nil {
 		return evalCLIReport{}, err
 	}
+	suite, err := normalizeSuiteFilter(opts.Suite)
+	if err != nil {
+		return evalCLIReport{}, err
+	}
+	trials := opts.Trials
+	if trials == 0 {
+		trials = 1
+	}
+	if trials < 1 || trials > maxEvalTrials {
+		return evalCLIReport{}, fmt.Errorf("trials must be between 1 and %d, got %d", maxEvalTrials, trials)
+	}
 	label := strings.TrimSpace(opts.Label)
 	if label == "" {
 		label = "golden-baseline"
 	}
+	if utf8.RuneCountInString(label) > maxEvalLabelRunes {
+		return evalCLIReport{}, fmt.Errorf("label length exceeds max %d runes", maxEvalLabelRunes)
+	}
 	report := evalCLIReport{
 		Label:       label,
+		Suite:       suite,
+		Trials:      trials,
 		EnableJudge: opts.EnableJudge,
 		CaseType:    strings.ToLower(strings.TrimSpace(opts.CaseType)),
 	}
 
+	suiteSeedCases := casesForSuite(suite)
 	if opts.SyncGolden {
-		synced, syncErr := syncGoldenCases(ctx, svc, golden.DefaultCases())
+		synced, syncErr := syncSuiteCases(ctx, svc, suiteSeedCases, suite)
 		if syncErr != nil {
-			return report, fmt.Errorf("sync golden cases: %w", syncErr)
+			return report, fmt.Errorf("sync %s cases: %w", suite, syncErr)
 		}
 		report.Seed = &synced
 	} else if opts.Seed {
-		seeded, seedErr := seedGoldenCases(ctx, svc, golden.DefaultCases())
+		seeded, seedErr := seedGoldenCases(ctx, svc, suiteSeedCases)
 		if seedErr != nil {
-			return report, fmt.Errorf("seed golden cases: %w", seedErr)
+			return report, fmt.Errorf("seed %s cases: %w", suite, seedErr)
 		}
 		report.Seed = &seeded
 	}
@@ -226,46 +352,203 @@ func executeEvalCLI(ctx context.Context, svc evalServiceAPI, opts cliOptions) (e
 		if listErr != nil {
 			return report, fmt.Errorf("list eval cases: %w", listErr)
 		}
-		goldenCases := selectGoldenCases(allCases, filterType)
-		if len(goldenCases) == 0 {
-			return report, fmt.Errorf("no golden eval cases found (run with --seed first)")
+		selectedCases := selectSuiteCases(allCases, suite, filterType)
+		if len(selectedCases) == 0 {
+			return report, fmt.Errorf("no %s eval cases found (run with --seed --suite=%s first)", suite, suite)
 		}
-		plans := planLiveBatches(goldenCases, label)
-		for _, plan := range plans {
-			ids := make([]int64, 0, len(plan.Cases))
-			for _, c := range plan.Cases {
-				ids = append(ids, c.ID)
+
+		casePassCounts := make(map[string]int, len(selectedCases))
+		caseKeyByID := make(map[int64]string, len(selectedCases))
+		for _, c := range selectedCases {
+			casePassCounts[c.CaseKey] = 0
+			caseKeyByID[c.ID] = c.CaseKey
+		}
+
+		plannedSlots := len(selectedCases) * trials
+		completedSlots := 0
+		incompleteBatches := 0
+
+		finalizeTrialStats := func() {
+			if plannedSlots > 0 {
+				report.LiveRate = math.Round((float64(report.PassedLive)/float64(plannedSlots))*10000) / 10000
 			}
-			slog.Info("running live eval batch", "label", plan.Label, "case_type", plan.CaseType, "deep_search", plan.DeepSearch, "cases", len(ids), "enable_judge", opts.EnableJudge)
-			run, runErr := svc.RunLive(ctx, 0, admineval.LiveRunRequest{
-				Mode:        "batch",
-				Label:       plan.Label,
-				EnableJudge: opts.EnableJudge,
-				CaseIDs:     ids,
-			})
-			if runErr != nil {
-				return report, fmt.Errorf("run live batch %q: %w", plan.Label, runErr)
+			stats := computeTrialStats(selectedCases, casePassCounts, trials, plannedSlots, completedSlots, incompleteBatches)
+			report.TrialStats = &stats
+		}
+
+		for trial := 1; trial <= trials; trial++ {
+			if err := ctx.Err(); err != nil {
+				finalizeTrialStats()
+				return report, fmt.Errorf("trial %d cancelled: %w", trial, err)
 			}
-			report.LiveBatches = append(report.LiveBatches, batchReport{
-				RunID:       run.ID,
-				Label:       run.Label,
-				Status:      run.Status,
-				CaseType:    string(plan.CaseType),
-				DeepSearch:  plan.DeepSearch,
-				TotalCases:  run.TotalCases,
-				PassedCases: run.PassedCases,
-				PassRate:    run.PassRate,
-				Summary:     run.Summary,
-				Items:       run.Items,
-			})
-			report.TotalLive += run.TotalCases
-			report.PassedLive += run.PassedCases
+			trialLabel := label
+			if trials > 1 {
+				trialLabel = fmt.Sprintf("%s-t%d", label, trial)
+			}
+			plans := planLiveBatches(selectedCases, trialLabel)
+			for _, plan := range plans {
+				if err := ctx.Err(); err != nil {
+					finalizeTrialStats()
+					return report, fmt.Errorf("batch %q cancelled: %w", plan.Label, err)
+				}
+				ids := make([]int64, 0, len(plan.Cases))
+				for _, c := range plan.Cases {
+					ids = append(ids, c.ID)
+				}
+				slog.Info("running live eval batch", "label", plan.Label, "suite", suite, "trial", trial, "trials", trials, "case_type", plan.CaseType, "deep_search", plan.DeepSearch, "cases", len(ids), "enable_judge", opts.EnableJudge)
+				run, runErr := svc.RunLive(ctx, 0, admineval.LiveRunRequest{
+					Mode:        "batch",
+					Label:       plan.Label,
+					EnableJudge: opts.EnableJudge,
+					CaseIDs:     ids,
+				})
+				if runErr != nil {
+					incompleteBatches++
+					finalizeTrialStats()
+					return report, fmt.Errorf("run live batch %q: %w", plan.Label, runErr)
+				}
+				if run.Status != adminevalentity.RunStatusCompleted || len(run.Items) < len(ids) {
+					incompleteBatches++
+				}
+				report.LiveBatches = append(report.LiveBatches, batchReport{
+					RunID:       run.ID,
+					Label:       run.Label,
+					Status:      run.Status,
+					CaseType:    string(plan.CaseType),
+					DeepSearch:  plan.DeepSearch,
+					TotalCases:  run.TotalCases,
+					PassedCases: run.PassedCases,
+					PassRate:    run.PassRate,
+					Summary:     run.Summary,
+					Items:       run.Items,
+				})
+				completedSlots += len(run.Items)
+				report.TotalLive += len(ids)
+				for idx, it := range run.Items {
+					if !it.Passed {
+						continue
+					}
+					report.PassedLive++
+					key := strings.TrimSpace(it.CaseKey)
+					if _, known := casePassCounts[key]; !known {
+						if it.CaseID != nil {
+							if mapped, ok := caseKeyByID[*it.CaseID]; ok {
+								key = mapped
+							}
+						} else if idx < len(plan.Cases) {
+							key = plan.Cases[idx].CaseKey
+						}
+					}
+					if _, known := casePassCounts[key]; known {
+						casePassCounts[key]++
+					}
+				}
+			}
 		}
-		if report.TotalLive > 0 {
-			report.LiveRate = float64(report.PassedLive) / float64(report.TotalLive)
-		}
+		finalizeTrialStats()
 	}
 	return report, nil
+}
+
+func normalizeSuiteFilter(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return suiteRegression, nil
+	}
+	switch trimmed {
+	case suiteRegression, suiteCapability, suiteAll:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("unsupported suite %q (want regression, capability, or all)", raw)
+	}
+}
+
+func casesForSuite(suite string) []adminevalentity.EvalCase {
+	switch suite {
+	case suiteCapability:
+		return golden.CapabilityCases()
+	case suiteAll:
+		reg := golden.DefaultCases()
+		caps := golden.CapabilityCases()
+		out := make([]adminevalentity.EvalCase, 0, len(reg)+len(caps))
+		out = append(out, reg...)
+		out = append(out, caps...)
+		return out
+	default:
+		return golden.DefaultCases()
+	}
+}
+
+func caseMatchesSuite(caseKey, suite string) bool {
+	key := strings.TrimSpace(caseKey)
+	switch suite {
+	case suiteCapability:
+		return strings.HasPrefix(key, "cap-")
+	case suiteAll:
+		return strings.HasPrefix(key, "golden-") || strings.HasPrefix(key, "cap-")
+	default:
+		return strings.HasPrefix(key, "golden-")
+	}
+}
+
+func computeTrialStats(
+	selectedCases []adminevalentity.EvalCase,
+	casePassCounts map[string]int,
+	trials, plannedSlots, completedSlots, incompleteBatches int,
+) trialStatsSummary {
+	sortedCases := make([]adminevalentity.EvalCase, len(selectedCases))
+	copy(sortedCases, selectedCases)
+	sort.Slice(sortedCases, func(i, j int) bool {
+		return sortedCases[i].CaseKey < sortedCases[j].CaseKey
+	})
+
+	perCase := make([]caseTrialStat, 0, len(sortedCases))
+	totalPassed := 0
+	atLeastOne := 0
+	allPassed := 0
+	for _, c := range sortedCases {
+		pc := casePassCounts[c.CaseKey]
+		if pc > trials {
+			pc = trials
+		}
+		totalPassed += pc
+		passAtK := pc >= 1
+		passPowK := trials > 0 && pc == trials
+		if passAtK {
+			atLeastOne++
+		}
+		if passPowK {
+			allPassed++
+		}
+		perCase = append(perCase, caseTrialStat{
+			CaseKey:   c.CaseKey,
+			PassCount: pc,
+			Trials:    trials,
+			PassAtK:   passAtK,
+			PassPowK:  passPowK,
+		})
+	}
+
+	var passAt1, passAtKRate, passPowKRate float64
+	if plannedSlots > 0 {
+		passAt1 = math.Round((float64(totalPassed)/float64(plannedSlots))*10000) / 10000
+	}
+	if len(sortedCases) > 0 {
+		passAtKRate = math.Round((float64(atLeastOne)/float64(len(sortedCases)))*10000) / 10000
+		passPowKRate = math.Round((float64(allPassed)/float64(len(sortedCases)))*10000) / 10000
+	}
+
+	return trialStatsSummary{
+		Trials:            trials,
+		TotalCases:        len(sortedCases),
+		PlannedSlots:      plannedSlots,
+		CompletedSlots:    completedSlots,
+		IncompleteBatches: incompleteBatches,
+		PassAt1:           passAt1,
+		PassAtK:           passAtKRate,
+		PassPowK:          passPowKRate,
+		Cases:             perCase,
+	}
 }
 
 func normalizeCaseTypeFilter(raw string) (adminevalentity.CaseType, error) {
@@ -311,6 +594,10 @@ func seedGoldenCases(ctx context.Context, svc evalServiceAPI, cases []adminevale
 }
 
 func syncGoldenCases(ctx context.Context, svc evalServiceAPI, cases []adminevalentity.EvalCase) (seedSummary, error) {
+	return syncSuiteCases(ctx, svc, cases, suiteRegression)
+}
+
+func syncSuiteCases(ctx context.Context, svc evalServiceAPI, cases []adminevalentity.EvalCase, suite string) (seedSummary, error) {
 	existing, err := svc.ListCases(ctx, "", adminevalentity.MaxCaseListLimit)
 	if err != nil {
 		return seedSummary{}, err
@@ -325,20 +612,20 @@ func syncGoldenCases(ctx context.Context, svc evalServiceAPI, cases []adminevale
 	summary := seedSummary{Total: len(cases)}
 	for _, c := range cases {
 		key := strings.TrimSpace(c.CaseKey)
-		if !strings.HasPrefix(key, "golden-") {
+		if !caseMatchesSuite(key, suite) {
 			summary.Skipped++
 			continue
 		}
 		if cur, exists := byKey[key]; exists {
 			if _, updateErr := svc.UpdateCase(ctx, cur.ID, c); updateErr != nil {
-				return summary, fmt.Errorf("update golden case %q: %w", c.CaseKey, updateErr)
+				return summary, fmt.Errorf("update %s case %q: %w", suite, c.CaseKey, updateErr)
 			}
 			summary.Updated++
 			continue
 		}
 		created, createErr := svc.CreateCase(ctx, 0, c)
 		if createErr != nil {
-			return summary, fmt.Errorf("create golden case %q: %w", c.CaseKey, createErr)
+			return summary, fmt.Errorf("create %s case %q: %w", suite, c.CaseKey, createErr)
 		}
 		byKey[key] = created
 		summary.Created++
@@ -347,9 +634,13 @@ func syncGoldenCases(ctx context.Context, svc evalServiceAPI, cases []adminevale
 }
 
 func selectGoldenCases(all []adminevalentity.EvalCase, filterType adminevalentity.CaseType) []adminevalentity.EvalCase {
+	return selectSuiteCases(all, suiteRegression, filterType)
+}
+
+func selectSuiteCases(all []adminevalentity.EvalCase, suite string, filterType adminevalentity.CaseType) []adminevalentity.EvalCase {
 	out := make([]adminevalentity.EvalCase, 0, len(all))
 	for _, c := range all {
-		if !strings.HasPrefix(c.CaseKey, "golden-") {
+		if !caseMatchesSuite(c.CaseKey, suite) {
 			continue
 		}
 		if filterType != "" && c.CaseType != filterType {
