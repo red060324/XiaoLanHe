@@ -99,6 +99,8 @@ func TestObservabilityConfigsAndECS2GResourceBounds(t *testing.T) {
 		"postgres":  "420m",
 		"redis":     "96m",
 		"lightrag":  "512m",
+		"falkordb":  "200m",
+		"graphiti":  "256m",
 		"searxng":   "256m",
 		"xiaolanhe": "192m",
 	}

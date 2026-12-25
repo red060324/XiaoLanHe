@@ -25,6 +25,8 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/config"
 	flashpg "github.com/red060324/XiaoLanHe/internal/flashsale/repository/postgres"
 	flashsale "github.com/red060324/XiaoLanHe/internal/flashsale/usecase"
+	knowledgepg "github.com/red060324/XiaoLanHe/internal/knowledge/repository/postgres"
+	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	orderpg "github.com/red060324/XiaoLanHe/internal/order/repository/postgres"
 	order "github.com/red060324/XiaoLanHe/internal/order/usecase"
 	promotionpg "github.com/red060324/XiaoLanHe/internal/promotion/repository/postgres"
@@ -45,6 +47,7 @@ type Bundle struct {
 	FlashSale       flashsale.Store
 	AdminOps        adminops.OverviewStore
 	AdminEval       admineval.Store
+	KnowledgeTruth  knowledgeuc.TruthStore
 	Memory          assistantuc.MemoryStore
 	MemoryExtractor assistantuc.ExtractionSessionReader
 	Profile         assistantuc.ProfileStore
@@ -83,6 +86,7 @@ func Open(ctx context.Context, databaseURL string, dbCfg config.DatabaseConfig) 
 		FlashSale:       flashpg.NewStore(pool),
 		AdminOps:        adminopspg.NewStore(pool),
 		AdminEval:       adminevalpg.NewStore(pool),
+		KnowledgeTruth:  knowledgepg.NewStore(pool),
 		Memory:          memStore,
 		MemoryExtractor: memStore,
 		Profile:         profStore,

@@ -111,6 +111,9 @@ func annotateEvidenceContent(item knowledgeentity.Evidence) string {
 	if kind == "relationship" || kind == "entity" {
 		tags = append(tags, kind)
 	}
+	if histTag := historicalTemporalTag(item); histTag != "" {
+		tags = append(tags, histTag)
+	}
 	if patchTag := patchVerificationTag(item); patchTag != "" {
 		tags = append(tags, patchTag)
 	}
@@ -118,6 +121,20 @@ func annotateEvidenceContent(item knowledgeentity.Evidence) string {
 		return text
 	}
 	return fmt.Sprintf("[%s] %s", strings.Join(tags, " | "), text)
+}
+
+func historicalTemporalTag(item knowledgeentity.Evidence) string {
+	if !strings.EqualFold(strings.TrimSpace(item.Attributes["temporal_status"]), "historical") {
+		return ""
+	}
+	parts := []string{"historical"}
+	if validAt := strings.TrimSpace(item.Attributes["valid_at"]); validAt != "" {
+		parts = append(parts, "valid:"+validAt)
+	}
+	if invalidAt := strings.TrimSpace(item.Attributes["invalid_at"]); invalidAt != "" {
+		parts = append(parts, "invalid:"+invalidAt)
+	}
+	return strings.Join(parts, " ")
 }
 
 func patchVerificationTag(item knowledgeentity.Evidence) string {

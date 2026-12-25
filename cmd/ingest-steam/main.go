@@ -13,6 +13,7 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/config"
 	"github.com/red060324/XiaoLanHe/internal/ingestion/steam"
 	knowledgeentity "github.com/red060324/XiaoLanHe/internal/knowledge/entity"
+	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
 	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	"github.com/red060324/XiaoLanHe/internal/platform/auth"
@@ -67,11 +68,12 @@ func main() {
 	enableKnowledge := *withKnowledge && !*catalogOnly
 	var knowledgeSvc *knowledgeuc.Service
 	if enableKnowledge {
-		svc, err := buildKnowledgeService(rootCtx)
+		svc, shutdownKnowledge, err := buildKnowledgeService(rootCtx, stores.KnowledgeTruth)
 		if err != nil {
-			slog.Error("initialize LightRAG knowledge service", "error", err)
+			slog.Error("initialize knowledge service", "error", err)
 			os.Exit(1)
 		}
+		defer shutdownKnowledge()
 		knowledgeSvc = svc
 	}
 
@@ -221,17 +223,50 @@ func resolveRoster(appIDsCSV string, forceKnowledge bool) ([]steam.RosterEntry, 
 	return out, nil
 }
 
-func buildKnowledgeService(ctx context.Context) (*knowledgeuc.Service, error) {
-	baseURL := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_BASE_URL"))
-	apiKey := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY"))
-	if baseURL == "" || apiKey == "" {
-		return nil, fmt.Errorf("XLH_LIGHTRAG_BASE_URL and XLH_LIGHTRAG_API_KEY are required when --with-knowledge is enabled")
-	}
+func buildKnowledgeService(ctx context.Context, truthStore knowledgeuc.TruthStore) (*knowledgeuc.Service, func(), error) {
 	envStr := func(key, fallback string) string {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 			return v
 		}
 		return fallback
+	}
+	providerName := strings.ToLower(strings.TrimSpace(envStr("XLH_KNOWLEDGE_PROVIDER", "lightrag")))
+	if providerName == "graphiti" {
+		built, err := knowledgefactory.Build(config.AdvancedAIConfig{
+			KnowledgeProvider: "graphiti",
+			Graphiti: config.GraphitiConfig{
+				BaseURL:       envStr("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622"),
+				APIKey:        strings.TrimSpace(os.Getenv("XLH_GRAPHITI_API_KEY")),
+				AllowInsecure: true,
+				Timeout:       30 * time.Second,
+				QueryTimeout:  15 * time.Second,
+				IngestTimeout: 180 * time.Second,
+			},
+		}, truthStore)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		svc := knowledgeuc.NewService(built.Provider)
+		readyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := svc.Ready(readyCtx); err != nil {
+			_ = built.Shutdown(context.Background())
+			return nil, func() {}, fmt.Errorf("Graphiti not ready: %w", err)
+		}
+		shutdown := func() {
+			sCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer sCancel()
+			_ = built.Shutdown(sCtx)
+		}
+		return svc, shutdown, nil
+	}
+	if providerName != "lightrag" {
+		return nil, func() {}, fmt.Errorf("unsupported XLH_KNOWLEDGE_PROVIDER %q", providerName)
+	}
+	baseURL := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_BASE_URL"))
+	apiKey := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY"))
+	if baseURL == "" || apiKey == "" {
+		return nil, func() {}, fmt.Errorf("XLH_LIGHTRAG_BASE_URL and XLH_LIGHTRAG_API_KEY are required when --with-knowledge is enabled")
 	}
 	allowInsecure := true
 	if raw := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_ALLOW_INSECURE")); raw != "" {
@@ -265,15 +300,15 @@ func buildKnowledgeService(ctx context.Context) (*knowledgeuc.Service, error) {
 		Timeout:             30 * time.Second,
 	})
 	if err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
 	svc := knowledgeuc.NewService(client)
 	readyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := svc.Ready(readyCtx); err != nil {
-		return nil, fmt.Errorf("LightRAG not ready: %w", err)
+		return nil, func() {}, fmt.Errorf("LightRAG not ready: %w", err)
 	}
-	return svc, nil
+	return svc, func() {}, nil
 }
 
 func submitAndAwaitDocument(

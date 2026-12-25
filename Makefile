@@ -3,7 +3,7 @@ WEB_DIR := frontend/xiaolanhe-web
 BASE_REF ?= origin/master
 LIGHTRAG_COMPOSE_FILE ?= deploy/docker-compose.lightrag.yml
 
-.PHONY: fmt-check vet test test-race eval web-test web-build hooks architecture spec-drift verify ci integration-live docker-build middleware-config middleware-up middleware-down postgres-static postgres-live redis-live rocketmq-live milvus-static milvus-live fence-static fence-live lightrag-static lightrag-config lightrag-bootstrap-empty lightrag-up lightrag-down lightrag-live lightrag-lifecycle
+.PHONY: fmt-check vet test test-race eval web-test web-build hooks architecture spec-drift verify ci integration-live docker-build middleware-config middleware-up middleware-down postgres-static postgres-live redis-live rocketmq-live milvus-static milvus-live fence-static fence-live lightrag-static lightrag-config lightrag-bootstrap-empty lightrag-up lightrag-down lightrag-live lightrag-lifecycle graphiti-static
 
 fmt-check:
 	@files="$$(gofmt -l $$(find cmd internal -type f -name '*.go'))"; \
@@ -44,11 +44,15 @@ pr-check:
 	@command -v rg >/dev/null || { echo "ripgrep is required" >&2; exit 1; }
 	@git merge-base HEAD "$(BASE_REF)" >/dev/null || { echo "Missing or unrelated BASE_REF" >&2; exit 1; }
 	@bash -n deploy/check-lightrag-local.sh
-	$(MAKE) fmt-check vet hooks architecture spec-drift workflow-test test web-test
+	$(MAKE) fmt-check vet hooks architecture spec-drift workflow-test graphiti-static test web-test
 
-verify: fmt-check vet test eval web-test hooks architecture postgres-static lightrag-static web-build
+verify: fmt-check vet test eval web-test hooks architecture postgres-static lightrag-static graphiti-static web-build
 
-ci: fmt-check vet test test-race eval web-test hooks architecture postgres-static lightrag-static spec-drift web-build
+ci: fmt-check vet test test-race eval web-test hooks architecture postgres-static lightrag-static graphiti-static spec-drift web-build
+
+graphiti-static:
+	@python3 -m py_compile deploy/graphiti/*.py deploy/graphiti/tests/*.py
+	@python3 -m unittest discover -v -s deploy/graphiti/tests
 
 # Provision real services locally before running this opt-in target. Every target
 # below requires its connection variables and fails instead of silently skipping.

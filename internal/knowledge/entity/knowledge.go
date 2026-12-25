@@ -111,9 +111,11 @@ type DeleteResult struct {
 }
 
 type GraphInput struct {
-	Label    string
-	MaxDepth int
-	MaxNodes int
+	Label             string
+	GameCode          string
+	IncludeHistorical bool
+	MaxDepth          int
+	MaxNodes          int
 }
 
 type GraphNode struct {

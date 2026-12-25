@@ -38,7 +38,7 @@ import (
 	communityredis "github.com/red060324/XiaoLanHe/internal/community/repository/redis"
 	community "github.com/red060324/XiaoLanHe/internal/community/usecase"
 	"github.com/red060324/XiaoLanHe/internal/config"
-	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
+	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	"github.com/red060324/XiaoLanHe/internal/storage"
@@ -794,30 +794,19 @@ func buildAdminEvalService(
 	}
 	assistantProfileStore := assistantredis.NewCachedProfileStore(assistantRedis, stores.Profile)
 
-	lrClient, err := knowledgelightrag.NewClient(knowledgelightrag.Config{
-		BaseURL:             cfg.AdvancedAI.LightRAG.BaseURL,
-		APIKey:              cfg.AdvancedAI.LightRAG.APIKey,
-		Workspace:           cfg.AdvancedAI.LightRAG.Workspace,
-		WorkingDirectory:    cfg.AdvancedAI.LightRAG.WorkingDirectory,
-		CoreVersion:         cfg.AdvancedAI.LightRAG.CoreVersion,
-		APIVersion:          cfg.AdvancedAI.LightRAG.APIVersion,
-		KVStorage:           cfg.AdvancedAI.LightRAG.KVStorage,
-		VectorStorage:       cfg.AdvancedAI.LightRAG.VectorStorage,
-		GraphStorage:        cfg.AdvancedAI.LightRAG.GraphStorage,
-		DocStatusStorage:    cfg.AdvancedAI.LightRAG.DocStatusStorage,
-		ExpectedWorkers:     cfg.AdvancedAI.LightRAG.ExpectedWorkers,
-		FenceMode:           cfg.AdvancedAI.LightRAG.FenceMode,
-		FencePath:           cfg.AdvancedAI.LightRAG.FencePath,
-		FenceGeneration:     cfg.AdvancedAI.LightRAG.FenceGeneration,
-		FenceContractSHA256: cfg.AdvancedAI.LightRAG.FenceContractSHA256,
-		AllowInsecure:       cfg.AdvancedAI.LightRAG.AllowInsecure,
-		Timeout:             cfg.AdvancedAI.LightRAG.Timeout,
-	})
+	builtKnowledge, err := knowledgefactory.Build(cfg.AdvancedAI, stores.KnowledgeTruth)
 	if err != nil {
 		cleanup()
-		return nil, func() {}, fmt.Errorf("configure LightRAG: %w", err)
+		return nil, func() {}, fmt.Errorf("configure knowledge provider %s: %w", cfg.AdvancedAI.ActiveKnowledgeProvider(), err)
 	}
-	knowledgeService := knowledgeuc.NewService(lrClient)
+	prevCleanup := cleanup
+	cleanup = func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = builtKnowledge.Shutdown(shutdownCtx)
+		cancel()
+		prevCleanup()
+	}
+	knowledgeService := knowledgeuc.NewService(builtKnowledge.Provider)
 	researchKnowledge := assistantlightrag.NewSearchAdapter(knowledgeService)
 
 	searxClient := websearch.NewSearXNGWithLimit(cfg.SearchEnabled, cfg.SearchEndpoint, cfg.SearchTimeout, cfg.SearchMaxResults)
@@ -890,7 +879,7 @@ func buildAdminEvalService(
 		assistantagent.NewForumAdapter(communityService),
 		webAdapter,
 		assistantuc.ParallelRetrievalConfig{
-			LightRAGTimeout: cfg.AdvancedAI.LightRAG.QueryTimeout,
+			LightRAGTimeout: builtKnowledge.QueryTimeout,
 			WebTimeout:      cfg.SearchTimeout,
 			WebEnabled:      cfg.SearchEnabled,
 		},

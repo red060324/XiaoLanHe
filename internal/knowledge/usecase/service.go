@@ -28,6 +28,14 @@ type GraphProvider interface {
 	Graph(context.Context, entity.GraphInput) (entity.GraphSnapshot, error)
 }
 
+// ScopedGraphProvider is an optional extension implemented by game-partitioned
+// graph engines (such as Graphiti + FalkorDB) without breaking existing
+// GraphProvider implementations.
+type ScopedGraphProvider interface {
+	GraphLabelsScoped(ctx context.Context, gameCode string) ([]string, error)
+	GraphScoped(ctx context.Context, in entity.GraphInput) (entity.GraphSnapshot, error)
+}
+
 type URLFetcher interface {
 	FetchDraft(ctx context.Context, rawURL string) (entity.FetchedPage, error)
 }
@@ -245,20 +253,31 @@ func (s *Service) Delete(ctx context.Context, principal auth.Principal, document
 }
 
 func (s *Service) GraphLabels(ctx context.Context, principal auth.Principal, query string, limit int) ([]string, int, error) {
+	return s.GraphLabelsScoped(ctx, principal, "", query, limit)
+}
+
+func (s *Service) GraphLabelsScoped(ctx context.Context, principal auth.Principal, gameCode, query string, limit int) ([]string, int, error) {
 	if err := authorizeAdmin(principal); err != nil {
 		return nil, 0, err
 	}
-	gp, ok := s.provider.(GraphProvider)
-	if !ok {
-		return nil, 0, entity.ErrUnavailable
-	}
+	gameCode = strings.TrimSpace(gameCode)
 	if limit == 0 {
 		limit = 60
 	}
-	if limit < 1 || limit > 200 || utf8.RuneCountInString(query) > 100 {
+	if limit < 1 || limit > 200 || utf8.RuneCountInString(query) > 100 || !optionalKnowledgeFilter(gameCode, 64) {
 		return nil, 0, entity.ErrInvalidInput
 	}
-	all, err := gp.GraphLabels(ctx)
+	var (
+		all []string
+		err error
+	)
+	if sgp, ok := s.provider.(ScopedGraphProvider); ok {
+		all, err = sgp.GraphLabelsScoped(ctx, gameCode)
+	} else if gp, ok := s.provider.(GraphProvider); ok {
+		all, err = gp.GraphLabels(ctx)
+	} else {
+		return nil, 0, entity.ErrUnavailable
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -285,11 +304,13 @@ func (s *Service) Graph(ctx context.Context, principal auth.Principal, in entity
 	if err := authorizeAdmin(principal); err != nil {
 		return entity.GraphSnapshot{}, err
 	}
-	gp, ok := s.provider.(GraphProvider)
-	if !ok {
+	sgp, hasScoped := s.provider.(ScopedGraphProvider)
+	gp, hasGraph := s.provider.(GraphProvider)
+	if !hasScoped && !hasGraph {
 		return entity.GraphSnapshot{}, entity.ErrUnavailable
 	}
 	in.Label = strings.TrimSpace(in.Label)
+	in.GameCode = strings.TrimSpace(in.GameCode)
 	if in.Label == "" {
 		in.Label = "*"
 	}
@@ -303,27 +324,44 @@ func (s *Service) Graph(ctx context.Context, principal auth.Principal, in entity
 			in.MaxNodes = 80
 		}
 	}
-	if utf8.RuneCountInString(in.Label) > 160 || in.MaxDepth < 1 || in.MaxDepth > 3 || in.MaxNodes < 1 || in.MaxNodes > 1000 {
+	if utf8.RuneCountInString(in.Label) > 160 || in.MaxDepth < 1 || in.MaxDepth > 3 || in.MaxNodes < 1 || in.MaxNodes > 1000 || !optionalKnowledgeFilter(in.GameCode, 64) {
 		return entity.GraphSnapshot{}, entity.ErrInvalidInput
 	}
-	snapshot, err := gp.Graph(ctx, in)
+	fetch := func(req entity.GraphInput) (entity.GraphSnapshot, error) {
+		if hasScoped {
+			return sgp.GraphScoped(ctx, req)
+		}
+		return gp.Graph(ctx, req)
+	}
+	snapshot, err := fetch(in)
 	if err != nil || len(snapshot.Nodes) > 0 || in.Label == "*" {
 		return snapshot, err
 	}
-	// Fallback: normalize whitespace/case against known LightRAG labels (e.g. "赛博朋克 2077" -> "赛博朋克2077").
-	if resolved, ok := resolveNormalizedGraphLabel(ctx, gp, in.Label); ok {
+	// Fallback: normalize whitespace/case against known labels (reusing single-game
+	// ScopedGraphProvider labels when gameCode is provided).
+	if resolved, ok := resolveNormalizedGraphLabel(ctx, s.provider, in.GameCode, in.Label); ok {
 		in.Label = resolved
-		return gp.Graph(ctx, in)
+		return fetch(in)
 	}
 	return snapshot, nil
 }
 
-func resolveNormalizedGraphLabel(ctx context.Context, gp GraphProvider, target string) (string, bool) {
+func resolveNormalizedGraphLabel(ctx context.Context, provider Provider, gameCode, target string) (string, bool) {
 	normTarget := compactLower(target)
 	if normTarget == "" {
 		return "", false
 	}
-	labels, err := gp.GraphLabels(ctx)
+	var (
+		labels []string
+		err    error
+	)
+	if sgp, ok := provider.(ScopedGraphProvider); ok {
+		labels, err = sgp.GraphLabelsScoped(ctx, gameCode)
+	} else if gp, ok := provider.(GraphProvider); ok {
+		labels, err = gp.GraphLabels(ctx)
+	} else {
+		return "", false
+	}
 	if err != nil {
 		return "", false
 	}

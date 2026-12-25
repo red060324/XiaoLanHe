@@ -104,3 +104,78 @@ func TestGraphHTTPEndpoints(t *testing.T) {
 		t.Fatalf("expected 400 for maxDepth=9, got %d", wBad.Code)
 	}
 }
+
+type scopedGraphFakeProvider struct {
+	graphFakeProvider
+	lastLabelsGameCode string
+	lastGraphInput     entity.GraphInput
+	deleteErr          error
+	scopedLabels       map[string][]string
+}
+
+func (p *scopedGraphFakeProvider) GraphLabelsScoped(_ context.Context, gameCode string) ([]string, error) {
+	p.lastLabelsGameCode = gameCode
+	if list, ok := p.scopedLabels[gameCode]; ok {
+		return list, nil
+	}
+	return p.labels, nil
+}
+
+func (p *scopedGraphFakeProvider) GraphScoped(_ context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	p.lastGraphInput = in
+	if in.Label == "催化剂 (Catalyst)" {
+		return entity.GraphSnapshot{Label: in.Label, Nodes: nil}, nil
+	}
+	return entity.GraphSnapshot{
+		Label: in.Label,
+		Nodes: []entity.GraphNode{{ID: "n1", Label: in.Label, EntityType: "Skill"}},
+	}, nil
+}
+
+func (p *scopedGraphFakeProvider) Delete(context.Context, string) (entity.DeleteResult, error) {
+	if p.deleteErr != nil {
+		return entity.DeleteResult{}, p.deleteErr
+	}
+	return entity.DeleteResult{DocumentID: "doc-1", Status: "deleted"}, nil
+}
+
+func TestV10ScopedGraphParamsAndDeleteConflictHTTP(t *testing.T) {
+	prov := &scopedGraphFakeProvider{
+		graphFakeProvider: graphFakeProvider{labels: []string{"全局实体"}},
+		scopedLabels: map[string][]string{
+			"slay-the-spire": {"催化剂(Catalyst)", "静默猎手"},
+		},
+		deleteErr: entity.ErrConflict,
+	}
+	h := NewHTTP(knowledge.NewService(prov), graphAuthStub{}, "http://localhost:8080")
+	r := server.Default()
+	h.Register(r)
+
+	adminCookie := ut.Header{Key: "Cookie", Value: "xlh_session=admin-token"}
+	originHeader := ut.Header{Key: "Origin", Value: "http://localhost:8080"}
+
+	// Scoped labels
+	wLabels := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph/labels?gameCode=slay-the-spire&limit=10", nil, adminCookie)
+	if wLabels.Code != http.StatusOK || prov.lastLabelsGameCode != "slay-the-spire" {
+		t.Fatalf("scoped labels code=%d gameCode=%q body=%s", wLabels.Code, prov.lastLabelsGameCode, wLabels.Body.String())
+	}
+
+	// Scoped graph + single-graph resolveNormalizedGraphLabel fallback + includeHistorical=true
+	wGraph := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?gameCode=slay-the-spire&includeHistorical=true&label=%E5%82%AC%E5%8C%96%E5%89%82%20(Catalyst)", nil, adminCookie)
+	if wGraph.Code != http.StatusOK || prov.lastGraphInput.GameCode != "slay-the-spire" || !prov.lastGraphInput.IncludeHistorical || prov.lastGraphInput.Label != "催化剂(Catalyst)" {
+		t.Fatalf("scoped graph fallback failed: code=%d in=%+v body=%s", wGraph.Code, prov.lastGraphInput, wGraph.Body.String())
+	}
+
+	// Invalid gameCode -> 400
+	if w := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph/labels?gameCode=../etc/passwd", nil, adminCookie); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid gameCode, got %d", w.Code)
+	}
+	// Invalid includeHistorical boolean -> 400
+	if w := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?includeHistorical=maybe", nil, adminCookie); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid includeHistorical, got %d", w.Code)
+	}
+	// In-flight DELETE -> 409 Conflict
+	if w := ut.PerformRequest(r.Engine, http.MethodDelete, "/api/admin/knowledge/documents/doc-inflight", nil, adminCookie, originHeader); w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for in-flight document delete, got %d body=%s", w.Code, w.Body.String())
+	}
+}

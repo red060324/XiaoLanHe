@@ -13,8 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/red060324/XiaoLanHe/internal/config"
+	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
 	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
+	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	"github.com/red060324/XiaoLanHe/internal/knowledge/wiki"
+	"github.com/red060324/XiaoLanHe/internal/storage"
 )
 
 func main() {
@@ -83,13 +87,14 @@ func main() {
 		return
 	}
 
-	client, err := buildLightRAGClient()
+	client, cleanup, err := buildKnowledgeProvider(ctx)
 	if err != nil {
-		slog.Error("configure LightRAG client failed", "error", err)
+		slog.Error("configure knowledge provider failed", "error", err)
 		os.Exit(1)
 	}
+	defer cleanup()
 	if _, err := client.Health(ctx); err != nil {
-		slog.Error("LightRAG health check failed", "error", err)
+		slog.Error("knowledge provider health check failed", "error", err)
 		os.Exit(1)
 	}
 
@@ -164,6 +169,64 @@ func readBundle(path string, stdin io.Reader) (wiki.Bundle, error) {
 		return wiki.Bundle{}, errors.New("bundle contains no documents")
 	}
 	return b, nil
+}
+
+func buildKnowledgeProvider(ctx context.Context) (knowledgeuc.Provider, func(), error) {
+	providerName := strings.ToLower(strings.TrimSpace(envOr("XLH_KNOWLEDGE_PROVIDER", "lightrag")))
+	if providerName == "lightrag" {
+		client, err := buildLightRAGClient()
+		return client, func() {}, err
+	}
+	if providerName != "graphiti" {
+		return nil, func() {}, fmt.Errorf("unsupported XLH_KNOWLEDGE_PROVIDER %q", providerName)
+	}
+	dbURL := strings.TrimSpace(os.Getenv("XLH_DATABASE_URL"))
+	if dbURL == "" {
+		return nil, func() {}, errors.New("XLH_DATABASE_URL is required when XLH_KNOWLEDGE_PROVIDER=graphiti")
+	}
+	dbCfg, err := config.LoadDatabaseConfig()
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("load database config: %w", err)
+	}
+	stores, err := storage.Open(ctx, dbURL, dbCfg)
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("open PostgreSQL storage: %w", err)
+	}
+	if err := stores.Migrate(ctx); err != nil {
+		stores.Close()
+		return nil, func() {}, fmt.Errorf("migrate PostgreSQL storage: %w", err)
+	}
+	ingestTimeout := 180 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("XLH_GRAPHITI_INGEST_TIMEOUT")); raw != "" {
+		if d, dErr := time.ParseDuration(raw); dErr == nil && d > 0 {
+			ingestTimeout = d
+		}
+	}
+	built, err := knowledgefactory.Build(config.AdvancedAIConfig{
+		KnowledgeProvider: "graphiti",
+		Graphiti: config.GraphitiConfig{
+			BaseURL:       envOr("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622"),
+			APIKey:        strings.TrimSpace(os.Getenv("XLH_GRAPHITI_API_KEY")),
+			AllowInsecure: true,
+			Timeout:       30 * time.Second,
+			QueryTimeout:  15 * time.Second,
+			IngestTimeout: ingestTimeout,
+		},
+	}, stores.KnowledgeTruth)
+	if err != nil {
+		stores.Close()
+		return nil, func() {}, err
+	}
+	if _, err := built.RecoverStale(ctx); err != nil {
+		slog.Warn("recover stale knowledge docs failed", "error", err)
+	}
+	cleanup := func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = built.Shutdown(shutdownCtx)
+		stores.Close()
+	}
+	return built.Provider, cleanup, nil
 }
 
 func buildLightRAGClient() (*knowledgelightrag.Client, error) {
