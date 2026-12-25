@@ -116,11 +116,22 @@ func TestECSComposeLoopbackBindingAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw := string(data)
+	if strings.Contains(raw, "${XLH_GRAPHITI_API_KEY:?") {
+		t.Fatal("XLH_GRAPHITI_API_KEY must not use :? required interpolation in docker-compose.ecs-2g.yml so auto-deploy config check succeeds before Graphiti cutover")
+	}
 	var compose struct {
 		Services map[string]struct {
-			MemLimit string   `yaml:"mem_limit"`
-			Ports    []string `yaml:"ports"`
+			Image       string            `yaml:"image"`
+			Profiles    []string          `yaml:"profiles"`
+			MemLimit    string            `yaml:"mem_limit"`
+			Ports       []string          `yaml:"ports"`
+			Command     any               `yaml:"command"`
+			Environment map[string]string `yaml:"environment"`
+			Volumes     []string          `yaml:"volumes"`
+			DependsOn   map[string]any    `yaml:"depends_on"`
 		} `yaml:"services"`
+		Volumes map[string]any `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal(data, &compose); err != nil {
 		t.Fatal(err)
@@ -129,6 +140,8 @@ func TestECSComposeLoopbackBindingAndBudget(t *testing.T) {
 		"postgres":  "420m",
 		"redis":     "96m",
 		"lightrag":  "512m",
+		"falkordb":  "200m",
+		"graphiti":  "256m",
 		"searxng":   "256m",
 		"xiaolanhe": "192m",
 	}
@@ -144,9 +157,38 @@ func TestECSComposeLoopbackBindingAndBudget(t *testing.T) {
 			t.Fatalf("service %s mem_limit=%q, want %q", svc, got.MemLimit, limit)
 		}
 	}
-	ports := compose.Services["xiaolanhe"].Ports
-	if len(ports) != 1 || ports[0] != "${XLH_HTTP_BIND:-127.0.0.1}:${XLH_HTTP_PORT:-8088}:8088" {
-		t.Fatalf("unexpected xiaolanhe ports: %v", ports)
+	xlh := compose.Services["xiaolanhe"]
+	if len(xlh.Ports) != 1 || xlh.Ports[0] != "${XLH_HTTP_BIND:-127.0.0.1}:${XLH_HTTP_PORT:-8088}:8088" {
+		t.Fatalf("unexpected xiaolanhe ports: %v", xlh.Ports)
+	}
+	if _, hasLightRAGDep := xlh.DependsOn["lightrag"]; hasLightRAGDep {
+		t.Fatal("xiaolanhe must not hard-depend on lightrag so cold-switch to Graphiti does not break compose")
+	}
+	fk := compose.Services["falkordb"]
+	if len(fk.Profiles) != 1 || fk.Profiles[0] != "graphiti" {
+		t.Fatalf("falkordb must use profile [graphiti], got %v", fk.Profiles)
+	}
+	if strings.HasSuffix(fk.Image, ":latest") || strings.Contains(fk.Image, ":latest}") {
+		t.Fatalf("falkordb must pin a version tag rather than :latest: %q", fk.Image)
+	}
+	if fk.Command != nil {
+		t.Fatalf("falkordb must not override command (use REDIS_ARGS to preserve --loadmodule): %v", fk.Command)
+	}
+	if !strings.Contains(fk.Environment["REDIS_ARGS"], "--appendonly yes") || !strings.Contains(fk.Environment["REDIS_ARGS"], "/var/lib/falkordb/data") {
+		t.Fatalf("falkordb REDIS_ARGS missing RDB/AOF persistence settings: %q", fk.Environment["REDIS_ARGS"])
+	}
+	if len(fk.Ports) != 0 {
+		t.Fatalf("falkordb must not expose public ports: %v", fk.Ports)
+	}
+	if _, ok := compose.Volumes["xlh-falkordb-data"]; !ok {
+		t.Fatal("missing persistent volume xlh-falkordb-data")
+	}
+	gr := compose.Services["graphiti"]
+	if len(gr.Profiles) != 1 || gr.Profiles[0] != "graphiti" {
+		t.Fatalf("graphiti must use profile [graphiti], got %v", gr.Profiles)
+	}
+	if len(gr.Ports) != 1 || gr.Ports[0] != "127.0.0.1:9622:9622" {
+		t.Fatalf("graphiti must bind loopback only: %v", gr.Ports)
 	}
 }
 
@@ -321,13 +363,13 @@ func TestDeployECSInlineScriptBehavior(t *testing.T) {
 	)
 
 	type scenarioOpts struct {
-		digest          string
-		containerImgID  string
-		curlOK          bool
-		configOK        bool
-		imagesOut       string
+		digest           string
+		containerImgID   string
+		curlOK           bool
+		configOK         bool
+		imagesOut        string
 		stageDirOverride string
-		omitStagedFile  bool
+		omitStagedFile   bool
 	}
 
 	runScenario := func(t *testing.T, opts scenarioOpts) (string, string, string, string, error) {

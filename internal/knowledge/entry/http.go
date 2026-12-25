@@ -180,12 +180,32 @@ func (h *HTTP) graphLabels(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "graph_labels", err)
 		return
 	}
-	items, total, err := h.service.GraphLabels(ctx, principal, strings.TrimSpace(string(c.Query("q"))), limit)
+	gameCode := strings.TrimSpace(string(c.Query("gameCode")))
+	if !validPublicSearchFilter(gameCode, 64) {
+		h.writeError(ctx, c, "graph_labels", entity.ErrInvalidInput)
+		return
+	}
+	items, total, err := h.service.GraphLabelsScoped(ctx, principal, gameCode, strings.TrimSpace(string(c.Query("q"))), limit)
 	if err != nil {
 		h.writeError(ctx, c, "graph_labels", err)
 		return
 	}
 	c.JSON(consts.StatusOK, knowledgepresenter.PresentGraphLabels(items, total))
+}
+
+func parseOptionalBoolQuery(raw string) (bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false, nil
+	}
+	switch strings.ToLower(raw) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, entity.ErrInvalidInput
+	}
 }
 
 func (h *HTTP) graph(ctx context.Context, c *app.RequestContext) {
@@ -200,10 +220,22 @@ func (h *HTTP) graph(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "graph", err)
 		return
 	}
+	gameCode := strings.TrimSpace(string(c.Query("gameCode")))
+	if !validPublicSearchFilter(gameCode, 64) {
+		h.writeError(ctx, c, "graph", entity.ErrInvalidInput)
+		return
+	}
+	includeHistorical, err := parseOptionalBoolQuery(string(c.Query("includeHistorical")))
+	if err != nil {
+		h.writeError(ctx, c, "graph", err)
+		return
+	}
 	snapshot, err := h.service.Graph(ctx, principal, entity.GraphInput{
-		Label:    strings.TrimSpace(string(c.Query("label"))),
-		MaxDepth: maxDepth,
-		MaxNodes: maxNodes,
+		Label:             strings.TrimSpace(string(c.Query("label"))),
+		GameCode:          gameCode,
+		IncludeHistorical: includeHistorical,
+		MaxDepth:          maxDepth,
+		MaxNodes:          maxNodes,
 	})
 	if err != nil {
 		h.writeError(ctx, c, "graph", err)

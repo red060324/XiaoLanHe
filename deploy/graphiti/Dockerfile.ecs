@@ -1,0 +1,23 @@
+FROM python:3.12-slim
+
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
+
+WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir \
+    --index-url "${PIP_INDEX_URL}" \
+    --trusted-host "${PIP_TRUSTED_HOST}" \
+    -r /app/requirements.txt
+
+COPY config.py auth.py schema.py adapters.py engine.py app.py /app/
+
+ENV HOST=0.0.0.0 \
+    PORT=9622 \
+    WORKERS=1 \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 9622
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "9622", "--workers", "1"]

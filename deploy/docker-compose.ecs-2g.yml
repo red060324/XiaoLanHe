@@ -127,6 +127,58 @@ services:
       timeout: 5s
       retries: 20
 
+  falkordb:
+    image: ${XLH_FALKORDB_IMAGE:-falkordb/falkordb-server:v4.24.1}
+    profiles: ["graphiti"]
+    restart: unless-stopped
+    mem_limit: 200m
+    environment:
+      REDIS_ARGS: "--dir /var/lib/falkordb/data --appendonly yes --appendfsync everysec --save 900 1 --save 300 10"
+    volumes:
+      - xlh-falkordb-data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  graphiti:
+    build:
+      context: ./graphiti
+      dockerfile: Dockerfile.ecs
+      args:
+        PIP_INDEX_URL: ${XLH_PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}
+        PIP_TRUSTED_HOST: ${XLH_PIP_TRUSTED_HOST:-mirrors.aliyun.com}
+    profiles: ["graphiti"]
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      falkordb:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9622:9622"
+    environment:
+      XLH_GRAPHITI_API_KEY: ${XLH_GRAPHITI_API_KEY:-}
+      FALKORDB_HOST: falkordb
+      FALKORDB_PORT: "6379"
+      GRAPHITI_LLM_BASE_URL: ${XLH_GRAPHITI_LLM_BASE_URL:-${XLH_LIGHTRAG_LLM_BASE_URL:-}}
+      GRAPHITI_LLM_API_KEY: ${XLH_GRAPHITI_LLM_API_KEY:-${XLH_LIGHTRAG_LLM_API_KEY:-}}
+      GRAPHITI_LLM_MODEL: ${XLH_GRAPHITI_LLM_MODEL:-${XLH_LIGHTRAG_LLM_MODEL:-qwen3.8-flash}}
+      GRAPHITI_EMBEDDING_BASE_URL: ${XLH_GRAPHITI_EMBEDDING_BASE_URL:-${XLH_LIGHTRAG_EMBEDDING_BASE_URL:-}}
+      GRAPHITI_EMBEDDING_API_KEY: ${XLH_GRAPHITI_EMBEDDING_API_KEY:-${XLH_LIGHTRAG_EMBEDDING_API_KEY:-}}
+      GRAPHITI_EMBEDDING_MODEL: ${XLH_GRAPHITI_EMBEDDING_MODEL:-${XLH_LIGHTRAG_EMBEDDING_MODEL:-qwen3.7-text-embedding-flash}}
+      GRAPHITI_EMBEDDING_DIM: ${XLH_GRAPHITI_EMBEDDING_DIM:-1024}
+      GRAPHITI_RERANK_API_KEY: ${XLH_GRAPHITI_RERANK_API_KEY:-${XLH_LIGHTRAG_LLM_API_KEY:-}}
+      GRAPHITI_RERANK_MODEL: ${XLH_GRAPHITI_RERANK_MODEL:-qwen3-rerank}
+      GRAPHITI_MAX_COROUTINES: "4"
+      GRAPHITI_LLM_MAX_RETRIES: "2"
+      GRAPHITI_BULK_BATCH_LIMIT: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9622/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
   searxng:
     image: ${XLH_SEARXNG_IMAGE:-searxng/searxng:latest}
     restart: unless-stopped
@@ -153,8 +205,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      lightrag:
-        condition: service_healthy
     ports:
       - "${XLH_HTTP_BIND:-127.0.0.1}:${XLH_HTTP_PORT:-8088}:8088"
     environment:
@@ -164,6 +214,13 @@ services:
       XLH_COOKIE_SECURE: ${XLH_COOKIE_SECURE:-false}
       XLH_DATABASE_URL: postgres://${XLH_POSTGRES_USER:-xlh}:${XLH_POSTGRES_PASSWORD:?XLH_POSTGRES_PASSWORD is required}@postgres:5432/${XLH_POSTGRES_DATABASE:-xiaolanhe}?sslmode=disable
       XLH_REDIS_URL: redis://:${XLH_REDIS_PASSWORD:?XLH_REDIS_PASSWORD is required}@redis:6379/0
+      XLH_KNOWLEDGE_PROVIDER: ${XLH_KNOWLEDGE_PROVIDER:-lightrag}
+      XLH_GRAPHITI_BASE_URL: ${XLH_GRAPHITI_BASE_URL:-http://graphiti:9622}
+      XLH_GRAPHITI_API_KEY: ${XLH_GRAPHITI_API_KEY:-}
+      XLH_GRAPHITI_ALLOW_INSECURE: ${XLH_GRAPHITI_ALLOW_INSECURE:-true}
+      XLH_GRAPHITI_TIMEOUT: ${XLH_GRAPHITI_TIMEOUT:-20s}
+      XLH_GRAPHITI_QUERY_TIMEOUT: ${XLH_GRAPHITI_QUERY_TIMEOUT:-15s}
+      XLH_GRAPHITI_INGEST_TIMEOUT: ${XLH_GRAPHITI_INGEST_TIMEOUT:-180s}
       XLH_LIGHTRAG_BASE_URL: http://lightrag:9621
       XLH_LIGHTRAG_API_KEY: ${XLH_LIGHTRAG_API_KEY:?XLH_LIGHTRAG_API_KEY is required}
       XLH_LIGHTRAG_WORKSPACE: ${XLH_LIGHTRAG_WORKSPACE:-xiaolanhe_v1}
@@ -201,3 +258,4 @@ volumes:
   xlh-pg-data:
   xlh-redis-data:
   xlh-lightrag-data:
+  xlh-falkordb-data:

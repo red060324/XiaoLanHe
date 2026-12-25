@@ -47,7 +47,7 @@ import (
 	flashmq "github.com/red060324/XiaoLanHe/internal/flashsale/repository/rocketmq"
 	flashsale "github.com/red060324/XiaoLanHe/internal/flashsale/usecase"
 	knowledgeentry "github.com/red060324/XiaoLanHe/internal/knowledge/entry"
-	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
+	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
 	knowledgewebfetch "github.com/red060324/XiaoLanHe/internal/knowledge/repository/webfetch"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	orderentry "github.com/red060324/XiaoLanHe/internal/order/entry"
@@ -193,32 +193,27 @@ func main() {
 		os.Exit(1)
 	}
 	assistantProfileStore := assistantredis.NewCachedProfileStore(assistantRedis, stores.Profile)
-	client, clientErr := knowledgelightrag.NewClient(knowledgelightrag.Config{
-		BaseURL:             cfg.AdvancedAI.LightRAG.BaseURL,
-		APIKey:              cfg.AdvancedAI.LightRAG.APIKey,
-		Workspace:           cfg.AdvancedAI.LightRAG.Workspace,
-		WorkingDirectory:    cfg.AdvancedAI.LightRAG.WorkingDirectory,
-		CoreVersion:         cfg.AdvancedAI.LightRAG.CoreVersion,
-		APIVersion:          cfg.AdvancedAI.LightRAG.APIVersion,
-		KVStorage:           cfg.AdvancedAI.LightRAG.KVStorage,
-		VectorStorage:       cfg.AdvancedAI.LightRAG.VectorStorage,
-		GraphStorage:        cfg.AdvancedAI.LightRAG.GraphStorage,
-		DocStatusStorage:    cfg.AdvancedAI.LightRAG.DocStatusStorage,
-		ExpectedWorkers:     cfg.AdvancedAI.LightRAG.ExpectedWorkers,
-		FenceMode:           cfg.AdvancedAI.LightRAG.FenceMode,
-		FencePath:           cfg.AdvancedAI.LightRAG.FencePath,
-		FenceGeneration:     cfg.AdvancedAI.LightRAG.FenceGeneration,
-		FenceContractSHA256: cfg.AdvancedAI.LightRAG.FenceContractSHA256,
-		AllowInsecure:       cfg.AdvancedAI.LightRAG.AllowInsecure,
-		Timeout:             cfg.AdvancedAI.LightRAG.Timeout,
-	})
+	builtKnowledge, clientErr := knowledgefactory.Build(cfg.AdvancedAI, stores.KnowledgeTruth)
 	if clientErr != nil {
-		slog.Error("configure LightRAG", "outcome", "invalid_configuration")
+		slog.Error("configure knowledge provider", "provider", cfg.AdvancedAI.ActiveKnowledgeProvider(), "outcome", "invalid_configuration")
 		os.Exit(1)
 	}
-	knowledgeService := knowledgeuc.NewService(client)
-	if readyErr := runStartupPhase(cfg.AdvancedAI.LightRAG.Timeout, knowledgeService.Ready); readyErr != nil {
-		slog.Error("verify LightRAG", "outcome", "dependency_unavailable")
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = builtKnowledge.Shutdown(shutdownCtx)
+	}()
+	if recoverCtx, recoverCancel := context.WithTimeout(context.Background(), 5*time.Second); true {
+		if recovered, recoverErr := builtKnowledge.RecoverStale(recoverCtx); recoverErr != nil {
+			slog.Warn("recover stale knowledge ingestion failed", "provider", builtKnowledge.Name, "error_class", telemetry.ErrorClass(recoverErr))
+		} else if recovered > 0 {
+			slog.Info("recovered stale knowledge ingestion documents", "provider", builtKnowledge.Name, "count", recovered)
+		}
+		recoverCancel()
+	}
+	knowledgeService := knowledgeuc.NewService(builtKnowledge.Provider)
+	if readyErr := runStartupPhase(builtKnowledge.Timeout, knowledgeService.Ready); readyErr != nil {
+		slog.Error("verify knowledge provider", "provider", builtKnowledge.Name, "outcome", "dependency_unavailable")
 		os.Exit(1)
 	}
 	researchKnowledge := assistantlightrag.NewSearchAdapter(knowledgeService)
@@ -313,7 +308,7 @@ func main() {
 		assistantagent.NewForumAdapter(communityService),
 		webAdapter,
 		assistantuc.ParallelRetrievalConfig{
-			LightRAGTimeout: cfg.AdvancedAI.LightRAG.QueryTimeout,
+			LightRAGTimeout: builtKnowledge.QueryTimeout,
 			WebTimeout:      cfg.SearchTimeout,
 			WebEnabled:      cfg.SearchEnabled,
 		},

@@ -1,0 +1,798 @@
+package graphiti
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/red060324/XiaoLanHe/internal/knowledge/entity"
+	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
+)
+
+const (
+	minAPIKeyLen         = 32
+	defaultHTTPTimeout   = 20 * time.Second
+	defaultQueryTimeout  = 6 * time.Second
+	defaultIngestTimeout = 180 * time.Second
+	maxBatchPerIngest    = 3
+	maxSidecarBodyBytes  = 4 << 20
+)
+
+// Config configures the composite Graphiti + PG TruthStore knowledge provider.
+type Config struct {
+	BaseURL       string
+	APIKey        string
+	AllowInsecure bool
+	Timeout       time.Duration
+	QueryTimeout  time.Duration
+	IngestTimeout time.Duration
+	HTTPClient    *http.Client
+}
+
+// Client implements knowledgeuc.Provider, GraphProvider, and ScopedGraphProvider
+// using PostgreSQL as the document/chapter truth store and the Graphiti 1.0 +
+// FalkorDB FastAPI sidecar as the physical game-partitioned graph engine.
+type Client struct {
+	baseURL       string
+	apiKey        string
+	timeout       time.Duration
+	queryTimeout  time.Duration
+	ingestTimeout time.Duration
+	httpClient    *http.Client
+	store         knowledgeuc.TruthStore
+
+	queue      chan string
+	workerCtx  context.Context
+	cancelWork context.CancelFunc
+	wg         sync.WaitGroup
+	mu         sync.Mutex
+	closed     bool
+	ingestDone sync.Map // optional hook/tracking
+}
+
+var (
+	_ knowledgeuc.Provider            = (*Client)(nil)
+	_ knowledgeuc.GraphProvider       = (*Client)(nil)
+	_ knowledgeuc.ScopedGraphProvider = (*Client)(nil)
+)
+
+func NewClient(cfg Config, store knowledgeuc.TruthStore) (*Client, error) {
+	if store == nil {
+		return nil, fmt.Errorf("%w: truth store is required", entity.ErrInvalidInput)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	parsed, err := url.ParseRequestURI(baseURL)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("%w: invalid Graphiti base URL", entity.ErrInvalidInput)
+	}
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && cfg.AllowInsecure) {
+		return nil, fmt.Errorf("%w: Graphiti base URL must use https unless AllowInsecure=true", entity.ErrInvalidInput)
+	}
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if len(apiKey) < minAPIKeyLen {
+		return nil, fmt.Errorf("%w: Graphiti API key must be at least %d characters", entity.ErrInvalidInput, minAPIKeyLen)
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	queryTimeout := cfg.QueryTimeout
+	if queryTimeout <= 0 {
+		queryTimeout = defaultQueryTimeout
+	}
+	ingestTimeout := cfg.IngestTimeout
+	if ingestTimeout <= 0 {
+		ingestTimeout = defaultIngestTimeout
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: max(timeout, ingestTimeout)}
+	}
+	workerCtx, cancel := context.WithCancel(context.Background())
+	c := &Client{
+		baseURL:       baseURL,
+		apiKey:        apiKey,
+		timeout:       timeout,
+		queryTimeout:  queryTimeout,
+		ingestTimeout: ingestTimeout,
+		httpClient:    hc,
+		store:         store,
+		queue:         make(chan string, 128),
+		workerCtx:     workerCtx,
+		cancelWork:    cancel,
+	}
+	c.wg.Add(1)
+	go c.runWorker()
+	return c, nil
+}
+
+// RecoverStaleProcessing marks crash-orphaned PENDING/PROCESSING rows as FAILED
+// so admins or resumable importers can safely retry without losing progress.
+func (c *Client) RecoverStaleProcessing(ctx context.Context) (int64, error) {
+	n, err := c.store.RecoverStaleProcessing(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		slog.WarnContext(ctx, "recovered stale knowledge ingestion documents", "event", "graphiti.recover", "count", n)
+	}
+	return n, nil
+}
+
+// Shutdown drains queued background ingestion work up to ctx's deadline.
+func (c *Client) Shutdown(ctx context.Context) error {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.queue)
+	}
+	c.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.wg.Wait()
+	}()
+	select {
+	case <-done:
+		c.cancelWork()
+		return nil
+	case <-ctx.Done():
+		c.cancelWork()
+		<-done
+		return ctx.Err()
+	}
+}
+
+func (c *Client) runWorker() {
+	defer c.wg.Done()
+	for docID := range c.queue {
+		if c.workerCtx.Err() != nil {
+			return
+		}
+		c.processDocument(c.workerCtx, docID)
+	}
+}
+
+func (c *Client) enqueueDocument(docID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return entity.ErrUnavailable
+	}
+	select {
+	case c.queue <- docID:
+		return nil
+	default:
+		return entity.ErrCapacity
+	}
+}
+
+func (c *Client) Health(ctx context.Context) (entity.Health, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	var payload struct {
+		Status          string   `json:"status"`
+		Engine          string   `json:"engine"`
+		GraphitiVersion string   `json:"graphiti_version"`
+		FalkorDBRSS     int64    `json:"falkordb_rss_bytes"`
+		Graphs          []string `json:"graphs"`
+	}
+	statusCode, err := c.doJSON(reqCtx, http.MethodGet, "/health", nil, &payload, false)
+	if err != nil {
+		return entity.Health{}, fmt.Errorf("%w: %v", entity.ErrUnavailable, err)
+	}
+	if statusCode != http.StatusOK || !strings.EqualFold(payload.Status, "ok") {
+		return entity.Health{}, fmt.Errorf("%w: sidecar health status=%d", entity.ErrUnavailable, statusCode)
+	}
+	return entity.Health{
+		CoreVersion:      payload.GraphitiVersion,
+		APIVersion:       "graphiti-sidecar-v1",
+		Workspace:        "per-game-physical",
+		KVStorage:        "PGTruthStore",
+		DocStatusStorage: "PGTruthStore",
+		VectorStorage:    "FalkorDB",
+		GraphStorage:     "FalkorDB",
+		ServerMode:       "graphiti",
+		Workers:          1,
+	}, nil
+}
+
+func (c *Client) Create(ctx context.Context, sourceKey, envelope string) (entity.AcceptedDocument, error) {
+	parsed := ParseEnvelope(envelope)
+	docID := StableDocumentID(sourceKey)
+	trackID := StableTrackID(sourceKey)
+	groupID := GroupIDForGame(parsed.GameCode)
+	sum := sha256.Sum256([]byte(envelope))
+	shaHex := hex.EncodeToString(sum[:])
+
+	chunks := SplitMarkdownEpisodes(parsed.Title, parsed.Body, DefaultChunkMinRunes, DefaultChunkMaxRunes)
+	if len(chunks) == 0 {
+		return entity.AcceptedDocument{}, entity.ErrInvalidInput
+	}
+	episodes := make([]knowledgeuc.TruthEpisode, 0, len(chunks))
+	for _, ch := range chunks {
+		episodes = append(episodes, knowledgeuc.TruthEpisode{
+			DocumentID:   docID,
+			SeqIndex:     ch.SeqIndex,
+			HeadingPath:  ch.HeadingPath,
+			Content:      ch.Content,
+			SearchTokens: ch.SearchTokens,
+			Status:       knowledgeuc.DocStatusPending,
+		})
+	}
+	title := parsed.Title
+	if title == "" {
+		title = sourceKey
+	}
+	sourceType := parsed.SourceType
+	if sourceType == "" {
+		sourceType = "wiki_guide"
+	}
+
+	doc := knowledgeuc.TruthDocument{
+		ID:            docID,
+		SourceKey:     sourceKey,
+		GameCode:      parsed.GameCode,
+		GroupID:       groupID,
+		SourceType:    sourceType,
+		Title:         title,
+		RegionCode:    parsed.RegionCode,
+		PatchVersion:  parsed.PatchVersion,
+		ContentSHA256: shaHex,
+		ContentText:   envelope,
+		ContentLength: utf8.RuneCountInString(envelope),
+		ChunksCount:   len(episodes),
+		Status:        knowledgeuc.DocStatusPending,
+		TrackID:       trackID,
+	}
+
+	stored, replayed, needsIngest, err := c.store.CreateOrGetDocument(ctx, doc, episodes)
+	if err != nil {
+		return entity.AcceptedDocument{}, err
+	}
+	if needsIngest {
+		if enqErr := c.enqueueDocument(stored.ID); enqErr != nil {
+			_ = c.store.FinalizeDocumentStatus(ctx, stored.ID, knowledgeuc.DocStatusFailed, "queue_full")
+			return entity.AcceptedDocument{}, enqErr
+		}
+	}
+	return entity.AcceptedDocument{
+		TrackID:   stored.TrackID,
+		SourceKey: stored.SourceKey,
+		Status:    "accepted",
+		Replayed:  replayed,
+	}, nil
+}
+
+func (c *Client) processDocument(ctx context.Context, docID string) {
+	doc, err := c.store.GetDocumentByID(ctx, docID)
+	if err != nil {
+		return
+	}
+	if err := c.store.MarkDocumentProcessing(ctx, docID); err != nil {
+		return
+	}
+	episodes, err := c.store.ListDocumentEpisodes(ctx, docID)
+	if err != nil {
+		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusFailed, "load_episodes_failed")
+		return
+	}
+
+	pending := make([]knowledgeuc.TruthEpisode, 0, len(episodes))
+	epBySeq := make(map[int]knowledgeuc.TruthEpisode, len(episodes))
+	for _, ep := range episodes {
+		epBySeq[ep.SeqIndex] = ep
+		if !strings.EqualFold(ep.Status, knowledgeuc.DocStatusProcessed) {
+			pending = append(pending, ep)
+		}
+	}
+	if len(pending) == 0 {
+		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusProcessed, "")
+		return
+	}
+
+	parsed := ParseEnvelope(doc.ContentText)
+	mode := "bulk"
+	batchSize := maxBatchPerIngest
+	if strings.EqualFold(doc.SourceType, "patch_note") {
+		mode = "temporal"
+		batchSize = 1
+	}
+
+	var refTimeStr string
+	if parsed.PatchTime != nil {
+		refTimeStr = parsed.PatchTime.UTC().Format(time.RFC3339)
+	} else {
+		refTimeStr = doc.CreatedAt.UTC().Format(time.RFC3339)
+	}
+
+	anyFailed := false
+	for i := 0; i < len(pending); i += batchSize {
+		end := i + batchSize
+		if end > len(pending) {
+			end = len(pending)
+		}
+		batch := pending[i:end]
+
+		type ingestEpReq struct {
+			SeqIndex          int    `json:"seq_index"`
+			Name              string `json:"name"`
+			Content           string `json:"content"`
+			SourceDescription string `json:"source_description"`
+			ReferenceTime     string `json:"reference_time"`
+		}
+		reqBody := struct {
+			GameCode   string        `json:"game_code"`
+			SourceType string        `json:"source_type"`
+			Mode       string        `json:"mode"`
+			Episodes   []ingestEpReq `json:"episodes"`
+		}{
+			GameCode:   doc.GameCode,
+			SourceType: doc.SourceType,
+			Mode:       mode,
+			Episodes:   make([]ingestEpReq, 0, len(batch)),
+		}
+		for _, ep := range batch {
+			reqBody.Episodes = append(reqBody.Episodes, ingestEpReq{
+				SeqIndex:          ep.SeqIndex,
+				Name:              fmt.Sprintf("%s#%d", doc.ID, ep.SeqIndex),
+				Content:           ep.Content,
+				SourceDescription: doc.Title,
+				ReferenceTime:     refTimeStr,
+			})
+		}
+
+		var respBody struct {
+			Results []struct {
+				SeqIndex    int    `json:"seq_index"`
+				EpisodeUUID string `json:"episode_uuid"`
+				Status      string `json:"status"`
+				Error       string `json:"error"`
+			} `json:"results"`
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, c.ingestTimeout)
+		statusCode, callErr := c.doJSON(reqCtx, http.MethodPost, "/v1/episodes/ingest", reqBody, &respBody, true)
+		cancel()
+
+		if callErr != nil || statusCode != http.StatusOK {
+			anyFailed = true
+			errMsg := "sidecar_ingest_failed"
+			if callErr != nil {
+				errMsg = callErr.Error()
+			} else {
+				errMsg = fmt.Sprintf("sidecar status=%d", statusCode)
+			}
+			for _, ep := range batch {
+				_ = c.store.UpdateEpisodeResult(ctx, ep.ID, knowledgeuc.DocStatusFailed, "", errMsg)
+			}
+			continue
+		}
+
+		seenSeq := make(map[int]bool, len(respBody.Results))
+		for _, item := range respBody.Results {
+			seenSeq[item.SeqIndex] = true
+			ep, ok := epBySeq[item.SeqIndex]
+			if !ok {
+				continue
+			}
+			st := strings.ToUpper(strings.TrimSpace(item.Status))
+			if st == knowledgeuc.DocStatusProcessed && strings.TrimSpace(item.EpisodeUUID) != "" {
+				_ = c.store.UpdateEpisodeResult(ctx, ep.ID, knowledgeuc.DocStatusProcessed, item.EpisodeUUID, "")
+			} else {
+				anyFailed = true
+				_ = c.store.UpdateEpisodeResult(ctx, ep.ID, knowledgeuc.DocStatusFailed, "", item.Error)
+			}
+		}
+		for _, ep := range batch {
+			if !seenSeq[ep.SeqIndex] {
+				anyFailed = true
+				_ = c.store.UpdateEpisodeResult(ctx, ep.ID, knowledgeuc.DocStatusFailed, "", "missing episode ingest result")
+			}
+		}
+	}
+
+	if anyFailed {
+		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusFailed, "episode_ingest_failed")
+	} else {
+		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusProcessed, "")
+	}
+}
+
+func (c *Client) Track(ctx context.Context, trackID string) (entity.Track, error) {
+	return c.store.GetTrack(ctx, trackID)
+}
+
+func (c *Client) List(ctx context.Context, in entity.ListInput) (entity.DocumentList, error) {
+	return c.store.ListDocuments(ctx, in)
+}
+
+func (c *Client) Delete(ctx context.Context, documentID string) (entity.DeleteResult, error) {
+	doc, err := c.store.GetDocumentByID(ctx, documentID)
+	if err != nil {
+		return entity.DeleteResult{}, err
+	}
+	status := strings.ToUpper(strings.TrimSpace(doc.Status))
+	if status == knowledgeuc.DocStatusPending || status == knowledgeuc.DocStatusProcessing {
+		return entity.DeleteResult{}, entity.ErrConflict
+	}
+
+	episodes, err := c.store.ListDocumentEpisodes(ctx, documentID)
+	if err != nil {
+		return entity.DeleteResult{}, err
+	}
+	for _, ep := range episodes {
+		epUUID := strings.TrimSpace(ep.EpisodeUUID)
+		if epUUID == "" {
+			continue
+		}
+		path := fmt.Sprintf("/v1/episodes/%s?game_code=%s", url.PathEscape(epUUID), url.QueryEscape(doc.GameCode))
+		reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+		statusCode, callErr := c.doJSON(reqCtx, http.MethodDelete, path, nil, nil, true)
+		cancel()
+		if callErr != nil {
+			return entity.DeleteResult{}, fmt.Errorf("%w: delete episode %s: %v", entity.ErrUnavailable, epUUID, callErr)
+		}
+		if statusCode == http.StatusOK || statusCode == http.StatusNoContent || statusCode == http.StatusNotFound {
+			continue
+		}
+		return entity.DeleteResult{}, fmt.Errorf("%w: delete episode %s status=%d", entity.ErrUnavailable, epUUID, statusCode)
+	}
+
+	if err := c.store.DeleteDocument(ctx, documentID); err != nil {
+		return entity.DeleteResult{}, err
+	}
+	return entity.DeleteResult{DocumentID: documentID, Status: "deleted"}, nil
+}
+
+func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.SearchResult, error) {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 5
+	}
+	tokens := ExtractSearchTokens(in.Query, maxQueryTokens)
+	rawTerms := ExtractRawQueryTerms(in.Query)
+
+	pgLimit := max(limit*2, 10)
+	pgCandidates, err := c.store.SearchEpisodesByTokens(ctx, in.GameCode, tokens, rawTerms, pgLimit)
+	if err != nil {
+		return entity.SearchResult{}, err
+	}
+
+	groupIDs := c.resolveSearchGroupIDs(ctx, in.GameCode, pgCandidates)
+	includeHistorical := IsHistoricalQuery(in.Query)
+
+	type pgCandPayload struct {
+		EpisodeUUID  string            `json:"episode_uuid"`
+		SourceKey    string            `json:"source_key"`
+		PatchVersion string            `json:"patch_version"`
+		HeadingPath  string            `json:"heading_path"`
+		Content      string            `json:"content"`
+		Attributes   map[string]string `json:"attributes,omitempty"`
+	}
+	reqBody := struct {
+		Query             string          `json:"query"`
+		GroupIDs          []string        `json:"group_ids"`
+		Limit             int             `json:"limit"`
+		IncludeHistorical bool            `json:"include_historical"`
+		PGCandidates      []pgCandPayload `json:"pg_candidates"`
+	}{
+		Query:             in.Query,
+		GroupIDs:          groupIDs,
+		Limit:             limit,
+		IncludeHistorical: includeHistorical,
+		PGCandidates:      make([]pgCandPayload, 0, len(pgCandidates)),
+	}
+	for _, pc := range pgCandidates {
+		reqBody.PGCandidates = append(reqBody.PGCandidates, pgCandPayload{
+			EpisodeUUID:  pc.EpisodeUUID,
+			SourceKey:    pc.SourceKey,
+			PatchVersion: pc.PatchVersion,
+			HeadingPath:  pc.HeadingPath,
+			Content:      pc.Content,
+		})
+	}
+
+	var respBody struct {
+		Items []struct {
+			Kind        string            `json:"kind"`
+			Text        string            `json:"text"`
+			EpisodeUUID string            `json:"episode_uuid"`
+			SourceKey   string            `json:"source_key"`
+			Score       float64           `json:"score"`
+			Attributes  map[string]string `json:"attributes"`
+		} `json:"items"`
+		IncludeHistorical bool `json:"include_historical"`
+		RerankDegraded    bool `json:"rerank_degraded"`
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, c.queryTimeout)
+	statusCode, callErr := c.doJSON(reqCtx, http.MethodPost, "/v1/search", reqBody, &respBody, true)
+	cancel()
+
+	if callErr != nil || statusCode != http.StatusOK {
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return entity.SearchResult{}, ctx.Err()
+		}
+		slog.WarnContext(ctx, "graphiti sidecar search unavailable; degrading to PG exact-term chapters",
+			"event", "graphiti.search.degraded_pg",
+			"game_code", in.GameCode,
+			"status_code", statusCode,
+		)
+		return c.buildPGDegradedResult(in, pgCandidates, limit), nil
+	}
+
+	if respBody.RerankDegraded {
+		slog.WarnContext(ctx, "graphiti rerank degraded to deterministic RRF",
+			"event", "graphiti.rerank.fallback",
+			"game_code", in.GameCode,
+		)
+	}
+
+	// Collect episode_uuids needing managed SourceKey backfill so knowledge.Service
+	// filterEvidenceByGameCode recognizes Graphiti edges/nodes as matched and
+	// citations point to real managed source keys.
+	uuidsToResolve := make([]string, 0, len(respBody.Items))
+	seenUUID := map[string]struct{}{}
+	for _, it := range respBody.Items {
+		u := strings.TrimSpace(it.EpisodeUUID)
+		if u != "" && strings.TrimSpace(it.SourceKey) == "" {
+			if _, ok := seenUUID[u]; !ok {
+				seenUUID[u] = struct{}{}
+				uuidsToResolve = append(uuidsToResolve, u)
+			}
+		}
+	}
+	resolvedSources := map[string]knowledgeuc.TruthEpisodeSource{}
+	if len(uuidsToResolve) > 0 {
+		if m, resolveErr := c.store.ResolveEpisodeSources(ctx, uuidsToResolve); resolveErr == nil {
+			resolvedSources = m
+		}
+	}
+
+	items := make([]entity.Evidence, 0, len(respBody.Items))
+	for i, it := range respBody.Items {
+		sourceKey := strings.TrimSpace(it.SourceKey)
+		attrs := make(map[string]string, len(it.Attributes)+2)
+		for k, v := range it.Attributes {
+			attrs[k] = v
+		}
+		if src, ok := resolvedSources[strings.TrimSpace(it.EpisodeUUID)]; ok {
+			if sourceKey == "" {
+				sourceKey = src.SourceKey
+			}
+			if attrs["patch_version"] == "" && src.PatchVersion != "" {
+				attrs["patch_version"] = src.PatchVersion
+			}
+		}
+		items = append(items, entity.Evidence{
+			EvidenceID:  fmt.Sprintf("gr-%d", i+1),
+			Kind:        strings.ToLower(strings.TrimSpace(it.Kind)),
+			Text:        strings.TrimSpace(it.Text),
+			SourceKey:   sourceKey,
+			ReferenceID: strings.TrimSpace(it.EpisodeUUID),
+			Attributes:  attrs,
+		})
+	}
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return entity.SearchResult{
+		Query:    in.Query,
+		Provider: "graphiti",
+		Mode:     in.Mode,
+		Items:    items,
+	}, nil
+}
+
+func (c *Client) resolveSearchGroupIDs(ctx context.Context, gameCode string, pgCandidates []knowledgeuc.TruthEpisodeCandidate) []string {
+	if strings.TrimSpace(gameCode) != "" {
+		return []string{GroupIDForGame(gameCode)}
+	}
+	out := make([]string, 0, 4)
+	seen := map[string]bool{}
+	add := func(g string) {
+		g = strings.TrimSpace(g)
+		if g == "" || seen[g] {
+			return
+		}
+		seen[g] = true
+		out = append(out, g)
+	}
+	for _, pc := range pgCandidates {
+		if len(out) >= 3 {
+			break
+		}
+		if pc.GroupID != "" && pc.GroupID != "global" {
+			add(pc.GroupID)
+		}
+	}
+	if len(out) == 0 {
+		if active, err := c.store.ListActiveGroupIDs(ctx); err == nil {
+			for _, g := range active {
+				if len(out) >= 3 {
+					break
+				}
+				if g != "global" {
+					add(g)
+				}
+			}
+		}
+	}
+	add("global")
+	return out
+}
+
+func (c *Client) buildPGDegradedResult(in entity.SearchInput, pgCandidates []knowledgeuc.TruthEpisodeCandidate, limit int) entity.SearchResult {
+	n := min(len(pgCandidates), limit)
+	items := make([]entity.Evidence, 0, n)
+	for i := 0; i < n; i++ {
+		pc := pgCandidates[i]
+		attrs := map[string]string{"degraded_from": "graphiti"}
+		if pc.PatchVersion != "" {
+			attrs["patch_version"] = pc.PatchVersion
+		}
+		if pc.HeadingPath != "" {
+			attrs["heading_path"] = pc.HeadingPath
+		}
+		items = append(items, entity.Evidence{
+			EvidenceID:  fmt.Sprintf("pg-%d", i+1),
+			Kind:        "chunk",
+			Text:        pc.Content,
+			SourceKey:   pc.SourceKey,
+			ReferenceID: pc.EpisodeUUID,
+			Attributes:  attrs,
+		})
+	}
+	return entity.SearchResult{
+		Query:    in.Query,
+		Provider: "graphiti_degraded_pg",
+		Mode:     in.Mode,
+		Items:    items,
+	}
+}
+
+func (c *Client) GraphLabels(ctx context.Context) ([]string, error) {
+	return c.GraphLabelsScoped(ctx, "")
+}
+
+func (c *Client) GraphLabelsScoped(ctx context.Context, gameCode string) ([]string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	q := url.Values{}
+	if strings.TrimSpace(gameCode) != "" {
+		q.Set("game_code", strings.TrimSpace(gameCode))
+	}
+	q.Set("limit", "500")
+	var respBody struct {
+		Labels []string `json:"labels"`
+	}
+	statusCode, err := c.doJSON(reqCtx, http.MethodGet, "/v1/graph/labels?"+q.Encode(), nil, &respBody, true)
+	if err != nil || statusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: graph labels status=%d err=%v", entity.ErrUnavailable, statusCode, err)
+	}
+	return respBody.Labels, nil
+}
+
+func (c *Client) Graph(ctx context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	return c.GraphScoped(ctx, in)
+}
+
+func (c *Client) GraphScoped(ctx context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	q := url.Values{}
+	if strings.TrimSpace(in.Label) != "" {
+		q.Set("label", in.Label)
+	}
+	if strings.TrimSpace(in.GameCode) != "" {
+		q.Set("game_code", in.GameCode)
+	}
+	if in.MaxDepth > 0 {
+		q.Set("max_depth", strconv.Itoa(in.MaxDepth))
+	}
+	if in.MaxNodes > 0 {
+		q.Set("max_nodes", strconv.Itoa(in.MaxNodes))
+	}
+	if in.IncludeHistorical {
+		q.Set("include_historical", "true")
+	}
+
+	var respBody struct {
+		Label       string `json:"label"`
+		IsTruncated bool   `json:"is_truncated"`
+		Nodes       []struct {
+			ID           string   `json:"id"`
+			Label        string   `json:"label"`
+			EntityType   string   `json:"entity_type"`
+			Descriptions []string `json:"descriptions"`
+		} `json:"nodes"`
+		Edges []struct {
+			ID          string  `json:"id"`
+			Source      string  `json:"source"`
+			Target      string  `json:"target"`
+			Keywords    string  `json:"keywords"`
+			Description string  `json:"description"`
+			Weight      float64 `json:"weight"`
+		} `json:"edges"`
+	}
+	statusCode, err := c.doJSON(reqCtx, http.MethodGet, "/v1/graph/snapshot?"+q.Encode(), nil, &respBody, true)
+	if err != nil || statusCode != http.StatusOK {
+		return entity.GraphSnapshot{}, fmt.Errorf("%w: graph snapshot status=%d err=%v", entity.ErrUnavailable, statusCode, err)
+	}
+	nodes := make([]entity.GraphNode, 0, len(respBody.Nodes))
+	for _, n := range respBody.Nodes {
+		nodes = append(nodes, entity.GraphNode{
+			ID:           n.ID,
+			Label:        n.Label,
+			EntityType:   n.EntityType,
+			Descriptions: n.Descriptions,
+		})
+	}
+	edges := make([]entity.GraphEdge, 0, len(respBody.Edges))
+	for _, e := range respBody.Edges {
+		edges = append(edges, entity.GraphEdge{
+			ID:          e.ID,
+			Source:      e.Source,
+			Target:      e.Target,
+			Keywords:    e.Keywords,
+			Description: e.Description,
+			Weight:      e.Weight,
+		})
+	}
+	return entity.GraphSnapshot{
+		Label:       respBody.Label,
+		Nodes:       nodes,
+		Edges:       edges,
+		IsTruncated: respBody.IsTruncated,
+	}, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, reqPayload any, out any, withAuth bool) (int, error) {
+	var body io.Reader
+	if reqPayload != nil {
+		raw, err := json.Marshal(reqPayload)
+		if err != nil {
+			return 0, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return 0, err
+	}
+	if reqPayload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if withAuth {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxSidecarBodyBytes))
+	if err != nil {
+		return resp.StatusCode, err
+	}
+	if out != nil && len(rawResp) > 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := json.Unmarshal(rawResp, out); err != nil {
+			return resp.StatusCode, fmt.Errorf("%w: decode sidecar json: %v", entity.ErrContract, err)
+		}
+	}
+	return resp.StatusCode, nil
+}
