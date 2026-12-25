@@ -258,3 +258,109 @@ func TestGraphAliasService(t *testing.T) {
 		}
 	})
 }
+
+type fakeGraphHealthStore struct {
+	*fakeGraphAliasStore
+	types             map[string]string
+	snapshotLimit     int
+	snapshotTruncated bool
+	typeFetches       int
+	cancelAfterTypes  int
+	cancelFunc        context.CancelFunc
+}
+
+func (f *fakeGraphHealthStore) GraphTypeSnapshot(ctx context.Context, maxNodes int) ([]entity.GraphEntityTypeSample, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	names, _ := f.GraphEntityNames(ctx)
+	limit := len(names)
+	truncated := f.snapshotTruncated
+	if f.snapshotLimit > 0 && limit > f.snapshotLimit {
+		limit = f.snapshotLimit
+		truncated = true
+	}
+	out := make([]entity.GraphEntityTypeSample, 0, limit)
+	for _, n := range names[:limit] {
+		out = append(out, entity.GraphEntityTypeSample{Name: n, EntityType: f.types[n]})
+	}
+	return out, truncated, nil
+}
+
+func (f *fakeGraphHealthStore) GraphEntityType(ctx context.Context, name string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f.typeFetches++
+	if f.cancelAfterTypes > 0 && f.typeFetches >= f.cancelAfterTypes && f.cancelFunc != nil {
+		f.cancelFunc()
+	}
+	return entity.NormalizeGraphEntityType(f.types[name]), nil
+}
+
+func TestGraphHealthService(t *testing.T) {
+	newHealthStore := func() *fakeGraphHealthStore {
+		return &fakeGraphHealthStore{
+			fakeGraphAliasStore: &fakeGraphAliasStore{
+				sources: map[string]string{
+					"Apex英雄(Apex Legends)": testGameSrc("apex-legends", "a"),
+					"Apex Legends":         testGameSrc("apex-legends", "a"),
+					"义体":                   testGameSrc("cyberpunk-2077", "b"),
+				},
+			},
+			types: map[string]string{
+				"Apex英雄(Apex Legends)": "content",
+				"Apex Legends":         "",
+				"义体":                   "artifact",
+			},
+			snapshotLimit:     2,
+			snapshotTruncated: true,
+		}
+	}
+
+	t.Run("default snapshot reports exact totalEntities and honest typeTruncated=true with zero writes", func(t *testing.T) {
+		st := newHealthStore()
+		svc := NewGraphAliasService(st, GraphAliasOptions{})
+		report, err := svc.Health(context.Background(), nil, false)
+		if err != nil {
+			t.Fatalf("Health err=%v", err)
+		}
+		if len(st.mergeCalls) != 0 {
+			t.Fatalf("expected 0 writes, got %d", len(st.mergeCalls))
+		}
+		if report.TotalEntities != 3 || report.TypeSampledCount != 2 || !report.TypeTruncated || report.CrossLangMirrorAutoGroups != 1 {
+			t.Fatalf("unexpected report: %+v", report)
+		}
+	})
+
+	t.Run("full-type-scan reports typeTruncated=false and respects ctx cancel and >5000 cap", func(t *testing.T) {
+		st := newHealthStore()
+		svc := NewGraphAliasService(st, GraphAliasOptions{})
+		report, err := svc.Health(context.Background(), nil, true)
+		if err != nil {
+			t.Fatalf("Health full scan err=%v", err)
+		}
+		if report.TotalEntities != 3 || report.TypeSampledCount != 3 || report.TypeTruncated || report.UnknownTypeCount != 1 {
+			t.Fatalf("unexpected full scan report: %+v", report)
+		}
+
+		// Context cancel during full scan.
+		ctx, cancel := context.WithCancel(context.Background())
+		stCancel := newHealthStore()
+		stCancel.cancelAfterTypes = 1
+		stCancel.cancelFunc = cancel
+		if _, err := NewGraphAliasService(stCancel, GraphAliasOptions{}).Health(ctx, nil, true); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+
+		// >5000 entities capacity cap.
+		big := make(map[string]string, MaxGraphAliasEntities+1)
+		for i := 0; i <= MaxGraphAliasEntities; i++ {
+			big[fmt.Sprintf("E%05d", i)] = testGameSrc("elden-ring", "a")
+		}
+		stBig := &fakeGraphHealthStore{fakeGraphAliasStore: &fakeGraphAliasStore{sources: big}}
+		if _, err := NewGraphAliasService(stBig, GraphAliasOptions{}).Health(context.Background(), nil, false); !errors.Is(err, entity.ErrCapacity) {
+			t.Fatalf(">5000 entities want ErrCapacity, got %v", err)
+		}
+	})
+}

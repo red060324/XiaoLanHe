@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	adminevalentity "github.com/red060324/XiaoLanHe/internal/admineval/entity"
@@ -17,6 +20,7 @@ type fakeEvalService struct {
 	nextRunID   int64
 	conflictKey string
 	liveReqs    []admineval.LiveRunRequest
+	runLiveFn   func(req admineval.LiveRunRequest, callIdx int) (adminevalentity.EvalRun, error)
 }
 
 func (f *fakeEvalService) ListCases(_ context.Context, caseType adminevalentity.CaseType, _ int) ([]adminevalentity.EvalCase, error) {
@@ -71,12 +75,25 @@ func (f *fakeEvalService) RunOfflineSuite(_ context.Context, _ int64, label stri
 
 func (f *fakeEvalService) RunLive(_ context.Context, _ int64, req admineval.LiveRunRequest) (adminevalentity.EvalRun, error) {
 	f.liveReqs = append(f.liveReqs, req)
+	if f.runLiveFn != nil {
+		return f.runLiveFn(req, len(f.liveReqs))
+	}
 	f.nextRunID++
+	keyByID := make(map[int64]string, len(f.cases))
+	for _, c := range f.cases {
+		keyByID[c.ID] = c.CaseKey
+	}
 	items := make([]adminevalentity.EvalRunItem, 0, len(req.CaseIDs))
 	for _, id := range req.CaseIDs {
+		ck := keyByID[id]
+		if ck == "" {
+			ck = fmt.Sprintf("case-%d", id)
+		}
+		idCopy := id
 		items = append(items, adminevalentity.EvalRunItem{
 			RunID:     f.nextRunID,
-			CaseKey:   fmt.Sprintf("case-%d", id),
+			CaseID:    &idCopy,
+			CaseKey:   ck,
 			Passed:    true,
 			LatencyMS: 120,
 		})
@@ -284,4 +301,185 @@ func TestSyncGoldenCasesUpdatesOnlyGoldenInPlaceAndWorksStandalone(t *testing.T)
 	if gotWeb03.Input.URL != "https://www.heishenhua.com/" || gotWeb03.Expected.ExpectedErrorClass != "empty_shell" {
 		t.Fatalf("golden-web-03 mismatch: %+v", gotWeb03)
 	}
+}
+
+func TestEvalLiveSuiteIsolationTrialsAndGuards(t *testing.T) {
+	t.Run("suite isolation for seed, sync-golden, and run-live", func(t *testing.T) {
+		svc := &fakeEvalService{}
+		// Seed capability suite only -> 12 cap-* cases, 0 golden-* cases.
+		repCap, err := executeEvalCLI(context.Background(), svc, cliOptions{
+			Seed:    true,
+			RunLive: true,
+			Suite:   suiteCapability,
+			Label:   "cap-v1",
+		})
+		if err != nil {
+			t.Fatalf("capability run err=%v", err)
+		}
+		if repCap.Seed.Created != 12 || repCap.TotalLive != 12 || repCap.TrialStats == nil || repCap.TrialStats.TotalCases != 12 {
+			t.Fatalf("unexpected capability report: %+v", repCap)
+		}
+		// Seed regression suite and modify one cap-* title -> sync-golden --suite=regression must NOT touch cap-*.
+		_, err = executeEvalCLI(context.Background(), svc, cliOptions{Seed: true, Suite: suiteRegression, Label: "reg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range svc.cases {
+			if svc.cases[i].CaseKey == "cap-kb-01" {
+				svc.cases[i].Title = "能力集自定义保留标题"
+			}
+		}
+		repSyncReg, err := executeEvalCLI(context.Background(), svc, cliOptions{SyncGolden: true, Suite: suiteRegression, Label: "sync-reg"})
+		if err != nil || repSyncReg.Seed.Updated != 32 {
+			t.Fatalf("sync regression failed: rep=%+v err=%v", repSyncReg, err)
+		}
+		for _, c := range svc.cases {
+			if c.CaseKey == "cap-kb-01" && c.Title != "能力集自定义保留标题" {
+				t.Fatalf("regression sync overwrote cap-* case: %q", c.Title)
+			}
+		}
+		// Run --suite=all -> 32 + 12 = 44 cases.
+		repAll, err := executeEvalCLI(context.Background(), svc, cliOptions{RunLive: true, Suite: suiteAll, Label: "all-v1"})
+		if err != nil || repAll.TotalLive != 44 || repAll.TrialStats.PlannedSlots != 44 {
+			t.Fatalf("suite=all want 44 cases, got total=%d err=%v", repAll.TotalLive, err)
+		}
+	})
+
+	t.Run("trials=3 mixed fixture (3/3, 1/3, 0/3) distinguishes pass@1, pass@k, pass^k and counts timed-out slots", func(t *testing.T) {
+		svc := &fakeEvalService{}
+		for _, key := range []string{"cap-kb-01", "cap-kb-02", "cap-kb-03"} {
+			_, _ = svc.CreateCase(context.Background(), 0, adminevalentity.EvalCase{
+				CaseKey:  key,
+				Title:    key,
+				CaseType: adminevalentity.CaseTypeKBRecall,
+				Input:    adminevalentity.EvalCaseInput{Prompt: "q"},
+			})
+		}
+		// Trial 1: cap-kb-01 PASS, cap-kb-02 PASS, cap-kb-03 FAIL
+		// Trial 2: cap-kb-01 PASS, cap-kb-02 FAIL, cap-kb-03 FAIL
+		// Trial 3: cap-kb-01 PASS, cap-kb-02 omitted (timeout!), cap-kb-03 omitted (timeout!)
+		// Totals across 9 planned slots: cap-kb-01=3/3, cap-kb-02=1/3, cap-kb-03=0/3
+		// pass@1 = 4/9 = 0.4444, pass@k = 2/3 = 0.6667, pass^k = 1/3 = 0.3333
+		var seenLabels []string
+		svc.runLiveFn = func(req admineval.LiveRunRequest, callIdx int) (adminevalentity.EvalRun, error) {
+			seenLabels = append(seenLabels, req.Label)
+			switch callIdx {
+			case 1:
+				return adminevalentity.EvalRun{
+					ID: 1, Status: adminevalentity.RunStatusCompleted, Label: req.Label, TotalCases: 3, PassedCases: 2,
+					Items: []adminevalentity.EvalRunItem{
+						{CaseKey: "cap-kb-01", Passed: true},
+						{CaseKey: "cap-kb-02", Passed: true},
+						{CaseKey: "cap-kb-03", Passed: false},
+					},
+				}, nil
+			case 2:
+				return adminevalentity.EvalRun{
+					ID: 2, Status: adminevalentity.RunStatusCompleted, Label: req.Label, TotalCases: 3, PassedCases: 1,
+					Items: []adminevalentity.EvalRunItem{
+						{CaseKey: "cap-kb-01", Passed: true},
+						{CaseKey: "cap-kb-02", Passed: false},
+						{CaseKey: "cap-kb-03", Passed: false},
+					},
+				}, nil
+			default:
+				return adminevalentity.EvalRun{
+					ID: 3, Status: adminevalentity.RunStatusFailed, Label: req.Label, TotalCases: 3, PassedCases: 1,
+					Items: []adminevalentity.EvalRunItem{
+						{CaseKey: "cap-kb-01", Passed: true},
+					},
+				}, nil
+			}
+		}
+
+		rep, err := executeEvalCLI(context.Background(), svc, cliOptions{
+			RunLive: true,
+			Suite:   suiteCapability,
+			Trials:  3,
+			Label:   "multi",
+		})
+		if err != nil {
+			t.Fatalf("trials=3 err=%v", err)
+		}
+		if len(seenLabels) != 3 || seenLabels[0] != "multi-t1-kb" || seenLabels[1] != "multi-t2-kb" || seenLabels[2] != "multi-t3-kb" {
+			t.Fatalf("unexpected trial labels: %v", seenLabels)
+		}
+		ts := rep.TrialStats
+		if ts == nil || ts.PlannedSlots != 9 || ts.CompletedSlots != 7 || ts.IncompleteBatches != 1 {
+			t.Fatalf("unexpected slots/batches: %+v", ts)
+		}
+		if ts.PassAt1 != 0.4444 || ts.PassAtK != 0.6667 || ts.PassPowK != 0.3333 {
+			t.Fatalf("expected distinct pass@1=0.4444 pass@k=0.6667 pass^k=0.3333, got %+v", ts)
+		}
+	})
+
+	t.Run("runCLI invalid flags exit 2 with zero runtime calls, lock conflict fail-closed, partial JSON on mid-run error", func(t *testing.T) {
+		badArgSets := [][]string{
+			{"--run-live", "--trials=0"},
+			{"--run-live", "--trials=6"},
+			{"--run-live", "--suite=unknown"},
+			{"--run-live", "--label=" + strings.Repeat("字", maxEvalLabelRunes+1)},
+		}
+		for _, args := range badArgSets {
+			called := false
+			var out, errBuf bytes.Buffer
+			code := runCLI(context.Background(), args, &out, &errBuf, func(context.Context, bool) (evalRuntime, error) {
+				called = true
+				return evalRuntime{}, nil
+			})
+			if code != 2 || called {
+				t.Fatalf("args=%v want exit 2 + zero calls, got code=%d called=%v stderr=%s", args, code, called, errBuf.String())
+			}
+		}
+
+		// Advisory lock busy -> exit 1 with zero RunLive calls.
+		svcBusy := &fakeEvalService{}
+		var out, errBuf bytes.Buffer
+		code := runCLI(context.Background(), []string{"--run-live", "--suite=capability"}, &out, &errBuf,
+			func(context.Context, bool) (evalRuntime, error) {
+				return evalRuntime{
+					svc: svcBusy,
+					acquireLiveLock: func(context.Context) (func(), bool, error) {
+						return nil, false, nil
+					},
+				}, nil
+			})
+		if code != 1 || len(svcBusy.liveReqs) != 0 {
+			t.Fatalf("busy lock want exit 1 + zero RunLive, got code=%d reqs=%d", code, len(svcBusy.liveReqs))
+		}
+
+		// Mid-trial error still outputs partial JSON report to stdout.
+		svcErr := &fakeEvalService{}
+		_, _ = svcErr.CreateCase(context.Background(), 0, adminevalentity.EvalCase{
+			CaseKey: "cap-kb-01", Title: "t", CaseType: adminevalentity.CaseTypeKBRecall, Input: adminevalentity.EvalCaseInput{Prompt: "q"},
+		})
+		svcErr.runLiveFn = func(req admineval.LiveRunRequest, callIdx int) (adminevalentity.EvalRun, error) {
+			if callIdx == 1 {
+				return adminevalentity.EvalRun{
+					ID: 1, Status: adminevalentity.RunStatusCompleted, Label: req.Label, TotalCases: 1, PassedCases: 1,
+					Items: []adminevalentity.EvalRunItem{{CaseKey: "cap-kb-01", Passed: true}},
+				}, nil
+			}
+			return adminevalentity.EvalRun{}, errors.New("upstream unavailable")
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = runCLI(context.Background(), []string{"--run-live", "--suite=capability", "--trials=2", "--label=part"}, &out, &errBuf,
+			func(context.Context, bool) (evalRuntime, error) {
+				return evalRuntime{
+					svc:             svcErr,
+					acquireLiveLock: func(context.Context) (func(), bool, error) { return func() {}, true, nil },
+				}, nil
+			})
+		if code != 1 {
+			t.Fatalf("mid-trial error want exit 1, got %d", code)
+		}
+		var partial evalCLIReport
+		if err := json.Unmarshal(out.Bytes(), &partial); err != nil {
+			t.Fatalf("expected valid partial JSON report on stdout, err=%v raw=%s", err, out.String())
+		}
+		if partial.TrialStats == nil || partial.TrialStats.CompletedSlots != 1 || partial.TrialStats.PlannedSlots != 2 {
+			t.Fatalf("unexpected partial trialStats: %+v", partial.TrialStats)
+		}
+	})
 }

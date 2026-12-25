@@ -697,6 +697,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 		skillMatch := tc.Expected.ExpectedSkill == "" || strings.EqualFold(tc.Expected.ExpectedSkill, out.SkillID)
 		routeMatch := tc.Expected.ExpectedRoute == "" || strings.EqualFold(tc.Expected.ExpectedRoute, out.Route)
 		kwCoverage := computeKeywordCoverage(out.Text, tc.Expected.ExpectedKeywords)
+		forbiddenHitCount := countMatchedKeywords(out.Text, tc.Expected.ForbiddenKeywords)
 		citationApplicable := out.CitableEvidenceCount > 0
 		citationValid := true
 		if citationApplicable {
@@ -728,6 +729,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			"validCitationCount":   out.ValidCitationCount,
 			"citationValid":        citationValid,
 			"keywordCoverage":      kwCoverage,
+			"forbiddenHitCount":    forbiddenHitCount,
 			"answerChars":          answerChars,
 			"degraded":             out.Degraded,
 			"degradeReasons":       out.DegradeReasons,
@@ -736,7 +738,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			"toolCalls":            out.ToolCalls,
 			"delegations":          out.Delegations,
 		}
-		item.Passed = answerChars > 0 && minCharsOK && tierMatch && skillMatch && routeMatch && citationValid && kwCoverage >= 1.0
+		item.Passed = answerChars > 0 && minCharsOK && tierMatch && skillMatch && routeMatch && citationValid && kwCoverage >= 1.0 && forbiddenHitCount == 0
 
 	case entity.CaseTypeKBRecall:
 		judgeQuestion = tc.Input.Prompt
@@ -800,6 +802,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 
 		kwCoverage := computeKeywordCoverage(combinedText, tc.Expected.ExpectedKeywords)
 		entityRecall := computeKeywordCoverage(combinedText, tc.Expected.ExpectedEntities)
+		mrr := computeKBRecallMRR(out.Items, tc.Expected.ExpectedEntities, tc.Expected.ExpectedKeywords)
 		forbiddenHitCount := countMatchedKeywords(combinedText, tc.Expected.ForbiddenKeywords)
 		cleanlinessRate := 0.0
 		if len(out.Items) > 0 {
@@ -817,6 +820,7 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			"uniqueSources":      out.UniqueSources,
 			"keywordCoverage":    kwCoverage,
 			"entityRecall":       entityRecall,
+			"mrr":                mrr,
 			"crossGameLeakCount": crossGameLeakCount,
 			"cleanlinessRate":    cleanlinessRate,
 			"forbiddenHitCount":  forbiddenHitCount,
@@ -911,8 +915,10 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			break
 		}
 		genreP, genreR := computeSetMetrics(tc.Expected.ExpectedGenres, delta.AddGenres)
+		removeGenreP, removeGenreR := computeSetMetrics(tc.Expected.ExpectedRemoveGenres, delta.RemoveGenres)
 		platP, platR := computeSetMetrics(tc.Expected.ExpectedPlatforms, delta.AddPlatforms)
 		disP, disR := computeSetMetrics(tc.Expected.ExpectedDisliked, delta.AddDisliked)
+		overallPrecision := computeOverallPreferencePrecision(tc.Expected, delta)
 
 		preview := fmt.Sprintf("addGenres=%v removeGenres=%v addPlatforms=%v removePlatforms=%v addDisliked=%v removeDisliked=%v",
 			delta.AddGenres, delta.RemoveGenres, delta.AddPlatforms, delta.RemovePlatforms, delta.AddDisliked, delta.RemoveDisliked)
@@ -922,19 +928,23 @@ func (s *Service) executeLiveCase(ctx context.Context, runID int64, tc entity.Ev
 			len(delta.AddPlatforms) == 0 && len(delta.RemovePlatforms) == 0 &&
 			len(delta.AddDisliked) == 0 && len(delta.RemoveDisliked) == 0
 		item.Metrics = map[string]any{
-			"delta":             delta,
-			"genrePrecision":    genreP,
-			"genreRecall":       genreR,
-			"platformPrecision": platP,
-			"platformRecall":    platR,
-			"dislikedPrecision": disP,
-			"dislikedRecall":    disR,
-			"noDeltaPassed":     noDelta,
+			"delta":                delta,
+			"genrePrecision":       genreP,
+			"genreRecall":          genreR,
+			"removeGenrePrecision": removeGenreP,
+			"removeGenreRecall":    removeGenreR,
+			"platformPrecision":    platP,
+			"platformRecall":       platR,
+			"dislikedPrecision":    disP,
+			"dislikedRecall":       disR,
+			"overallPrecision":     overallPrecision,
+			"noDeltaPassed":        noDelta,
 		}
 		if tc.Expected.ExpectNoDelta {
 			item.Passed = noDelta
 		} else {
-			item.Passed = genreR >= 1.0 && platR >= 1.0 && disR >= 1.0
+			precisionOK := tc.Expected.MinPrecision <= 0 || overallPrecision >= tc.Expected.MinPrecision
+			item.Passed = genreR >= 1.0 && removeGenreR >= 1.0 && platR >= 1.0 && disR >= 1.0 && precisionOK
 		}
 	}
 
@@ -1175,24 +1185,63 @@ func countMatchedKeywords(text string, keywords []string) int {
 	return matched
 }
 
+func computeKBRecallMRR(items []KBSearchItem, expectedEntities, expectedKeywords []string) float64 {
+	rawTargets := expectedEntities
+	if len(rawTargets) == 0 {
+		rawTargets = expectedKeywords
+	}
+	targets := make([]string, 0, len(rawTargets))
+	for _, raw := range rawTargets {
+		if trimmed := strings.ToLower(strings.TrimSpace(raw)); trimmed != "" {
+			targets = append(targets, trimmed)
+		}
+	}
+	if len(targets) == 0 || len(items) == 0 {
+		return 0
+	}
+	for i, chunk := range items {
+		var sb strings.Builder
+		if name := strings.TrimSpace(chunk.Attributes["name"]); name != "" {
+			sb.WriteString(name)
+			sb.WriteString(": ")
+		} else if src := strings.TrimSpace(chunk.Attributes["source"]); src != "" {
+			tgt := strings.TrimSpace(chunk.Attributes["target"])
+			sb.WriteString(src)
+			if tgt != "" {
+				sb.WriteString(" -> ")
+				sb.WriteString(tgt)
+			}
+			sb.WriteString(": ")
+		}
+		sb.WriteString(chunk.Text)
+		lower := strings.ToLower(sb.String())
+		for _, t := range targets {
+			if strings.Contains(lower, t) {
+				return math.Round((1.0/float64(i+1))*1000) / 1000
+			}
+		}
+	}
+	return 0
+}
+
+func normalizeLowerSet(values []string) map[string]bool {
+	set := make(map[string]bool, len(values))
+	for _, v := range values {
+		if t := strings.ToLower(strings.TrimSpace(v)); t != "" {
+			set[t] = true
+		}
+	}
+	return set
+}
+
 func computeSetMetrics(expected, actual []string) (precision, recall float64) {
-	if len(expected) == 0 && len(actual) == 0 {
-		return 1.0, 1.0
-	}
-	expSet := make(map[string]bool, len(expected))
-	for _, v := range expected {
-		if t := strings.ToLower(strings.TrimSpace(v)); t != "" {
-			expSet[t] = true
-		}
-	}
-	actSet := make(map[string]bool, len(actual))
-	for _, v := range actual {
-		if t := strings.ToLower(strings.TrimSpace(v)); t != "" {
-			actSet[t] = true
-		}
-	}
+	expSet := normalizeLowerSet(expected)
+	actSet := normalizeLowerSet(actual)
 	if len(expSet) == 0 {
-		return 1.0, 1.0
+		if len(actSet) == 0 {
+			return 1.0, 1.0
+		}
+		return 0.0, 1.0
 	}
 	hits := 0
 	for k := range expSet {
@@ -1207,6 +1256,46 @@ func computeSetMetrics(expected, actual []string) (precision, recall float64) {
 		precision = math.Round((float64(hits)/float64(len(actSet)))*1000) / 1000
 	}
 	return precision, recall
+}
+
+// computeOverallPreferencePrecision computes 6-dimension micro-averaged
+// precision across all PreferenceDeltaOutput fields (AddGenres, RemoveGenres,
+// AddPlatforms, RemovePlatforms, AddDisliked, RemoveDisliked). RemovePlatforms
+// and RemoveDisliked expect empty sets so any hallucinated emission counts
+// against precision.
+func computeOverallPreferencePrecision(exp entity.EvalCaseExpected, delta PreferenceDeltaOutput) float64 {
+	dims := []struct {
+		expected []string
+		actual   []string
+	}{
+		{exp.ExpectedGenres, delta.AddGenres},
+		{exp.ExpectedRemoveGenres, delta.RemoveGenres},
+		{exp.ExpectedPlatforms, delta.AddPlatforms},
+		{nil, delta.RemovePlatforms},
+		{exp.ExpectedDisliked, delta.AddDisliked},
+		{nil, delta.RemoveDisliked},
+	}
+	totalExpected := 0
+	totalActual := 0
+	totalHits := 0
+	for _, d := range dims {
+		expSet := normalizeLowerSet(d.expected)
+		actSet := normalizeLowerSet(d.actual)
+		totalExpected += len(expSet)
+		totalActual += len(actSet)
+		for k := range actSet {
+			if expSet[k] {
+				totalHits++
+			}
+		}
+	}
+	if totalExpected == 0 && totalActual == 0 {
+		return 1.0
+	}
+	if totalActual == 0 {
+		return 0.0
+	}
+	return math.Round((float64(totalHits)/float64(totalActual))*1000) / 1000
 }
 
 func generateCaseKey(prefix string) string {

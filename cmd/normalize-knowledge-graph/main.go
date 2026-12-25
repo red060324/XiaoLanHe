@@ -43,6 +43,8 @@ func run(
 	fs.SetOutput(stderr)
 
 	var (
+		healthFlag   = fs.Bool("health", false, "run read-only structural health audit and output JSON report (mutually exclusive with --apply)")
+		fullTypeScan = fs.Bool("full-type-scan", false, "probe every entity type serially during --health to avoid 1000-node snapshot truncation (requires --health)")
 		applyFlag    = fs.Bool("apply", false, "execute planned merges via official LightRAG /graph/entities/merge (default is read-only preview)")
 		expectPlan   = fs.String("expect-plan", "", "required SHA-256 planDigest from preview before --apply")
 		overridesArg = fs.String("overrides", "", "optional override source: empty (none, default), 'embedded', file path, or '-' for stdin")
@@ -52,6 +54,14 @@ func run(
 		mergeDelay   = fs.Duration("merge-delay", 200*time.Millisecond, "polite delay between serial merge requests")
 	)
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *healthFlag && *applyFlag {
+		fmt.Fprintln(stderr, "error: --health and --apply are mutually exclusive")
+		return 2
+	}
+	if *fullTypeScan && !*healthFlag {
+		fmt.Fprintln(stderr, "error: --full-type-scan requires --health")
 		return 2
 	}
 	if *applyFlag && strings.TrimSpace(*expectPlan) == "" {
@@ -74,6 +84,15 @@ func run(
 		ReadDelay:  *readDelay,
 		MergeDelay: *mergeDelay,
 	})
+
+	if *healthFlag {
+		report, err := svc.Health(ctx, overrides, *fullTypeScan)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: health check failed: %v\n", err)
+			return 1
+		}
+		return writeJSON(stdout, stderr, report)
+	}
 
 	if !*applyFlag {
 		plan, err := svc.Plan(ctx, overrides)

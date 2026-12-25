@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -102,6 +103,39 @@ func (b *Bundle) Ready(ctx context.Context) error {
 		return fmt.Errorf("storage pool unavailable")
 	}
 	return b.pool.Ping(ctx)
+}
+
+// TryAcquireAdvisoryLock acquires a session-level PostgreSQL advisory lock on a
+// dedicated pooled connection so cross-process tools (such as eval-live) remain
+// strictly single-active. The returned release function unlocks and returns the
+// connection to the pool.
+func (b *Bundle) TryAcquireAdvisoryLock(ctx context.Context, lockKey int64) (func(), bool, error) {
+	if b == nil || b.pool == nil {
+		return nil, false, fmt.Errorf("storage pool unavailable")
+	}
+	conn, err := b.pool.Acquire(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("acquire connection for advisory lock: %w", err)
+	}
+	var acquired bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&acquired); err != nil {
+		conn.Release()
+		return nil, false, fmt.Errorf("pg_try_advisory_lock: %w", err)
+	}
+	if !acquired {
+		conn.Release()
+		return nil, false, nil
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey)
+			conn.Release()
+		})
+	}
+	return release, true, nil
 }
 
 func (b *Bundle) Migrate(ctx context.Context) error {

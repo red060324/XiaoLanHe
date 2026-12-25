@@ -16,8 +16,11 @@ import (
 )
 
 type cliFakeStore struct {
-	sources    map[string]string
-	mergeCalls int
+	sources           map[string]string
+	types             map[string]string
+	snapshotLimit     int
+	snapshotTruncated bool
+	mergeCalls        int
 }
 
 func (f *cliFakeStore) GraphEntityNames(ctx context.Context) ([]string, error) {
@@ -42,6 +45,26 @@ func (f *cliFakeStore) MergeGraphEntities(ctx context.Context, sources []string,
 		delete(f.sources, s)
 	}
 	return nil
+}
+func (f *cliFakeStore) GraphTypeSnapshot(ctx context.Context, maxNodes int) ([]knowledgeentity.GraphEntityTypeSample, bool, error) {
+	names, _ := f.GraphEntityNames(ctx)
+	limit := len(names)
+	trunc := f.snapshotTruncated
+	if f.snapshotLimit > 0 && limit > f.snapshotLimit {
+		limit = f.snapshotLimit
+		trunc = true
+	}
+	out := make([]knowledgeentity.GraphEntityTypeSample, 0, limit)
+	for _, n := range names[:limit] {
+		out = append(out, knowledgeentity.GraphEntityTypeSample{
+			Name:       n,
+			EntityType: knowledgeentity.NormalizeGraphEntityType(f.types[n]),
+		})
+	}
+	return out, trunc, nil
+}
+func (f *cliFakeStore) GraphEntityType(ctx context.Context, name string) (string, error) {
+	return knowledgeentity.NormalizeGraphEntityType(f.types[name]), nil
 }
 
 func TestNormalizeCLI(t *testing.T) {
@@ -135,6 +158,76 @@ func TestNormalizeCLI(t *testing.T) {
 			func(_, _ time.Duration) (knowledgeuc.GraphAliasStore, error) { return storeBad, nil })
 		if code != 2 || storeBad.mergeCalls != 0 {
 			t.Fatalf("bad file want code=2 merges=0, got code=%d merges=%d", code, storeBad.mergeCalls)
+		}
+	})
+}
+
+func TestGraphHealthCLI(t *testing.T) {
+	newHealthStore := func() *cliFakeStore {
+		return &cliFakeStore{
+			sources: map[string]string{
+				"Apex英雄(Apex Legends)": r6Src("apex-legends"),
+				"Apex Legends":         r6Src("apex-legends"),
+				"黑客流派（Netrunner）":      r6Src("cyberpunk-2077"),
+			},
+			types: map[string]string{
+				"Apex英雄(Apex Legends)": "content",
+				"Apex Legends":         "",
+				"黑客流派（Netrunner）":      "method",
+			},
+			snapshotLimit:     2,
+			snapshotTruncated: true,
+		}
+	}
+
+	t.Run("health default and full-type-scan emit JSON with zero writes", func(t *testing.T) {
+		st := newHealthStore()
+		var out, errBuf bytes.Buffer
+		code := run(context.Background(), []string{"--health", "--read-delay=0"}, strings.NewReader(""), &out, &errBuf,
+			func(_, _ time.Duration) (knowledgeuc.GraphAliasStore, error) { return st, nil })
+		if code != 0 || st.mergeCalls != 0 {
+			t.Fatalf("code=%d merges=%d stderr=%s", code, st.mergeCalls, errBuf.String())
+		}
+		var rep knowledgeentity.GraphHealthReport
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatalf("unmarshal health: %v\n%s", err, out.String())
+		}
+		if rep.TotalEntities != 3 || !rep.TypeTruncated || rep.FullwidthBracketCount != 1 || rep.CrossLangMirrorAutoGroups != 1 {
+			t.Fatalf("unexpected default health report: %+v", rep)
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = run(context.Background(), []string{"--health", "--full-type-scan", "--read-delay=0"}, strings.NewReader(""), &out, &errBuf,
+			func(_, _ time.Duration) (knowledgeuc.GraphAliasStore, error) { return st, nil })
+		if code != 0 || st.mergeCalls != 0 {
+			t.Fatalf("full scan code=%d merges=%d stderr=%s", code, st.mergeCalls, errBuf.String())
+		}
+		var repFull knowledgeentity.GraphHealthReport
+		if err := json.Unmarshal(out.Bytes(), &repFull); err != nil {
+			t.Fatal(err)
+		}
+		if repFull.TypeTruncated || repFull.TypeSampledCount != 3 || repFull.UnknownTypeCount != 1 {
+			t.Fatalf("unexpected full scan report: %+v", repFull)
+		}
+	})
+
+	t.Run("flag conflicts return exit 2 with zero writes", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--health", "--apply", "--expect-plan=abc"},
+			{"--full-type-scan"},
+		} {
+			st := newHealthStore()
+			var out, errBuf bytes.Buffer
+			calledFactory := false
+			code := run(context.Background(), args, strings.NewReader(""), &out, &errBuf,
+				func(_, _ time.Duration) (knowledgeuc.GraphAliasStore, error) {
+					calledFactory = true
+					return st, nil
+				})
+			if code != 2 || calledFactory || st.mergeCalls != 0 {
+				t.Fatalf("args=%v want exit 2 + zero calls, got code=%d called=%v merges=%d", args, code, calledFactory, st.mergeCalls)
+			}
 		}
 	})
 }

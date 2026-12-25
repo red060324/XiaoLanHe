@@ -25,6 +25,14 @@ type GraphAliasStore interface {
 	MergeGraphEntities(ctx context.Context, sources []string, target string) error
 }
 
+// GraphHealthStore extends GraphAliasStore with read-only entity type probes
+// used exclusively by structural graph health diagnostics.
+type GraphHealthStore interface {
+	GraphAliasStore
+	GraphTypeSnapshot(ctx context.Context, maxNodes int) ([]entity.GraphEntityTypeSample, bool, error)
+	GraphEntityType(ctx context.Context, name string) (string, error)
+}
+
 type GraphAliasOptions struct {
 	ReadDelay  time.Duration
 	MergeDelay time.Duration
@@ -58,6 +66,10 @@ func (s *GraphAliasService) Plan(ctx context.Context, overrides *entity.GraphAli
 	if len(names) > MaxGraphAliasEntities {
 		return entity.GraphAliasPlan{}, fmt.Errorf("%w: %d entities exceed max %d", entity.ErrCapacity, len(names), MaxGraphAliasEntities)
 	}
+	return s.planWithNames(ctx, names, overrides)
+}
+
+func (s *GraphAliasService) planWithNames(ctx context.Context, names []string, overrides *entity.GraphAliasOverrideFile) (entity.GraphAliasPlan, error) {
 	candidates := entity.GraphAliasCandidateNames(names, overrides)
 	records := make([]entity.GraphEntityRecord, 0, len(candidates))
 	for i, name := range candidates {
@@ -76,6 +88,71 @@ func (s *GraphAliasService) Plan(ctx context.Context, overrides *entity.GraphAli
 		}
 	}
 	return entity.PlanGraphAliasMerges(records, overrides, len(names)), nil
+}
+
+// Health performs a strictly read-only structural health audit grounded on the
+// full entity label list. Default mode uses a bounded /graphs?label=* snapshot
+// (marking typeTruncated honestly); fullTypeScan probes every node serially
+// subject to MaxGraphAliasEntities and context cancellation.
+func (s *GraphAliasService) Health(ctx context.Context, overrides *entity.GraphAliasOverrideFile, fullTypeScan bool) (entity.GraphHealthReport, error) {
+	if s == nil || s.store == nil {
+		return entity.GraphHealthReport{}, entity.ErrUnavailable
+	}
+	hs, ok := s.store.(GraphHealthStore)
+	if !ok {
+		return entity.GraphHealthReport{}, entity.ErrUnavailable
+	}
+	names, err := hs.GraphEntityNames(ctx)
+	if err != nil {
+		return entity.GraphHealthReport{}, err
+	}
+	if len(names) > MaxGraphAliasEntities {
+		return entity.GraphHealthReport{}, fmt.Errorf("%w: %d entities exceed max %d", entity.ErrCapacity, len(names), MaxGraphAliasEntities)
+	}
+	plan, err := s.planWithNames(ctx, names, overrides)
+	if err != nil {
+		return entity.GraphHealthReport{}, err
+	}
+
+	var (
+		samples   []entity.GraphEntityTypeSample
+		truncated bool
+	)
+	if fullTypeScan {
+		seen := make(map[string]bool, len(names))
+		unique := make([]string, 0, len(names))
+		for _, raw := range names {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			unique = append(unique, trimmed)
+		}
+		samples = make([]entity.GraphEntityTypeSample, 0, len(unique))
+		for i, name := range unique {
+			if err := ctx.Err(); err != nil {
+				return entity.GraphHealthReport{}, err
+			}
+			typ, err := hs.GraphEntityType(ctx, name)
+			if err != nil {
+				return entity.GraphHealthReport{}, fmt.Errorf("fetch entity type for %q: %w", name, err)
+			}
+			samples = append(samples, entity.GraphEntityTypeSample{Name: name, EntityType: typ})
+			if i+1 < len(unique) && s.opts.ReadDelay > 0 {
+				if err := sleepWithContext(ctx, s.opts.ReadDelay); err != nil {
+					return entity.GraphHealthReport{}, err
+				}
+			}
+		}
+		truncated = false
+	} else {
+		samples, truncated, err = hs.GraphTypeSnapshot(ctx, 1000)
+		if err != nil {
+			return entity.GraphHealthReport{}, fmt.Errorf("fetch type snapshot: %w", err)
+		}
+	}
+	return entity.EvaluateGraphHealth(names, plan, samples, truncated), nil
 }
 
 func (s *GraphAliasService) Apply(ctx context.Context, overrides *entity.GraphAliasOverrideFile, expectPlan string) (GraphAliasApplyResult, error) {
