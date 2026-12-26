@@ -171,7 +171,9 @@ class BatchedDashScopeEmbedder:
 
 
 class AliyunReranker:
-    """DashScope qwen3-rerank client with bounded timeout; raises on error for fail-open RRF."""
+    """DashScope qwen3-rerank client with bounded timeout and persistent HTTP client; raises on error for fail-open RRF."""
+
+    MAX_PASSAGE_CHARS = 800
 
     def __init__(
         self,
@@ -187,6 +189,22 @@ class AliyunReranker:
         self.url = url
         self.timeout_seconds = timeout_seconds
         self._post_fn = post_fn
+        self._client: Any = None
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def _get_client(self) -> Any:
+        if self._client is None:
+            import httpx
+
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout_seconds,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            )
+        return self._client
 
     async def rank(self, query: str, passages: List[str]) -> List[Tuple[str, float]]:
         if not passages:
@@ -194,10 +212,11 @@ class AliyunReranker:
         scored: List[Tuple[str, float]] = []
         for offset in range(0, len(passages), 50):
             batch = passages[offset : offset + 50]
+            trimmed_batch = [p[: self.MAX_PASSAGE_CHARS] for p in batch]
             payload = {
                 "model": self.model,
-                "input": {"query": query, "documents": batch},
-                "parameters": {"return_documents": False, "top_n": len(batch)},
+                "input": {"query": query, "documents": trimmed_batch},
+                "parameters": {"return_documents": False, "top_n": len(trimmed_batch)},
             }
             headers = {
                 "Authorization": f"Bearer {self.api_key}",
@@ -206,12 +225,10 @@ class AliyunReranker:
             if self._post_fn is not None:
                 data = await self._post_fn(self.url, headers=headers, json=payload, timeout=self.timeout_seconds)
             else:
-                import httpx
-
-                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                    resp = await client.post(self.url, headers=headers, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
+                client = await self._get_client()
+                resp = await client.post(self.url, headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
 
             results = data.get("output", {}).get("results", [])
             seen = set()

@@ -10,8 +10,8 @@ import (
 func TestFilterSpecsByGamesAndReadBundleValidation(t *testing.T) {
 	all := wiki.DefaultPageSpecs()
 	filtered := filterSpecsByGames(all, "elden-ring, cyberpunk-2077")
-	if len(filtered) != 6 {
-		t.Fatalf("expected 6 specs for 2 games, got %d", len(filtered))
+	if len(filtered) != 8 {
+		t.Fatalf("expected 8 specs for elden-ring (3) + cyberpunk-2077 (5), got %d", len(filtered))
 	}
 	for _, s := range filtered {
 		if s.GameCode != "elden-ring" && s.GameCode != "cyberpunk-2077" {
