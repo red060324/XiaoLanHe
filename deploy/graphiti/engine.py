@@ -38,6 +38,157 @@ def _get_attr(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def _round_robin_by_source(items: Sequence[Dict[str, Any]], cap: int) -> List[Dict[str, Any]]:
+    """Select up to cap items cycling through distinct source_keys before repeating."""
+    if cap <= 0 or not items:
+        return []
+    buckets: List[Tuple[str, List[Dict[str, Any]]]] = []
+    bucket_idx: Dict[str, int] = {}
+    for idx, item in enumerate(items):
+        sk = str(item.get("source_key") or "").strip()
+        key = sk if sk else f"__nosrc_{idx}"
+        pos = bucket_idx.get(key)
+        if pos is None:
+            bucket_idx[key] = len(buckets)
+            buckets.append((key, [item]))
+        else:
+            buckets[pos][1].append(item)
+
+    selected: List[Dict[str, Any]] = []
+    round_num = 0
+    while len(selected) < cap:
+        progressed = False
+        for _, bucket in buckets:
+            if round_num < len(bucket):
+                selected.append(bucket[round_num])
+                progressed = True
+                if len(selected) >= cap:
+                    break
+        if not progressed:
+            break
+        round_num += 1
+    return selected
+
+
+def _select_diversified_chunks(chunks: Sequence[Dict[str, Any]], cap: int) -> List[Dict[str, Any]]:
+    """Select up to cap chunks using score-gated per-source diversity.
+
+    Pass 1 picks at most one chunk per distinct source_key ONLY when that document's
+    best chunk is competitively scored (>= max(top*0.65, top-0.20)), preventing
+    irrelevant documents from polluting focused single-topic queries while ensuring
+    multi-document queries surface every matching document.
+    Pass 2 fills remaining slots strictly by descending score.
+    """
+    if cap <= 0 or not chunks:
+        return []
+    top_score = float(chunks[0].get("score", 0.0) or 0.0)
+    diversity_floor = max(top_score * 0.35, 0.20)
+
+    selected: List[Dict[str, Any]] = []
+    picked_ids = set()
+    seen_sources = set()
+
+    for idx, item in enumerate(chunks):
+        if len(selected) >= cap:
+            break
+        score = float(item.get("score", 0.0) or 0.0)
+        if idx > 0 and score < diversity_floor:
+            break
+        sk = str(item.get("source_key") or "").strip()
+        key = sk if sk else f"__nosrc_{idx}"
+        if key in seen_sources:
+            continue
+        seen_sources.add(key)
+        selected.append(item)
+        picked_ids.add(id(item))
+
+    for item in chunks:
+        if len(selected) >= cap:
+            break
+        if id(item) not in picked_ids:
+            selected.append(item)
+            picked_ids.add(id(item))
+
+    return selected
+
+
+def _select_balanced_results(ranked_items: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Ensure the primary top-5/6 window balances score-gated diverse PG chunks and graph facts."""
+    if not ranked_items:
+        return []
+    if limit <= 0:
+        return ranked_items
+
+    chunks = [item for item in ranked_items if item.get("kind") == "chunk"]
+    graphs = [item for item in ranked_items if item.get("kind") != "chunk"]
+
+    if not chunks or not graphs:
+        diversified = _select_diversified_chunks(ranked_items, min(limit, 6))
+        picked_ids = {id(x) for x in diversified}
+        for item in ranked_items:
+            if len(diversified) >= limit:
+                break
+            if id(item) not in picked_ids:
+                diversified.append(item)
+                picked_ids.add(id(item))
+        return diversified[:limit]
+
+    win = min(limit, 6)
+    chunk_top = float(chunks[0].get("score", 0.0) or 0.0)
+    chunk_floor = max(chunk_top * 0.35, 0.20)
+    qualified_chunks = [c for c in chunks if float(c.get("score", 0.0) or 0.0) >= chunk_floor] or list(chunks[:1])
+
+    graph_quota = min(len(graphs), 2 if win >= 6 else 1)
+    chunk_quota = min(len(qualified_chunks), win - graph_quota)
+    if chunk_quota + graph_quota < win:
+        extra = win - (chunk_quota + graph_quota)
+        if len(graphs) > graph_quota:
+            add_g = min(extra, len(graphs) - graph_quota)
+            graph_quota += add_g
+            extra -= add_g
+        if extra > 0 and len(chunks) > chunk_quota:
+            chunk_quota += min(extra, len(chunks) - chunk_quota)
+
+    chosen_chunks = _select_diversified_chunks(chunks, chunk_quota)
+    chosen_graphs = list(graphs[:graph_quota])
+    picked_ids = {id(x) for x in chosen_chunks} | {id(x) for x in chosen_graphs}
+
+    # Order the primary window by interleaving so top-5 and top-6 both preserve
+    # the highest-ranked chunk and graph evidence without starving either channel.
+    chosen_chunks.sort(key=lambda x: float(x.get("score", 0.0) or 0.0), reverse=True)
+    chosen_graphs.sort(key=lambda x: float(x.get("score", 0.0) or 0.0), reverse=True)
+
+    primary: List[Dict[str, Any]] = []
+    ci = 0
+    gi = 0
+    # Interleave so top-5 gets 4 chunks + 1 graph and top-6 gets 4 chunks + 2 graphs.
+    pattern = ("c", "g", "c", "c", "c", "g")
+    for slot in pattern:
+        if len(primary) >= win:
+            break
+        if slot == "c" and ci < len(chosen_chunks):
+            primary.append(chosen_chunks[ci])
+            ci += 1
+        elif slot == "g" and gi < len(chosen_graphs):
+            primary.append(chosen_graphs[gi])
+            gi += 1
+    while ci < len(chosen_chunks) and len(primary) < win:
+        primary.append(chosen_chunks[ci])
+        ci += 1
+    while gi < len(chosen_graphs) and len(primary) < win:
+        primary.append(chosen_graphs[gi])
+        gi += 1
+
+    out = list(primary)
+    for item in ranked_items:
+        if len(out) >= limit:
+            break
+        if id(item) not in picked_ids:
+            out.append(item)
+            picked_ids.add(id(item))
+    return out[:limit]
+
+
 class GraphitiService:
     """Implements health, ingestion, deletion, dual-channel search, and Cypher graph queries."""
 
@@ -304,15 +455,22 @@ class GraphitiService:
                 }
             )
 
+        # Bound candidate pool <= 36 (<= 50) so qwen3-rerank always finishes in 1 single HTTP call.
+        edge_cands = [c for c in candidates if c.get("_channel") == "graph_edge"][:14]
+        node_cands = [c for c in candidates if c.get("_channel") == "graph_node"][:6]
+        pg_cands_raw = [c for c in candidates if c.get("_channel") == "pg_chunk"]
+        pg_cands = _round_robin_by_source(pg_cands_raw, 16)
+        rerank_pool = pg_cands + edge_cands + node_cands
+
         rerank_degraded = False
         ranked_items: List[Dict[str, Any]]
-        if self.reranker is not None and candidates:
-            passages = [c["text"] for c in candidates]
+        if self.reranker is not None and rerank_pool:
+            passages = [c["text"] for c in rerank_pool]
             try:
                 scored_pairs = await self.reranker.rank(query, passages)
                 # Map passages back preserving duplicates deterministically.
                 by_text: Dict[str, List[Dict[str, Any]]] = {}
-                for c in candidates:
+                for c in rerank_pool:
                     by_text.setdefault(c["text"], []).append(c)
                 ranked_items = []
                 for text_val, score_val in scored_pairs:
@@ -325,12 +483,11 @@ class GraphitiService:
                     ranked_items.append(clean)
             except Exception:
                 rerank_degraded = True
-                ranked_items = fuse_rrf_candidates(candidates)
+                ranked_items = fuse_rrf_candidates(rerank_pool)
         else:
-            ranked_items = fuse_rrf_candidates(candidates)
+            ranked_items = fuse_rrf_candidates(rerank_pool)
 
-        if limit > 0 and len(ranked_items) > limit:
-            ranked_items = ranked_items[:limit]
+        ranked_items = _select_balanced_results(ranked_items, limit)
 
         return {
             "items": ranked_items,

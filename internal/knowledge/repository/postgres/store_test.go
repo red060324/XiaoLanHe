@@ -17,6 +17,9 @@ func TestBuildExactSearchSQL(t *testing.T) {
 		if !strings.Contains(sql, "e.content ILIKE $3") || !strings.Contains(sql, "e.content ILIKE $4") {
 			t.Fatalf("missing raw term ILIKE bonuses: %s", sql)
 		}
+		if !strings.Contains(sql, "PARTITION BY document_id") {
+			t.Fatalf("missing per-document diversity window: %s", sql)
+		}
 		if limitIdx != 5 || !strings.Contains(sql, "LIMIT $5") {
 			t.Fatalf("unexpected limit placeholder idx=%d sql=%s", limitIdx, sql)
 		}

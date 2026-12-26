@@ -46,6 +46,7 @@ class _FalkorClientAdapter:
 def _build_runtime_service(cfg: SidecarConfig) -> tuple[GraphitiService, Any, _FalkorClientAdapter]:
     from falkordb.asyncio import FalkorDB
     from graphiti_core import Graphiti
+    from graphiti_core.cross_encoder.client import CrossEncoderClient
     from graphiti_core.driver.falkordb_driver import FalkorDriver
     from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
     from graphiti_core.llm_client.config import LLMConfig, ModelSize
@@ -121,6 +122,10 @@ def _build_runtime_service(cfg: SidecarConfig) -> tuple[GraphitiService, Any, _F
             embedding_dim=cfg.embedding_dim,
         )
     )
+    class _NoopCrossEncoder(CrossEncoderClient):
+        async def rank(self, query: str, passages: List[str]) -> List[tuple[str, float]]:
+            return [(p, float(len(passages) - i)) for i, p in enumerate(passages)]
+
     reranker = AliyunReranker(
         api_key=cfg.rerank_api_key,
         model=cfg.rerank_model,
@@ -130,6 +135,7 @@ def _build_runtime_service(cfg: SidecarConfig) -> tuple[GraphitiService, Any, _F
     graphiti = Graphiti(
         graph_driver=driver,
         embedder=embedder,
+        cross_encoder=_NoopCrossEncoder(),
         llm_runtime=llm_runtime,
         max_coroutines=cfg.max_coroutines,
     )
@@ -193,6 +199,8 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        if service.reranker is not None:
+            await service.reranker.aclose()
         await falkor.close()
         await graphiti.close()
 

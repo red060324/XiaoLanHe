@@ -69,14 +69,23 @@ func (f *fakeLightRAGAdmin) Track(ctx context.Context, trackID string) (entity.T
 }
 
 func TestExportTranslateAndImportRoundTripWithSafePrune(t *testing.T) {
-	// 1. DefaultPageSpecs covers 8 core games with 24 specs.
+	// 1. DefaultPageSpecs covers 20 catalog games with 64 unique specs.
 	defaults := DefaultPageSpecs()
 	games := map[string]int{}
+	seenPages := map[string]bool{}
 	for _, s := range defaults {
+		if strings.TrimSpace(s.GameCode) == "" || strings.TrimSpace(s.APIBase) == "" || strings.TrimSpace(s.Page) == "" || strings.TrimSpace(s.TitleZH) == "" {
+			t.Fatalf("incomplete page spec: %+v", s)
+		}
+		key := s.GameCode + "::" + s.Page
+		if seenPages[key] {
+			t.Fatalf("duplicate page spec %q", key)
+		}
+		seenPages[key] = true
 		games[s.GameCode]++
 	}
-	if len(games) != 8 || len(defaults) != 24 {
-		t.Fatalf("expected 8 core games / 24 specs, got games=%d total=%d", len(games), len(defaults))
+	if len(games) != 20 || len(defaults) != 64 {
+		t.Fatalf("expected 20 catalog games / 64 specs, got games=%d total=%d", len(games), len(defaults))
 	}
 
 	// 2. Local httptest MediaWiki + OpenAI-compatible translator.

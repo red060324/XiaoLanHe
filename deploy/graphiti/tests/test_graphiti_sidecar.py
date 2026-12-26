@@ -344,6 +344,87 @@ class TestGraphitiSidecar(unittest.TestCase):
         self.assertEqual(len(snap_trunc["nodes"]), 1)
         self.assertTrue(snap_trunc["is_truncated"])
 
+    def test_v5_runtime_passes_explicit_cross_encoder(self):
+        app_src = (SIDECAR_DIR / "app.py").read_text(encoding="utf-8")
+        self.assertIn("cross_encoder=", app_src)
+        self.assertIn("CrossEncoderClient", app_src)
+
+    def test_v6_balanced_quota_diversity_and_single_rerank_cap(self):
+        edges = [
+            SimpleNamespace(
+                uuid=f"e-{i}",
+                name="HAS_SYSTEM",
+                fact=f"通用义体关系描述 {i}",
+                source_node_uuid=f"n-{i}",
+                target_node_uuid=f"m-{i}",
+                group_id="cyberpunk_2077",
+                valid_at="2026-12-26T00:00:00+00:00",
+                invalid_at=None,
+                episodes=[f"ep-e-{i}"],
+            )
+            for i in range(20)
+        ]
+        pg_cands = [
+            {"episode_uuid": "ep-a1", "source_key": "doc-a.txt", "content": "排位赛规则一"},
+            {"episode_uuid": "ep-a2", "source_key": "doc-a.txt", "content": "排位赛规则二"},
+            {"episode_uuid": "ep-a3", "source_key": "doc-a.txt", "content": "排位赛规则三"},
+            {"episode_uuid": "ep-b1", "source_key": "doc-b.txt", "content": "进化护甲升级机制"},
+            {"episode_uuid": "ep-c1", "source_key": "doc-c.txt", "content": "五大传奇职业定位"},
+        ]
+        seen_batch_sizes = []
+
+        async def _fake_post(_url, headers, json, timeout):
+            docs = json["input"]["documents"]
+            seen_batch_sizes.append(len(docs))
+            # Give edges slightly higher raw scores than chunks to verify chunk quota protection.
+            results = []
+            for idx, txt in enumerate(docs):
+                score = 0.95 - idx * 0.001 if "通用义体" in txt else 0.80 - idx * 0.01
+                results.append({"index": idx, "relevance_score": score})
+            return {"output": {"results": results}}
+
+        svc = GraphitiService(
+            graphiti_client=_FakeGraphiti(edges=edges),
+            falkor_client=_FakeFalkor(),
+            reranker=AliyunReranker(api_key="test", post_fn=_fake_post),
+        )
+        res = asyncio.run(svc.search(query="Apex 排位 护甲 职业", group_ids=["apex_legends"], limit=10, pg_candidates=pg_cands))
+        self.assertEqual(len(seen_batch_sizes), 1)
+        self.assertLessEqual(seen_batch_sizes[0], 36)
+
+        top6 = res["items"][:6]
+        top6_chunks = [x for x in top6 if x["kind"] == "chunk"]
+        top6_graphs = [x for x in top6 if x["kind"] != "chunk"]
+        self.assertEqual(len(top6_chunks), 4)
+        self.assertEqual(len(top6_graphs), 2)
+        # All 3 distinct competitive PG documents must be represented in top chunks!
+        self.assertEqual({x["source_key"] for x in top6_chunks}, {"doc-a.txt", "doc-b.txt", "doc-c.txt"})
+
+        # Focused query counterexample: low-scoring irrelevant doc must NOT displace strong target doc chunks!
+        async def _focused_post(_url, headers, json, timeout):
+            docs = json["input"]["documents"]
+            results = []
+            for idx, txt in enumerate(docs):
+                if "排位赛规则" in txt:
+                    score = 0.90 - idx * 0.02
+                elif "通用义体" in txt:
+                    score = 0.70 - idx * 0.01
+                else:
+                    score = 0.15  # unrelated document
+                results.append({"index": idx, "relevance_score": score})
+            return {"output": {"results": results}}
+
+        svc_focused = GraphitiService(
+            graphiti_client=_FakeGraphiti(edges=edges[:4]),
+            falkor_client=_FakeFalkor(),
+            reranker=AliyunReranker(api_key="test", post_fn=_focused_post),
+        )
+        res_focused = asyncio.run(
+            svc_focused.search(query="排位赛积分规则", group_ids=["apex_legends"], limit=6, pg_candidates=pg_cands)
+        )
+        focused_chunks = [x for x in res_focused["items"][:5] if x["kind"] == "chunk"]
+        self.assertEqual({x["source_key"] for x in focused_chunks}, {"doc-a.txt"})
+
 
 if __name__ == "__main__":
     unittest.main()

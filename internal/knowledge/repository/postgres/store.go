@@ -435,13 +435,22 @@ func buildExactSearchSQL(gameCode string, rawTerms []string) (string, int) {
 	}
 	limitPlaceholder := fmt.Sprintf("$%d", argIdx)
 	sql := fmt.Sprintf(`
-		SELECT d.id, e.id, e.episode_uuid, d.source_key, d.game_code, d.group_id,
-		       d.title, d.patch_version, e.heading_path, e.content,
-		       ((SELECT count(*)::double precision FROM unnest(e.search_tokens) t WHERE t = ANY($1::text[])) + %s) AS score
-		FROM knowledge_document_episodes e
-		JOIN knowledge_documents d ON d.id = e.document_id
-		WHERE %s
-		ORDER BY score DESC, d.updated_at DESC, e.seq_index ASC
+		WITH scored AS (
+			SELECT d.id AS document_id, e.id AS episode_id, e.episode_uuid, d.source_key, d.game_code, d.group_id,
+			       d.title, d.patch_version, e.heading_path, e.content, d.updated_at, e.seq_index,
+			       ((SELECT count(*)::double precision FROM unnest(e.search_tokens) t WHERE t = ANY($1::text[])) + %s) AS score
+			FROM knowledge_document_episodes e
+			JOIN knowledge_documents d ON d.id = e.document_id
+			WHERE %s
+		),
+		ranked AS (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY score DESC, seq_index ASC) AS doc_rank
+			FROM scored
+		)
+		SELECT document_id, episode_id, episode_uuid, source_key, game_code, group_id,
+		       title, patch_version, heading_path, content, score
+		FROM ranked
+		ORDER BY (doc_rank <= 2) DESC, score DESC, doc_rank ASC, updated_at DESC, seq_index ASC
 		LIMIT %s
 	`, ilikeBonus, strings.Join(where, " AND "), limitPlaceholder)
 	return sql, argIdx
