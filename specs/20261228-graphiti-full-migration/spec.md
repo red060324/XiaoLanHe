@@ -1,7 +1,7 @@
 # Graphiti + FalkorDB 全架构迁移与 LightRAG 彻底下线
 
 - Format: 2
-- Status: READY
+- Status: COMPLETE
 - Mode: FULL
 - Risk: high
 - Branch: feat/graphiti-full-migration
