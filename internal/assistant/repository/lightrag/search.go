@@ -28,6 +28,11 @@ func NewSearchAdapter(service KnowledgeSearcher) *SearchAdapter {
 var _ KnowledgeSearcher = (*knowledge.Service)(nil)
 
 func (a *SearchAdapter) SearchEvidence(ctx context.Context, query, gameCode, regionCode, mode string, limit int) (evidence []legacy.Evidence, err error) {
+	evidence, _, err = a.SearchEvidenceWithMeta(ctx, query, gameCode, regionCode, mode, limit)
+	return evidence, err
+}
+
+func (a *SearchAdapter) SearchEvidenceWithMeta(ctx context.Context, query, gameCode, regionCode, mode string, limit int) (evidence []legacy.Evidence, degraded bool, err error) {
 	ctx, span := telemetry.StartSpan(ctx, "assistant.lightrag.search",
 		attribute.String("lightrag.mode", mode),
 		attribute.Int("lightrag.limit", limit),
@@ -37,9 +42,16 @@ func (a *SearchAdapter) SearchEvidence(ctx context.Context, query, gameCode, reg
 		telemetry.RecordError(span, err)
 		span.End()
 	}()
-	result, err := a.service.Search(ctx, knowledgeentity.SearchInput{Query: query, Mode: knowledgeentity.Mode(mode), GameCode: gameCode, RegionCode: regionCode, Limit: limit})
+	result, err := a.service.Search(ctx, knowledgeentity.SearchInput{
+		Query:       query,
+		Mode:        knowledgeentity.Mode(mode),
+		GameCode:    gameCode,
+		RegionCode:  regionCode,
+		Limit:       limit,
+		BypassCache: legacy.IsCacheBypassed(ctx),
+	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ranked := rerankByKindQuota(result.Items, limit)
 	evidence = make([]legacy.Evidence, 0, len(ranked))
@@ -53,7 +65,7 @@ func (a *SearchAdapter) SearchEvidence(ctx context.Context, query, gameCode, reg
 			Content: annotateEvidenceContent(item),
 		})
 	}
-	return evidence, nil
+	return evidence, result.Degraded, nil
 }
 
 // rerankByKindQuota ensures chunks, relationships, and entities each receive a

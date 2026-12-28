@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
 	catalogentity "github.com/red060324/XiaoLanHe/internal/catalog/entity"
 	catalog "github.com/red060324/XiaoLanHe/internal/catalog/usecase"
+	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
@@ -70,6 +72,9 @@ type UnifiedAssistant struct {
 	skills          *skill.Registry
 	profiles        ProfileStore
 	workingState    WorkingStateStore
+	replyCache      ReplyCache
+	replyCacheCfg   ReplyCacheConfig
+	metrics         *platformmetrics.Registry
 	config          UnifiedConfig
 	newRunID        func() (string, error)
 	now             func() time.Time
@@ -156,6 +161,19 @@ func (a *UnifiedAssistant) WithLivePriceSearcher(searcher LivePriceSearcher) *Un
 	return a
 }
 
+// WithMetrics attaches an explicit metrics registry (defaults to platformmetrics.Default()).
+func (a *UnifiedAssistant) WithMetrics(reg *platformmetrics.Registry) *UnifiedAssistant {
+	a.metrics = reg
+	return a
+}
+
+// WithReplyCache attaches a bounded Redis exact normalized reply cache.
+func (a *UnifiedAssistant) WithReplyCache(cache ReplyCache, cfg ReplyCacheConfig) *UnifiedAssistant {
+	a.replyCache = cache
+	a.replyCacheCfg = cfg.withDefaults()
+	return a
+}
+
 // DiagnosticAnswer extends legacy.Answer with internal routing, evidence, and
 // budget diagnostics for read-only admin evaluation without changing the public
 // legacy.Answer contract.
@@ -183,41 +201,143 @@ func (a *UnifiedAssistant) GenerateDiagnostic(ctx context.Context, input legacy.
 	return a.generate(ctx, input, true)
 }
 
+type preparedRun struct {
+	request        legacy.AnswerRequest
+	budget         *Budget
+	runCtx         context.Context
+	cancel         context.CancelFunc
+	tier           entity.Tier
+	skillID        string
+	progress       []legacy.ProgressEvent
+	degradeReasons []string
+	cachedHit      *cachedReplyPayload
+	cachePlan      replyCachePlan
+}
+
+func (a *UnifiedAssistant) writeReplyCache(ctx context.Context, plan replyCachePlan, text, model string, citations []legacy.Citation) {
+	if !plan.eligible || a.replyCache == nil || !a.replyCacheCfg.Enabled || plan.key == "" || plan.ttl <= 0 {
+		return
+	}
+	encoded, ok := encodeReplyCachePayload(text, model, plan.route, plan.tier, citations, a.replyCacheCfg.MaxPayloadBytes)
+	if !ok {
+		return
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	writeCtx, cancel := context.WithTimeout(baseCtx, replyCacheWriteTimeout)
+	defer cancel()
+	if err := a.replyCache.Set(writeCtx, plan.key, encoded, plan.ttl); err != nil {
+		RecordCacheOperationWithMetrics(ctx, a.metrics, "assistant_reply", "error")
+		if !IsTelemetrySuppressed(ctx) {
+			slog.WarnContext(ctx, "assistant reply cache set failed",
+				"event", "assistant.cache.set",
+				"error_class", ErrorClass(err),
+			)
+		}
+	}
+}
+
 func (a *UnifiedAssistant) generate(ctx context.Context, input legacy.AssistantInput, diagnostic bool) (DiagnosticAnswer, error) {
 	started := time.Now()
-	request, budget, runCtx, cancel, tier, skillID, progress, degradeReasons, err := a.prepare(ctx, input)
-	if cancel != nil {
-		defer cancel()
+	if ruleName, blocked := DetectDirectPromptInjection(input.Message); blocked {
+		runID, idErr := a.newRunID()
+		if idErr != nil {
+			runID = "unavailable"
+		}
+		if !IsTelemetrySuppressed(ctx) {
+			slog.WarnContext(ctx, "assistant direct prompt injection blocked",
+				"event", "assistant.guardrail",
+				"run_id", runID,
+				"rule", ruleName,
+				"deep_search", input.DeepSearch,
+				"outcome", "blocked",
+				"static_refusal", true,
+			)
+		}
+		RecordGuardrailStaticRefusalWithMetrics(ctx, a.metrics, ruleName)
+		degraded := false
+		ans := legacy.Answer{
+			Text:     StaticPromptInjectionRefusal,
+			Model:    "guardrail_static",
+			Route:    string(legacy.RouteDirect),
+			Degraded: &degraded,
+		}
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", runID, "unified_assistant", "answer", "ok", "complete", started, entity.BudgetUsage{},
+			slog.String("tier", string(entity.TierDirect)),
+			slog.String("route", string(legacy.RouteDirect)),
+			slog.String("skill_id", "guardrail_refusal"),
+			slog.Int("evidence_count", 0),
+		)
+		diag := DiagnosticAnswer{
+			Answer:      ans,
+			Tier:        entity.TierDirect,
+			SkillID:     "guardrail_refusal",
+			BudgetUsage: entity.BudgetUsage{},
+		}
+		if diagnostic {
+			diag.SourceCounts = map[string]int{}
+		}
+		return diag, nil
+	}
+
+	prep, err := a.prepare(ctx, input, diagnostic)
+	if prep.cancel != nil {
+		defer prep.cancel()
 	}
 	if err != nil {
-		LogRunEvent(ctx, "assistant.run", "unavailable", "unified_assistant", "prepare", "error", StopReason(err), started, entity.BudgetUsage{}, slog.String("error_class", ErrorClass(err)))
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", "unavailable", "unified_assistant", "prepare", "error", StopReason(err), started, entity.BudgetUsage{}, slog.String("error_class", ErrorClass(err)))
 		return DiagnosticAnswer{}, err
 	}
-	if err := budget.TakeModel(runCtx); err != nil {
-		LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "answer", "bounded", StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)))
+	if prep.cachedHit != nil {
+		degraded := false
+		ans := legacy.Answer{
+			Text:      prep.cachedHit.Text,
+			Model:     prep.cachedHit.Model,
+			Route:     prep.cachedHit.Route,
+			Citations: cloneCitations(prep.cachedHit.Citations),
+			Degraded:  &degraded,
+		}
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", runIDFromContext(prep.runCtx), "unified_assistant", "answer", "ok", "complete", started, entity.BudgetUsage{},
+			slog.String("tier", prep.cachedHit.Tier),
+			slog.String("route", prep.cachedHit.Route),
+			slog.Bool("cache_hit", true),
+			slog.Int("evidence_count", 0),
+		)
+		return DiagnosticAnswer{
+			Answer:      ans,
+			Tier:        entity.Tier(prep.cachedHit.Tier),
+			BudgetUsage: entity.BudgetUsage{},
+		}, nil
+	}
+	if err := prep.budget.TakeModel(prep.runCtx); err != nil {
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", runIDFromContext(prep.runCtx), "unified_assistant", "answer", "bounded", StopReason(err), started, prep.budget.Usage(), slog.String("tier", string(prep.tier)))
 		return DiagnosticAnswer{}, err
 	}
-	answer, err := a.answerer.GenerateAnswer(runCtx, request)
-	answer.Route = string(request.Route)
-	answer.Progress = progress
-	reasons := legacy.NormalizeDegradeReasons(degradeReasons)
+	answer, err := a.answerer.GenerateAnswer(prep.runCtx, prep.request)
+	answer.Route = string(prep.request.Route)
+	answer.Progress = prep.progress
+	reasons := legacy.NormalizeDegradeReasons(prep.degradeReasons)
 	degraded := len(reasons) > 0
 	answer.Degraded = &degraded
 	answer.DegradeReasons = reasons
 	outcome := "ok"
 	if err != nil {
 		outcome = "error"
+	} else if prep.cachePlan.eligible && !degraded {
+		a.writeReplyCache(ctx, prep.cachePlan, answer.Text, answer.Model, answer.Citations)
 	}
-	usage := budget.Usage()
-	LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "answer", outcome, StopReason(err), started, usage, slog.String("tier", string(tier)), slog.String("route", string(request.Route)), slog.Int("evidence_count", len(request.Evidence)))
+	usage := prep.budget.Usage()
+	LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", runIDFromContext(prep.runCtx), "unified_assistant", "answer", outcome, StopReason(err), started, usage, slog.String("tier", string(prep.tier)), slog.String("route", string(prep.request.Route)), slog.Int("evidence_count", len(prep.request.Evidence)))
 	diag := DiagnosticAnswer{
 		Answer:      answer,
-		Tier:        tier,
-		SkillID:     skillID,
+		Tier:        prep.tier,
+		SkillID:     prep.skillID,
 		BudgetUsage: usage,
 	}
 	if diagnostic {
-		diag.EvidenceCount, diag.CitableEvidenceCount, diag.SourceCounts = summarizeRequestEvidence(request.Evidence)
+		diag.EvidenceCount, diag.CitableEvidenceCount, diag.SourceCounts = summarizeRequestEvidence(prep.request.Evidence)
 	}
 	return diag, err
 }
@@ -256,47 +376,107 @@ func isPublicCitableURL(raw string) bool {
 
 func (a *UnifiedAssistant) Stream(ctx context.Context, input legacy.AssistantInput) (legacy.AnswerStream, error) {
 	started := time.Now()
-	request, budget, runCtx, cancel, tier, _, progress, degradeReasons, err := a.prepare(ctx, input)
-	if err != nil {
-		if cancel != nil {
-			cancel()
+	if ruleName, blocked := DetectDirectPromptInjection(input.Message); blocked {
+		runID, idErr := a.newRunID()
+		if idErr != nil {
+			runID = "unavailable"
 		}
-		LogRunEvent(ctx, "assistant.run", "unavailable", "unified_assistant", "stream_prepare", "error", StopReason(err), started, entity.BudgetUsage{}, slog.String("error_class", ErrorClass(err)))
-		return nil, err
+		if !IsTelemetrySuppressed(ctx) {
+			slog.WarnContext(ctx, "assistant direct prompt injection blocked",
+				"event", "assistant.guardrail",
+				"run_id", runID,
+				"rule", ruleName,
+				"deep_search", input.DeepSearch,
+				"outcome", "blocked",
+				"static_refusal", true,
+			)
+		}
+		RecordGuardrailStaticRefusalWithMetrics(ctx, a.metrics, ruleName)
+		return newStaticReplayStream(
+			ctx,
+			a.metrics,
+			StaticPromptInjectionRefusal,
+			"guardrail_static",
+			string(legacy.RouteDirect),
+			string(entity.TierDirect),
+			"guardrail_refusal",
+			runID,
+			started,
+			nil,
+			false,
+		), nil
 	}
-	if err := budget.TakeModel(runCtx); err != nil {
-		LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "stream_answer", "bounded", StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)))
-		cancel()
-		return nil, err
-	}
-	stream, err := a.answerer.StreamAnswer(runCtx, request)
+
+	prep, err := a.prepare(ctx, input, false)
 	if err != nil {
-		LogRunEvent(ctx, "assistant.run", runIDFromContext(runCtx), "unified_assistant", "stream_answer", "error", StopReason(err), started, budget.Usage(), slog.String("tier", string(tier)))
-		cancel()
+		if prep.cancel != nil {
+			prep.cancel()
+		}
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", "unavailable", "unified_assistant", "stream_prepare", "error", StopReason(err), started, entity.BudgetUsage{}, slog.String("error_class", ErrorClass(err)))
 		return nil, err
 	}
-	reasons := legacy.NormalizeDegradeReasons(degradeReasons)
+	if prep.cachedHit != nil {
+		runID := runIDFromContext(prep.runCtx)
+		if prep.cancel != nil {
+			prep.cancel()
+		}
+		return newStaticReplayStream(
+			ctx,
+			a.metrics,
+			prep.cachedHit.Text,
+			prep.cachedHit.Model,
+			prep.cachedHit.Route,
+			prep.cachedHit.Tier,
+			"",
+			runID,
+			started,
+			prep.cachedHit.Citations,
+			true,
+		), nil
+	}
+	if err := prep.budget.TakeModel(prep.runCtx); err != nil {
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", runIDFromContext(prep.runCtx), "unified_assistant", "stream_answer", "bounded", StopReason(err), started, prep.budget.Usage(), slog.String("tier", string(prep.tier)))
+		prep.cancel()
+		return nil, err
+	}
+	stream, err := a.answerer.StreamAnswer(prep.runCtx, prep.request)
+	if err != nil {
+		LogRunEventWithMetrics(ctx, a.metrics, "assistant.run", runIDFromContext(prep.runCtx), "unified_assistant", "stream_answer", "error", StopReason(err), started, prep.budget.Usage(), slog.String("tier", string(prep.tier)))
+		prep.cancel()
+		return nil, err
+	}
+	reasons := legacy.NormalizeDegradeReasons(prep.degradeReasons)
+	degraded := len(reasons) > 0
+	var writePlan replyCachePlan
+	if prep.cachePlan.eligible && !degraded {
+		writePlan = prep.cachePlan
+	}
 	return &advancedStream{
 		AnswerStream:   stream,
 		ctx:            ctx,
-		route:          string(request.Route),
-		tier:           string(tier),
-		runID:          runIDFromContext(runCtx),
-		budget:         budget,
+		runCtx:         prep.runCtx,
+		metrics:        a.metrics,
+		route:          string(prep.request.Route),
+		tier:           string(prep.tier),
+		runID:          runIDFromContext(prep.runCtx),
+		budget:         prep.budget,
 		started:        started,
-		evidenceCount:  len(request.Evidence),
-		hasPlan:        request.Plan != "",
-		progress:       progress,
-		degraded:       len(reasons) > 0,
+		evidenceCount:  len(prep.request.Evidence),
+		hasPlan:        prep.request.Plan != "",
+		progress:       prep.progress,
+		degraded:       degraded,
 		degradeReasons: reasons,
-		cancel:         cancel,
+		cancel:         prep.cancel,
+		cachePlan:      writePlan,
+		cacheMaxBytes:  a.replyCacheCfg.MaxPayloadBytes,
+		onCacheWrite:   a.writeReplyCache,
 	}, nil
 }
 
-func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput) (legacy.AnswerRequest, *Budget, context.Context, context.CancelFunc, entity.Tier, string, []legacy.ProgressEvent, []string, error) {
+func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.AssistantInput, diagnostic bool) (preparedRun, error) {
 	runID, err := a.newRunID()
 	if err != nil {
-		return legacy.AnswerRequest{}, nil, nil, nil, "", "", nil, nil, err
+		return preparedRun{}, err
 	}
 	limit := a.config.Limit
 	if input.DeepSearch && a.deepSearch != nil {
@@ -304,31 +484,16 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	}
 	budget, err := NewBudget(limit)
 	if err != nil {
-		return legacy.AnswerRequest{}, nil, nil, nil, "", "", nil, nil, err
+		return preparedRun{}, err
 	}
 	runCtx, cancel := budget.Context(parent)
 	runCtx = context.WithValue(runCtx, runIDContextKey{}, runID)
 
-	// Layer 1 pre-flight guardrail: short-circuit overt direct prompt-injection /
-	// system-prompt-extraction attempts before Triage, DeepSearch, or any retrieval.
-	if ruleName, blocked := DetectDirectPromptInjection(input.Message); blocked {
-		if !IsTelemetrySuppressed(runCtx) {
-			slog.WarnContext(runCtx, "assistant direct prompt injection blocked",
-				"event", "assistant.guardrail",
-				"run_id", runID,
-				"rule", ruleName,
-				"deep_search", input.DeepSearch,
-				"outcome", "blocked",
-			)
-		}
-		request := legacy.AnswerRequest{
-			Message:      input.Message,
-			Context:      "",
-			ResponseMode: "guardrail_refusal",
-			Route:        legacy.RouteDirect,
-			Notes:        []string{"guardrail:direct_prompt_injection"},
-		}
-		return request, budget, runCtx, cancel, entity.TierDirect, "guardrail_refusal", nil, nil, nil
+	// Unconditionally propagate BypassCache to all downstream knowledge retrievers
+	// whenever input.BypassCache or diagnostic is true, independent of whether the
+	// reply cache itself is wired or enabled.
+	if diagnostic || input.BypassCache {
+		runCtx = legacy.WithCacheBypass(runCtx)
 	}
 
 	// Load explicit user profile before triage so constraints & region are available.
@@ -336,16 +501,91 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	if input.UserID > 0 {
 		if loaded, found, profileErr := a.profiles.LoadAssistantProfile(runCtx, input.UserID); profileErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, "", "", nil, nil, fmt.Errorf("load assistant profile: %w", profileErr)
+			return preparedRun{}, fmt.Errorf("load assistant profile: %w", profileErr)
 		} else if found {
 			profile = loaded
 		}
 	}
 
-	var working entity.WorkingState
+	var (
+		working         entity.WorkingState
+		workingStateErr error
+	)
 	if a.workingState != nil && input.SessionKey != "" {
-		if loadedState, stateErr := a.workingState.LoadWorkingState(runCtx, input.SessionKey); stateErr == nil {
+		loadedState, stateErr := a.workingState.LoadWorkingState(runCtx, input.SessionKey)
+		if stateErr == nil {
 			working = loadedState
+		} else {
+			workingStateErr = stateErr
+		}
+	}
+
+	// Pre-flight exact normalized reply cache lookup (after Layer 1 guardrail,
+	// profile load, and working-state load; before DeepSearch and Triage).
+	var preFlightCacheKey string
+	if a.replyCache != nil && a.replyCacheCfg.Enabled {
+		if diagnostic || input.BypassCache {
+			RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "bypass")
+		} else {
+			normMsg := NormalizeExactCacheKeyText(input.Message)
+			structurallyEligible := normMsg != "" &&
+				!input.DeepSearch &&
+				strings.TrimSpace(input.Context) == "" &&
+				!messageBlocksReplyCache(input.Message, a.currentTime()) &&
+				isNeutralProfile(profile) &&
+				workingStateErr == nil &&
+				isNeutralWorkingState(working)
+			if structurallyEligible {
+				var (
+					kbVer  string
+					verErr error
+				)
+				if a.replyCacheCfg.KBVersion == nil {
+					verErr = errors.New("kb version provider is not configured")
+				} else {
+					kbVer, verErr = a.replyCacheCfg.KBVersion(runCtx)
+				}
+				if verErr != nil || strings.TrimSpace(kbVer) == "" {
+					RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "error")
+					if !IsTelemetrySuppressed(runCtx) {
+						slog.WarnContext(runCtx, "assistant reply cache kb version failed; falling back to live",
+							"event", "assistant.cache.version",
+							"error_class", ErrorClass(verErr),
+						)
+					}
+				} else {
+					candidateKey := buildReplyCacheKey(normMsg, a.replyCacheCfg, kbVer)
+					raw, hit, getErr := a.replyCache.Get(runCtx, candidateKey)
+					if getErr != nil {
+						RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "error")
+						if !IsTelemetrySuppressed(runCtx) {
+							slog.WarnContext(runCtx, "assistant reply cache get failed; falling back to live",
+								"event", "assistant.cache.get",
+								"error_class", ErrorClass(getErr),
+							)
+						}
+					} else if hit {
+						if payload, ok := decodeReplyCachePayload(raw); ok {
+							RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "hit")
+							return preparedRun{
+								runCtx:    runCtx,
+								cancel:    cancel,
+								cachedHit: &payload,
+							}, nil
+						}
+						RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "error")
+						if !IsTelemetrySuppressed(runCtx) {
+							slog.WarnContext(runCtx, "assistant reply cache payload invalid; falling back to live",
+								"event", "assistant.cache.decode",
+							)
+						}
+						preFlightCacheKey = candidateKey
+					} else {
+						RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "miss")
+						preFlightCacheKey = candidateKey
+					}
+				}
+			}
 		}
 	}
 
@@ -401,7 +641,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		dsOutcome, dsErr := a.deepSearch.Execute(runCtx, input.Message, input.Context, eff, input.UserID, budget, evidenceStore, emitProgress)
 		if dsErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, entity.TierDeepSearch, "research_guide", nil, nil, dsErr
+			return preparedRun{}, dsErr
 		}
 		request.Notes = append(request.Notes, dsOutcome.Notes...)
 		cappedEvidence := capDeepSearchEvidence(dsOutcome.Evidence, messagePrefersRecent(input.Message), a.currentTime())
@@ -416,7 +656,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 				Score:       ev.Score,
 			})
 		}
-		RecordAssistantEventContext(runCtx, "assistant.deep_search", "deep_search", "multi_round", "ok", "complete", string(entity.TierDeepSearch), "research_guide", dsStarted)
+		RecordAssistantEventWithMetrics(runCtx, a.metrics, "assistant.deep_search", "deep_search", "multi_round", "ok", "complete", string(entity.TierDeepSearch), "research_guide", dsStarted)
 		progressMu.Lock()
 		finalProgress := append([]legacy.ProgressEvent(nil), progressLog...)
 		progressMu.Unlock()
@@ -424,7 +664,16 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		if dsOutcome.Degraded && len(dsReasons) == 0 {
 			dsReasons = []string{legacy.DegradeReasonDeepSearchFallback}
 		}
-		return request, budget, runCtx, cancel, entity.TierDeepSearch, "research_guide", finalProgress, dsReasons, nil
+		return preparedRun{
+			request:        request,
+			budget:         budget,
+			runCtx:         runCtx,
+			cancel:         cancel,
+			tier:           entity.TierDeepSearch,
+			skillID:        "research_guide",
+			progress:       finalProgress,
+			degradeReasons: dsReasons,
+		}, nil
 	}
 
 	allSources := map[entity.QuerySource]bool{
@@ -444,7 +693,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	decision, fallbackReason, err := a.triage.Triage(runCtx, input.Message, input.Context, working, allSources, allModes, a.config.WebEnabled, budget)
 	if err != nil {
 		cancel()
-		return legacy.AnswerRequest{}, nil, nil, nil, "", "", nil, nil, fmt.Errorf("triage: %w", err)
+		return preparedRun{}, fmt.Errorf("triage: %w", err)
 	}
 	var degradeReasons []string
 	if !IsTelemetrySuppressed(runCtx) {
@@ -458,10 +707,10 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		)
 	}
 	if fallbackReason != "" {
-		RecordAssistantFallbackContext(runCtx, "triage", fallbackReason)
+		RecordAssistantFallbackWithMetrics(runCtx, a.metrics, "triage", fallbackReason)
 		degradeReasons = append(degradeReasons, legacy.DegradeReasonTriageFallback)
 	}
-	RecordAssistantEventContext(runCtx, "assistant.triage", "triage", "route", "ok", "complete", string(decision.Tier), decision.SkillID, triageStarted)
+	RecordAssistantEventWithMetrics(runCtx, a.metrics, "assistant.triage", "triage", "route", "ok", "complete", string(decision.Tier), decision.SkillID, triageStarted)
 
 	eff := entity.MergeEffectiveConstraints(
 		decision.ConstraintOverrides,
@@ -494,7 +743,27 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 
 	// Tier 0: Direct chat or clarification.
 	if decision.Tier == entity.TierDirect {
-		return request, budget, runCtx, cancel, decision.Tier, decision.SkillID, nil, legacy.NormalizeDegradeReasons(degradeReasons), nil
+		normReasons := legacy.NormalizeDegradeReasons(degradeReasons)
+		var plan replyCachePlan
+		if preFlightCacheKey != "" && len(normReasons) == 0 && decision.SkillID != "guardrail_refusal" {
+			plan = replyCachePlan{
+				key:      preFlightCacheKey,
+				eligible: true,
+				ttl:      a.replyCacheCfg.TTL,
+				route:    string(request.Route),
+				tier:     string(decision.Tier),
+			}
+		}
+		return preparedRun{
+			request:        request,
+			budget:         budget,
+			runCtx:         runCtx,
+			cancel:         cancel,
+			tier:           decision.Tier,
+			skillID:        decision.SkillID,
+			degradeReasons: normReasons,
+			cachePlan:      plan,
+		}, nil
 	}
 
 	evidenceStore := NewEvidenceStore()
@@ -540,7 +809,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		updatedWorking, catNotes, catEvidence, catErr := a.handleCatalogFact(runCtx, decision, input.Message, eff, input.UserID, working, budget, evidenceStore)
 		if catErr != nil {
 			cancel()
-			return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, decision.SkillID, nil, nil, catErr
+			return preparedRun{}, catErr
 		}
 		if a.workingState != nil && input.SessionKey != "" {
 			_ = a.workingState.SaveWorkingState(runCtx, input.SessionKey, updatedWorking)
@@ -555,10 +824,20 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		})
 		request.Notes = append(request.Notes, catNotes...)
 		request.Evidence = append(request.Evidence, catEvidence...)
-		return request, budget, runCtx, cancel, decision.Tier, decision.SkillID, snapshotProgress(), legacy.NormalizeDegradeReasons(degradeReasons), nil
+		return preparedRun{
+			request:        request,
+			budget:         budget,
+			runCtx:         runCtx,
+			cancel:         cancel,
+			tier:           decision.Tier,
+			skillID:        decision.SkillID,
+			progress:       snapshotProgress(),
+			degradeReasons: legacy.NormalizeDegradeReasons(degradeReasons),
+		}, nil
 	}
 
 	// Tier 2 & Tier 3: Parallel multi-source retrieval.
+	executedUnits := append([]entity.QueryUnit(nil), decision.Units...)
 	var queryLabels []string
 	for _, u := range decision.Units {
 		if q := strings.TrimSpace(u.Text); q != "" {
@@ -584,9 +863,9 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 	outcome, err := a.retriever.Execute(runCtx, decision.Units, eff, input.UserID, budget, evidenceStore)
 	if err != nil {
 		cancel()
-		return legacy.AnswerRequest{}, nil, nil, nil, decision.Tier, decision.SkillID, nil, nil, err
+		return preparedRun{}, err
 	}
-	preferRecent := unitsPreferRecent(decision.Units)
+	preferRecent := unitsPreferRecent(executedUnits)
 	// If local sources yielded zero evidence on a research query and web search is enabled
 	// but was not queried yet, automatically broaden once to web search so valid questions
 	// about games outside the local catalog/KB still get grounded answers.
@@ -608,6 +887,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			Sources:   []entity.QuerySource{entity.SourceWeb},
 			Freshness: fallbackFreshness,
 		}
+		executedUnits = append(executedUnits, webUnit)
 		if webOut, webErr := a.retriever.Execute(runCtx, []entity.QueryUnit{webUnit}, eff, input.UserID, budget, evidenceStore); webErr == nil && len(webOut.Evidence) > 0 {
 			outcome.AllSourcesFailed = false
 			outcome = mergeRetrievalOutcomes(outcome, webOut, collectRequiredFacets(decision.Units))
@@ -658,10 +938,19 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		Title:  fmt.Sprintf("多源并行检索完成（命中 %d 条资料）", len(outcome.Evidence)),
 	})
 	if outcome.AllSourcesFailed {
-		RecordAssistantFallbackContext(runCtx, "retrieval", "all_sources_failed")
+		RecordAssistantFallbackWithMetrics(runCtx, a.metrics, "retrieval", "all_sources_failed")
 		degradeReasons = append(degradeReasons, legacy.DegradeReasonRetrievalAllFailed)
 		request.Notes = append(request.Notes, ResearchEvidenceUnavailableNote)
-		return request, budget, runCtx, cancel, decision.Tier, decision.SkillID, snapshotProgress(), legacy.NormalizeDegradeReasons(degradeReasons), nil
+		return preparedRun{
+			request:        request,
+			budget:         budget,
+			runCtx:         runCtx,
+			cancel:         cancel,
+			tier:           decision.Tier,
+			skillID:        decision.SkillID,
+			progress:       snapshotProgress(),
+			degradeReasons: legacy.NormalizeDegradeReasons(degradeReasons),
+		}, nil
 	}
 	if len(outcome.MissingFacets) > 0 && a.replan != nil {
 		replanStarted := time.Now()
@@ -690,12 +979,14 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		if replanErr != nil || (replanReason != "" && replanReason != "no_missing_facets") {
 			degradeReasons = append(degradeReasons, legacy.DegradeReasonReplanFallback)
 			if replanReason != "" {
-				RecordAssistantFallbackContext(runCtx, "replan", replanReason)
+				RecordAssistantFallbackWithMetrics(runCtx, a.metrics, "replan", replanReason)
 			} else {
-				RecordAssistantFallbackContext(runCtx, "replan", ErrorClass(replanErr))
+				RecordAssistantFallbackWithMetrics(runCtx, a.metrics, "replan", ErrorClass(replanErr))
 			}
 		}
 		if replanErr == nil && len(replanUnits) > 0 {
+			executedUnits = append(executedUnits, replanUnits...)
+			preferRecent = unitsPreferRecent(executedUnits)
 			retryOutcome, retryErr := a.retriever.Execute(runCtx, replanUnits, eff, input.UserID, budget, evidenceStore)
 			if retryErr == nil {
 				outcome = mergeRetrievalOutcomes(outcome, retryOutcome, collectRequiredFacets(decision.Units))
@@ -712,7 +1003,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 					"outcome", "ok",
 				)
 			}
-			RecordAssistantEventContext(runCtx, "assistant.replan", "replan", "corrective", "ok", "complete", string(decision.Tier), decision.SkillID, replanStarted)
+			RecordAssistantEventWithMetrics(runCtx, a.metrics, "assistant.replan", "replan", "corrective", "ok", "complete", string(decision.Tier), decision.SkillID, replanStarted)
 		}
 		emitProgress(legacy.ProgressEvent{
 			StepID: "r2-replan",
@@ -724,7 +1015,7 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		})
 	}
 	if outcome.Partial || len(outcome.SourceErrors) > 0 {
-		RecordAssistantFallbackContext(runCtx, "retrieval", "partial_source")
+		RecordAssistantFallbackWithMetrics(runCtx, a.metrics, "retrieval", "partial_source")
 		degradeReasons = append(degradeReasons, legacy.DegradeReasonRetrievalPartial)
 		request.Notes = append(request.Notes, FormatSourceDegradationNotes(outcome.SourceErrors)...)
 	}
@@ -839,7 +1130,43 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		Title:  fmt.Sprintf("检索完成，正在综合 %d 条资料撰写回答", len(request.Evidence)),
 	})
 
-	return request, budget, runCtx, cancel, decision.Tier, decision.SkillID, snapshotProgress(), legacy.NormalizeDegradeReasons(degradeReasons), nil
+	normReasons := legacy.NormalizeDegradeReasons(degradeReasons)
+	var plan replyCachePlan
+	if preFlightCacheKey != "" &&
+		decision.Tier == entity.TierResearch &&
+		len(normReasons) == 0 &&
+		!outcome.WebDegraded &&
+		!outcome.KnowledgeDegraded &&
+		!unitsPreferRecent(executedUnits) &&
+		len(outcome.MissingFacets) == 0 &&
+		len(outcome.Evidence) > 0 &&
+		!unitsIncludeAnySource(executedUnits, entity.SourceCatalog, entity.SourceForum) &&
+		!evidenceHasAnySource(outcome.Evidence, "catalog", "forum") &&
+		len(outcome.CatalogGames) == 0 {
+		ttl := a.replyCacheCfg.TTL
+		if unitsIncludeAnySource(executedUnits, entity.SourceWeb) || evidenceHasAnySource(outcome.Evidence, "web") {
+			ttl = a.replyCacheCfg.WebTTL
+		}
+		plan = replyCachePlan{
+			key:      preFlightCacheKey,
+			eligible: true,
+			ttl:      ttl,
+			route:    string(request.Route),
+			tier:     string(decision.Tier),
+		}
+	}
+
+	return preparedRun{
+		request:        request,
+		budget:         budget,
+		runCtx:         runCtx,
+		cancel:         cancel,
+		tier:           decision.Tier,
+		skillID:        decision.SkillID,
+		progress:       snapshotProgress(),
+		degradeReasons: normReasons,
+		cachePlan:      plan,
+	}, nil
 }
 
 func hasNonCatalogEvidence(items []entity.Evidence) bool {
@@ -1255,6 +1582,7 @@ func mergeRetrievalOutcomes(base, retry RetrievalOutcome, requiredFacets []strin
 		merged.Partial = true
 	}
 	merged.WebDegraded = base.WebDegraded || retry.WebDegraded
+	merged.KnowledgeDegraded = base.KnowledgeDegraded || retry.KnowledgeDegraded
 	_, merged.MissingFacets = EvaluateFacetCoverage(requiredFacets, merged.Evidence)
 	return merged
 }
@@ -1461,6 +1789,8 @@ func runIDFromContext(ctx context.Context) string {
 type advancedStream struct {
 	legacy.AnswerStream
 	ctx            context.Context
+	runCtx         context.Context
+	metrics        *platformmetrics.Registry
 	route, runID   string
 	tier           string
 	budget         *Budget
@@ -1472,6 +1802,13 @@ type advancedStream struct {
 	degraded       bool
 	degradeReasons []string
 	cancel         context.CancelFunc
+	mu             sync.Mutex
+	closed         bool
+	cachePlan      replyCachePlan
+	cacheMaxBytes  int
+	cacheBuf       bytes.Buffer
+	cacheOverflow  bool
+	onCacheWrite   func(ctx context.Context, plan replyCachePlan, text, model string, citations []legacy.Citation)
 	ttftOnce       sync.Once
 	closeOnce      sync.Once
 	finishOnce     sync.Once
@@ -1505,8 +1842,24 @@ func (s *advancedStream) Recv() (string, error) {
 			if metricRoute == "" {
 				metricRoute = s.route
 			}
-			RecordAssistantTTFT(metricRoute, elapsed)
+			RecordAssistantTTFTWithMetrics(s.ctx, s.metrics, metricRoute, elapsed)
 		})
+		if s.cachePlan.eligible {
+			s.mu.Lock()
+			if !s.closed && !s.cacheOverflow {
+				maxBytes := s.cacheMaxBytes
+				if maxBytes <= 0 || maxBytes > MaxReplyCachePayloadBytes {
+					maxBytes = MaxReplyCachePayloadBytes
+				}
+				if s.cacheBuf.Len()+len(chunk) > maxBytes {
+					s.cacheOverflow = true
+					s.cacheBuf.Reset()
+				} else {
+					s.cacheBuf.WriteString(chunk)
+				}
+			}
+			s.mu.Unlock()
+		}
 	}
 	if err != nil {
 		s.closeWithError(err)
@@ -1515,19 +1868,40 @@ func (s *advancedStream) Recv() (string, error) {
 }
 
 func (s *advancedStream) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.cacheBuf.Reset()
+	s.mu.Unlock()
 	s.closeOnce.Do(s.AnswerStream.Close)
 	s.closeWithError(context.Canceled)
 }
 
 func (s *advancedStream) closeWithError(err error) {
 	s.finishOnce.Do(func() {
+		if errors.Is(err, io.EOF) && s.cachePlan.eligible && s.onCacheWrite != nil {
+			s.mu.Lock()
+			closed := s.closed
+			overflow := s.cacheOverflow
+			var text string
+			if !closed && !overflow {
+				text = s.cacheBuf.String()
+			}
+			s.cacheBuf.Reset()
+			s.mu.Unlock()
+
+			parentOK := s.ctx == nil || s.ctx.Err() == nil
+			runOK := s.runCtx == nil || s.runCtx.Err() == nil
+			if !closed && !overflow && parentOK && runOK && text != "" {
+				s.onCacheWrite(s.ctx, s.cachePlan, text, s.Model(), s.Citations())
+			}
+		}
 		outcome := "ok"
 		stopReason := "complete"
 		errorClass := "none"
 		if err != nil && !errors.Is(err, io.EOF) {
 			outcome, stopReason, errorClass = "error", StopReason(err), ErrorClass(err)
 		}
-		LogRunEvent(s.ctx, "assistant.run", s.runID, "unified_assistant", "stream_answer", outcome, stopReason, s.started, s.budget.Usage(), slog.String("error_class", errorClass), slog.String("tier", s.tier), slog.String("route", s.route), slog.Int64("ttft_ms", s.ttftMS), slog.Int("evidence_count", s.evidenceCount), slog.Bool("has_plan", s.hasPlan))
+		LogRunEventWithMetrics(s.ctx, s.metrics, "assistant.run", s.runID, "unified_assistant", "stream_answer", outcome, stopReason, s.started, s.budget.Usage(), slog.String("error_class", errorClass), slog.String("tier", s.tier), slog.String("route", s.route), slog.Int64("ttft_ms", s.ttftMS), slog.Int("evidence_count", s.evidenceCount), slog.Bool("has_plan", s.hasPlan))
 		s.cancel()
 	})
 }

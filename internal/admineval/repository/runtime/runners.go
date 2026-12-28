@@ -161,11 +161,12 @@ func (r *KnowledgeRunner) SearchKnowledge(ctx context.Context, query, mode, game
 		return admineval.KBSearchOutput{}, entity.ErrUnavailable
 	}
 	res, err := r.service.Search(ctx, knowledgeentity.SearchInput{
-		Query:      query,
-		Mode:       knowledgeentity.Mode(mode),
-		GameCode:   gameCode,
-		RegionCode: regionCode,
-		Limit:      limit,
+		Query:       query,
+		Mode:        knowledgeentity.Mode(mode),
+		GameCode:    gameCode,
+		RegionCode:  regionCode,
+		Limit:       limit,
+		BypassCache: true,
 	})
 	if err != nil {
 		return admineval.KBSearchOutput{}, err

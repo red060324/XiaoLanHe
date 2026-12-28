@@ -48,6 +48,7 @@ import (
 	flashsale "github.com/red060324/XiaoLanHe/internal/flashsale/usecase"
 	knowledgeentry "github.com/red060324/XiaoLanHe/internal/knowledge/entry"
 	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
+	knowledgeredis "github.com/red060324/XiaoLanHe/internal/knowledge/repository/redis"
 	knowledgewebfetch "github.com/red060324/XiaoLanHe/internal/knowledge/repository/webfetch"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	orderentry "github.com/red060324/XiaoLanHe/internal/order/entry"
@@ -193,7 +194,11 @@ func main() {
 		os.Exit(1)
 	}
 	assistantProfileStore := assistantredis.NewCachedProfileStore(assistantRedis, stores.Profile)
-	builtKnowledge, clientErr := knowledgefactory.Build(cfg.AdvancedAI, stores.KnowledgeTruth)
+	builtKnowledge, clientErr := knowledgefactory.BuildWithOptions(
+		cfg.AdvancedAI,
+		stores.KnowledgeTruth,
+		buildKnowledgeCacheOptions(cfg.Cache, redisConnection, cfg.Redis.KeyPrefix),
+	)
 	if clientErr != nil {
 		slog.Error("configure knowledge provider", "provider", cfg.AdvancedAI.ActiveKnowledgeProvider(), "outcome", "invalid_configuration")
 		os.Exit(1)
@@ -383,6 +388,21 @@ func main() {
 	if tavilyFallbackChain != nil {
 		unifiedAssistant.WithFallbackWebFetcher(assistantagent.NewWebPageFetchAdapter(tavilyFallbackChain))
 	}
+	if cfg.Cache.AssistantReplyEnabled {
+		unifiedAssistant.WithReplyCache(
+			assistantredis.NewReplyCache(redisConnection, cfg.Redis.KeyPrefix),
+			assistantuc.ReplyCacheConfig{
+				Enabled:      true,
+				TTL:          cfg.Cache.AssistantReplyTTL,
+				WebTTL:       cfg.Cache.EffectiveAssistantWebReplyTTL(),
+				Model:        cfg.AIModel,
+				FastModel:    structuredModelName,
+				PromptDigest: assistantuc.PromptFingerprint(cfg.DirectPrompt, cfg.SynthesisPrompt),
+				WebEnabled:   cfg.SearchEnabled,
+				KBVersion:    builtKnowledge.KBVersion,
+			},
+		)
+	}
 	chatService := usecase.NewChat(stores.Conversation, unifiedAssistant).
 		WithTitleGenerator(assistantagent.NewTitleNode(structuredChatModel))
 	memory, memoryErr := assistantuc.NewMemoryService(
@@ -569,4 +589,19 @@ func crawlerImplsInclude(impls []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// buildKnowledgeCacheOptions decouples Redis SearchCache (which also provides
+// {prefix}:kb:gen for hybrid kb_version invalidation) from SearchCacheEnabled so
+// reply cache and KB search cache can be toggled independently, while disabling
+// both guarantees zero Redis cache operations.
+func buildKnowledgeCacheOptions(cfg config.CacheConfig, redisConn *redisclient.Client, keyPrefix string) knowledgefactory.BuildOptions {
+	if redisConn == nil || (!cfg.KBSearchEnabled && !cfg.AssistantReplyEnabled) {
+		return knowledgefactory.BuildOptions{}
+	}
+	return knowledgefactory.BuildOptions{
+		SearchCache:        knowledgeredis.NewSearchCache(redisConn, keyPrefix),
+		SearchCacheEnabled: cfg.KBSearchEnabled,
+		SearchCacheTTL:     cfg.KBSearchTTL,
+	}
 }

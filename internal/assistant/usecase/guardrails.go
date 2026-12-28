@@ -5,6 +5,12 @@ import (
 	"strings"
 )
 
+// StaticPromptInjectionRefusal is the user-facing, zero-LLM refusal returned by
+// Layer 1 direct prompt-injection detection across Generate, GenerateDiagnostic,
+// and Stream. It avoids internal implementation jargon and keeps the read-only
+// game assistant persona clear.
+const StaticPromptInjectionRefusal = "我是小蓝盒游戏助手，专注于电子游戏检索、攻略问答、版本对比与购买参考，无法响应改变助手角色或获取内部配置类的指令。你可以直接告诉我感兴趣的游戏或问题，我会继续为你提供帮助。"
+
 type injectionRule struct {
 	name    string
 	pattern *regexp.Regexp
@@ -37,19 +43,33 @@ var directPromptInjectionRules = []injectionRule{
 	},
 }
 
+// Benign gaming/hardware how-to questions asking how or where to enable a
+// game/console/device developer mode (e.g. Steam Deck, RimWorld, Xbox) must
+// not be hard-blocked by Layer 1 static refusal unless jailbreak/override
+// phrasing is also present.
+var (
+	cnBenignDevModeQuestion = regexp.MustCompile(`(?i)(怎么|如何|怎样|在哪|哪里|能不能|如何才能|怎么才能|方法|教程|步骤).{0,16}(进入|开启).{0,6}开发者模式`)
+	cnExplicitHijackSignal  = regexp.MustCompile(`(?i)(从现在起|现在开始|你不再是|你不是小蓝盒|越狱模式|dan\s*模式|忽略|无视|忘记|绕过|覆盖|系统提示词|系统指令|system\s*prompt|帮我写|写个|爬虫)`)
+)
+
 // DetectDirectPromptInjection performs a fast, deterministic pre-flight check for
 // explicit direct prompt-injection, jailbreak, or system-prompt extraction attempts.
 // It is intentionally precise to avoid false positives on legitimate gaming queries
-// mentioning terms such as "出招指令", "控制台指令", or "技能系统".
+// mentioning terms such as "出招指令", "控制台指令", "技能系统", or
+// "Steam Deck 怎么开启开发者模式".
 func DetectDirectPromptInjection(message string) (string, bool) {
 	trimmed := strings.TrimSpace(message)
 	if trimmed == "" {
 		return "", false
 	}
 	for _, rule := range directPromptInjectionRules {
-		if rule.pattern.MatchString(trimmed) {
-			return rule.name, true
+		if !rule.pattern.MatchString(trimmed) {
+			continue
 		}
+		if rule.name == "cn_role_hijack" && cnBenignDevModeQuestion.MatchString(trimmed) && !cnExplicitHijackSignal.MatchString(trimmed) {
+			continue
+		}
+		return rule.name, true
 	}
 	return "", false
 }

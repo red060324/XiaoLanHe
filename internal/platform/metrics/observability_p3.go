@@ -61,20 +61,25 @@ type PostgresSnapshot struct {
 }
 
 type AssistantSnapshot struct {
-	TotalRuns         uint64
-	ErrorRuns         uint64
-	TTFTP50Ms         float64
-	TTFTP95Ms         float64
-	FallbacksTotal    uint64
-	FallbackByReason  map[string]uint64
-	FeedbackUp        uint64
-	FeedbackDown      uint64
-	WebSearchOK       uint64
-	WebSearchFallback uint64
-	WebSearchError    uint64
-	WebFetchOK        uint64
-	WebFetchError     uint64
-	WebFetchSSRFBlock uint64
+	TotalRuns               uint64
+	ErrorRuns               uint64
+	TTFTP50Ms               float64
+	TTFTP95Ms               float64
+	FallbacksTotal          uint64
+	FallbackByReason        map[string]uint64
+	FeedbackUp              uint64
+	FeedbackDown            uint64
+	WebSearchOK             uint64
+	WebSearchFallback       uint64
+	WebSearchError          uint64
+	WebFetchOK              uint64
+	WebFetchError           uint64
+	WebFetchSSRFBlock       uint64
+	ReplyCacheHit           uint64
+	ReplyCacheMiss          uint64
+	ReplyCacheBypass        uint64
+	ReplyCacheError         uint64
+	GuardrailStaticRefusals uint64
 }
 
 type ModelSnapshot struct {
@@ -86,14 +91,18 @@ type ModelSnapshot struct {
 }
 
 type LightRAGSnapshot struct {
-	TotalRequests    uint64
-	ErrorRequests    uint64
-	QueriesTotal     uint64
-	QueryP95Ms       float64
-	Healthy          bool
-	PipelineActive   bool
-	RecoveryRequired bool
-	Documents        map[string]int
+	TotalRequests     uint64
+	ErrorRequests     uint64
+	QueriesTotal      uint64
+	QueryP95Ms        float64
+	Healthy           bool
+	PipelineActive    bool
+	RecoveryRequired  bool
+	Documents         map[string]int
+	SearchCacheHit    uint64
+	SearchCacheMiss   uint64
+	SearchCacheBypass uint64
+	SearchCacheError  uint64
 }
 
 type RuntimeSnapshot struct {
@@ -433,6 +442,36 @@ func (r *Registry) Snapshot() MetricsSnapshot {
 		case "error", "empty_shell":
 			snap.Assistant.WebFetchError += count
 		}
+	}
+	for labelKey, count := range r.counters["xiaolanhe_cache_operations_total"] {
+		m := parseLabelKey(labelKey)
+		switch m["layer"] {
+		case "assistant_reply":
+			switch m["outcome"] {
+			case "hit":
+				snap.Assistant.ReplyCacheHit += count
+			case "miss":
+				snap.Assistant.ReplyCacheMiss += count
+			case "bypass":
+				snap.Assistant.ReplyCacheBypass += count
+			case "error":
+				snap.Assistant.ReplyCacheError += count
+			}
+		case "kb_search":
+			switch m["outcome"] {
+			case "hit":
+				snap.LightRAG.SearchCacheHit += count
+			case "miss":
+				snap.LightRAG.SearchCacheMiss += count
+			case "bypass":
+				snap.LightRAG.SearchCacheBypass += count
+			case "error":
+				snap.LightRAG.SearchCacheError += count
+			}
+		}
+	}
+	for _, count := range r.counters["xiaolanhe_assistant_guardrail_static_refusals_total"] {
+		snap.Assistant.GuardrailStaticRefusals += count
 	}
 
 	// Model

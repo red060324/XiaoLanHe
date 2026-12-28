@@ -24,6 +24,14 @@ type KnowledgeRetriever interface {
 	SearchEvidence(context.Context, string, string, string, string, int) ([]legacy.Evidence, error)
 }
 
+// DegradedKnowledgeRetriever is an optional narrow extension implemented by
+// SearchAdapter so ParallelRetriever can propagate implicit Graphiti degradation
+// (PG fallback, Rerank degradation, source resolution or group listing errors)
+// to prevent writing degraded answers into the shared reply cache.
+type DegradedKnowledgeRetriever interface {
+	SearchEvidenceWithMeta(ctx context.Context, query, gameCode, regionCode, mode string, limit int) ([]legacy.Evidence, bool, error)
+}
+
 type ForumRetriever interface {
 	SearchForum(context.Context, string, int) ([]legacy.Evidence, error)
 }
@@ -86,15 +94,16 @@ func NewParallelRetriever(
 }
 
 type RetrievalOutcome struct {
-	Evidence         []entity.Evidence
-	CatalogGames     []catalogentity.Game
-	EvidenceBySlug   map[string]string
-	CoveredFacets    []string
-	MissingFacets    []string
-	SourceErrors     map[string]string
-	Partial          bool
-	AllSourcesFailed bool
-	WebDegraded      bool
+	Evidence          []entity.Evidence
+	CatalogGames      []catalogentity.Game
+	EvidenceBySlug    map[string]string
+	CoveredFacets     []string
+	MissingFacets     []string
+	SourceErrors      map[string]string
+	Partial           bool
+	AllSourcesFailed  bool
+	WebDegraded       bool
+	KnowledgeDegraded bool
 }
 
 func (r *ParallelRetriever) Execute(
@@ -126,17 +135,18 @@ func (r *ParallelRetriever) Execute(
 	}
 
 	var (
-		mu             sync.Mutex
-		wg             sync.WaitGroup
-		evidence       []entity.Evidence
-		catalogGames   []catalogentity.Game
-		seenGames      = map[string]bool{}
-		seenEvidence   = map[string]bool{}
-		evidenceBySlug = map[string]string{}
-		sourceErrors   = map[string]string{}
-		successCount   int
-		failCount      int
-		webDegraded    bool
+		mu                sync.Mutex
+		wg                sync.WaitGroup
+		evidence          []entity.Evidence
+		catalogGames      []catalogentity.Game
+		seenGames         = map[string]bool{}
+		seenEvidence      = map[string]bool{}
+		evidenceBySlug    = map[string]string{}
+		sourceErrors      = map[string]string{}
+		successCount      int
+		failCount         int
+		webDegraded       bool
+		knowledgeDegraded bool
 	)
 
 	addEvidence := func(item entity.Evidence, gameSlug string) {
@@ -222,13 +232,25 @@ func (r *ParallelRetriever) Execute(
 				if mode == "" {
 					mode = string(entity.LightRAGMix)
 				}
-				items, err := r.knowledge.SearchEvidence(tCtx, cur.unit.Text, cur.unit.Filters.GameCode, region, mode, 5)
+				var (
+					items  []legacy.Evidence
+					kbDegr bool
+					err    error
+				)
+				if dkr, ok := r.knowledge.(DegradedKnowledgeRetriever); ok {
+					items, kbDegr, err = dkr.SearchEvidenceWithMeta(tCtx, cur.unit.Text, cur.unit.Filters.GameCode, region, mode, 5)
+				} else {
+					items, err = r.knowledge.SearchEvidence(tCtx, cur.unit.Text, cur.unit.Filters.GameCode, region, mode, 5)
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil {
 					failCount++
 					sourceErrors["lightrag"] = classifySourceErr(err)
 					return
+				}
+				if kbDegr {
+					knowledgeDegraded = true
 				}
 				successCount++
 				for _, item := range items {
@@ -320,15 +342,16 @@ func (r *ParallelRetriever) Execute(
 	covered, missing := EvaluateFacetCoverage(required, evidence)
 
 	return RetrievalOutcome{
-		Evidence:         evidence,
-		CatalogGames:     catalogGames,
-		EvidenceBySlug:   evidenceBySlug,
-		CoveredFacets:    covered,
-		MissingFacets:    missing,
-		SourceErrors:     sourceErrors,
-		Partial:          failCount > 0 && successCount > 0,
-		AllSourcesFailed: failCount > 0 && successCount == 0,
-		WebDegraded:      webDegraded,
+		Evidence:          evidence,
+		CatalogGames:      catalogGames,
+		EvidenceBySlug:    evidenceBySlug,
+		CoveredFacets:     covered,
+		MissingFacets:     missing,
+		SourceErrors:      sourceErrors,
+		Partial:           failCount > 0 && successCount > 0,
+		AllSourcesFailed:  failCount > 0 && successCount == 0,
+		WebDegraded:       webDegraded,
+		KnowledgeDegraded: knowledgeDegraded,
 	}, nil
 }
 
