@@ -38,35 +38,84 @@ def _get_attr(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
-def _round_robin_by_source(items: Sequence[Dict[str, Any]], cap: int) -> List[Dict[str, Any]]:
-    """Select up to cap items cycling through distinct source_keys before repeating."""
+def _select_pg_candidates(items: Sequence[Dict[str, Any]], cap: int) -> List[Dict[str, Any]]:
+    """Select up to cap PG candidates with a 1-per-source floor while preserving input order.
+
+    Pass 1 guarantees at least one item per distinct source_key (protecting non-pre-diversified
+    multi-document callers); Pass 2 fills remaining slots in original relevance order. Selected
+    items are returned in ascending original index order so PG pre-diversified rankings and RRF
+    fallback scores are not distorted.
+    """
     if cap <= 0 or not items:
         return []
-    buckets: List[Tuple[str, List[Dict[str, Any]]]] = []
-    bucket_idx: Dict[str, int] = {}
+    selected_indices: List[int] = []
+    picked = set()
+    seen_sources = set()
+
     for idx, item in enumerate(items):
+        if len(selected_indices) >= cap:
+            break
         sk = str(item.get("source_key") or "").strip()
         key = sk if sk else f"__nosrc_{idx}"
-        pos = bucket_idx.get(key)
-        if pos is None:
-            bucket_idx[key] = len(buckets)
-            buckets.append((key, [item]))
-        else:
-            buckets[pos][1].append(item)
+        if key in seen_sources:
+            continue
+        seen_sources.add(key)
+        selected_indices.append(idx)
+        picked.add(idx)
+
+    for idx in range(len(items)):
+        if len(selected_indices) >= cap:
+            break
+        if idx not in picked:
+            selected_indices.append(idx)
+            picked.add(idx)
+
+    selected_indices.sort()
+    return [items[i] for i in selected_indices]
+
+
+def _is_grounded_graph(item: Dict[str, Any]) -> bool:
+    """Report whether a graph candidate carries provenance that can backfill a managed SourceKey."""
+    if str(item.get("source_key") or "").strip():
+        return True
+    if str(item.get("episode_uuid") or "").strip():
+        return True
+    ep_uuids = item.get("episode_uuids")
+    if isinstance(ep_uuids, (list, tuple)):
+        return any(str(x).strip() for x in ep_uuids)
+    return False
+
+
+def _select_prioritized_graphs(graphs: Sequence[Dict[str, Any]], cap: int) -> List[Dict[str, Any]]:
+    """Select up to cap graph items, prioritizing score-gated grounded facts before unkeyed entities.
+
+    Uses a relative threshold (0.35 * graph_top) so it stays valid across both reranker [0..1]
+    scores and deterministic RRF fallback (~0.010..0.016) scores.
+    """
+    if cap <= 0 or not graphs:
+        return []
+    ordered = sorted(graphs, key=lambda x: float(x.get("score", 0.0) or 0.0), reverse=True)
+    graph_top = float(ordered[0].get("score", 0.0) or 0.0)
+    grounded_floor = graph_top * 0.35 if graph_top > 0 else 0.0
 
     selected: List[Dict[str, Any]] = []
-    round_num = 0
-    while len(selected) < cap:
-        progressed = False
-        for _, bucket in buckets:
-            if round_num < len(bucket):
-                selected.append(bucket[round_num])
-                progressed = True
-                if len(selected) >= cap:
-                    break
-        if not progressed:
+    picked_ids = set()
+
+    for item in ordered:
+        if len(selected) >= cap:
             break
-        round_num += 1
+        score = float(item.get("score", 0.0) or 0.0)
+        if _is_grounded_graph(item) and score >= grounded_floor:
+            selected.append(item)
+            picked_ids.add(id(item))
+
+    for item in ordered:
+        if len(selected) >= cap:
+            break
+        if id(item) not in picked_ids:
+            selected.append(item)
+            picked_ids.add(id(item))
+
     return selected
 
 
@@ -122,7 +171,10 @@ def _select_balanced_results(ranked_items: List[Dict[str, Any]], limit: int) -> 
     chunks = [item for item in ranked_items if item.get("kind") == "chunk"]
     graphs = [item for item in ranked_items if item.get("kind") != "chunk"]
 
-    if not chunks or not graphs:
+    if not chunks:
+        return _select_prioritized_graphs(graphs, limit)
+
+    if not graphs:
         diversified = _select_diversified_chunks(ranked_items, min(limit, 6))
         picked_ids = {id(x) for x in diversified}
         for item in ranked_items:
@@ -150,13 +202,12 @@ def _select_balanced_results(ranked_items: List[Dict[str, Any]], limit: int) -> 
             chunk_quota += min(extra, len(chunks) - chunk_quota)
 
     chosen_chunks = _select_diversified_chunks(chunks, chunk_quota)
-    chosen_graphs = list(graphs[:graph_quota])
+    chosen_graphs = _select_prioritized_graphs(graphs, graph_quota)
     picked_ids = {id(x) for x in chosen_chunks} | {id(x) for x in chosen_graphs}
 
     # Order the primary window by interleaving so top-5 and top-6 both preserve
-    # the highest-ranked chunk and graph evidence without starving either channel.
+    # the highest-ranked chunk and prioritized grounded graph evidence without starving either channel.
     chosen_chunks.sort(key=lambda x: float(x.get("score", 0.0) or 0.0), reverse=True)
-    chosen_graphs.sort(key=lambda x: float(x.get("score", 0.0) or 0.0), reverse=True)
 
     primary: List[Dict[str, Any]] = []
     ci = 0
@@ -393,6 +444,7 @@ class GraphitiService:
                     "kind": "relationship",
                     "text": fact,
                     "episode_uuid": ep_uuids[0] if ep_uuids else "",
+                    "episode_uuids": list(ep_uuids),
                     "source_key": "",
                     "attributes": attrs,
                     "_channel": "graph_edge",
@@ -459,7 +511,7 @@ class GraphitiService:
         edge_cands = [c for c in candidates if c.get("_channel") == "graph_edge"][:14]
         node_cands = [c for c in candidates if c.get("_channel") == "graph_node"][:6]
         pg_cands_raw = [c for c in candidates if c.get("_channel") == "pg_chunk"]
-        pg_cands = _round_robin_by_source(pg_cands_raw, 16)
+        pg_cands = _select_pg_candidates(pg_cands_raw, 16)
         rerank_pool = pg_cands + edge_cands + node_cands
 
         rerank_degraded = False

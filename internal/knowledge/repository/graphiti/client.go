@@ -508,12 +508,13 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 
 	var respBody struct {
 		Items []struct {
-			Kind        string            `json:"kind"`
-			Text        string            `json:"text"`
-			EpisodeUUID string            `json:"episode_uuid"`
-			SourceKey   string            `json:"source_key"`
-			Score       float64           `json:"score"`
-			Attributes  map[string]string `json:"attributes"`
+			Kind         string            `json:"kind"`
+			Text         string            `json:"text"`
+			EpisodeUUID  string            `json:"episode_uuid"`
+			EpisodeUUIDs []string          `json:"episode_uuids"`
+			SourceKey    string            `json:"source_key"`
+			Score        float64           `json:"score"`
+			Attributes   map[string]string `json:"attributes"`
 		} `json:"items"`
 		IncludeHistorical bool `json:"include_historical"`
 		RerankDegraded    bool `json:"rerank_degraded"`
@@ -542,14 +543,16 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		)
 	}
 
-	// Collect episode_uuids needing managed SourceKey backfill so knowledge.Service
+	// Collect candidate episode_uuids needing managed SourceKey backfill so knowledge.Service
 	// filterEvidenceByGameCode recognizes Graphiti edges/nodes as matched and
 	// citations point to real managed source keys.
 	uuidsToResolve := make([]string, 0, len(respBody.Items))
 	seenUUID := map[string]struct{}{}
 	for _, it := range respBody.Items {
-		u := strings.TrimSpace(it.EpisodeUUID)
-		if u != "" && strings.TrimSpace(it.SourceKey) == "" {
+		if strings.TrimSpace(it.SourceKey) != "" {
+			continue
+		}
+		for _, u := range candidateEpisodeUUIDs(it.EpisodeUUID, it.EpisodeUUIDs) {
 			if _, ok := seenUUID[u]; !ok {
 				seenUUID[u] = struct{}{}
 				uuidsToResolve = append(uuidsToResolve, u)
@@ -558,7 +561,15 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	}
 	resolvedSources := map[string]knowledgeuc.TruthEpisodeSource{}
 	if len(uuidsToResolve) > 0 {
-		if m, resolveErr := c.store.ResolveEpisodeSources(ctx, uuidsToResolve); resolveErr == nil {
+		m, resolveErr := c.store.ResolveEpisodeSources(ctx, uuidsToResolve)
+		if resolveErr != nil {
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return entity.SearchResult{}, ctx.Err()
+			}
+			if errors.Is(resolveErr, context.Canceled) || errors.Is(resolveErr, context.DeadlineExceeded) {
+				return entity.SearchResult{}, resolveErr
+			}
+		} else if m != nil {
 			resolvedSources = m
 		}
 	}
@@ -566,16 +577,23 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	items := make([]entity.Evidence, 0, len(respBody.Items))
 	for i, it := range respBody.Items {
 		sourceKey := strings.TrimSpace(it.SourceKey)
+		refID := strings.TrimSpace(it.EpisodeUUID)
 		attrs := make(map[string]string, len(it.Attributes)+2)
 		for k, v := range it.Attributes {
 			attrs[k] = v
 		}
-		if src, ok := resolvedSources[strings.TrimSpace(it.EpisodeUUID)]; ok {
-			if sourceKey == "" {
-				sourceKey = src.SourceKey
-			}
-			if attrs["patch_version"] == "" && src.PatchVersion != "" {
-				attrs["patch_version"] = src.PatchVersion
+		if sourceKey == "" {
+			for _, u := range candidateEpisodeUUIDs(it.EpisodeUUID, it.EpisodeUUIDs) {
+				src, ok := resolvedSources[u]
+				if !ok || strings.TrimSpace(src.SourceKey) == "" {
+					continue
+				}
+				sourceKey = strings.TrimSpace(src.SourceKey)
+				refID = u
+				if attrs["patch_version"] == "" && src.PatchVersion != "" {
+					attrs["patch_version"] = src.PatchVersion
+				}
+				break
 			}
 		}
 		items = append(items, entity.Evidence{
@@ -583,7 +601,7 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 			Kind:        strings.ToLower(strings.TrimSpace(it.Kind)),
 			Text:        strings.TrimSpace(it.Text),
 			SourceKey:   sourceKey,
-			ReferenceID: strings.TrimSpace(it.EpisodeUUID),
+			ReferenceID: refID,
 			Attributes:  attrs,
 		})
 	}
@@ -596,6 +614,27 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		Mode:     in.Mode,
 		Items:    items,
 	}, nil
+}
+
+func candidateEpisodeUUIDs(primary string, all []string) []string {
+	out := make([]string, 0, len(all)+1)
+	seen := make(map[string]struct{}, len(all)+1)
+	add := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	add(primary)
+	for _, u := range all {
+		add(u)
+	}
+	return out
 }
 
 func (c *Client) resolveSearchGroupIDs(ctx context.Context, gameCode string, pgCandidates []knowledgeuc.TruthEpisodeCandidate) []string {

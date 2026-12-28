@@ -21,7 +21,7 @@ from adapters import (  # noqa: E402
 )
 from auth import validate_bearer_header  # noqa: E402
 from config import SidecarConfig  # noqa: E402
-from engine import GraphitiService  # noqa: E402
+from engine import GraphitiService, _select_balanced_results  # noqa: E402
 
 
 class _FakeModel:
@@ -424,6 +424,290 @@ class TestGraphitiSidecar(unittest.TestCase):
         )
         focused_chunks = [x for x in res_focused["items"][:5] if x["kind"] == "chunk"]
         self.assertEqual({x["source_key"] for x in focused_chunks}, {"doc-a.txt"})
+
+    # V1: PG candidate selection preserves pre-diversified rank #11, protects non-pre-diversified tail docs, and preserves RRF order
+    def test_v1_pg_candidate_selection_order_floor_and_rrf(self):
+        # 1) Pre-diversified PG top-20 (3 docs: top-2 of each first, then doc-a high-score chapters including target at rank #11/idx 10)
+        pg_prediversified = [
+            {"episode_uuid": "ep-a0", "source_key": "doc-a.txt", "content": "doc-a-ch0"},
+            {"episode_uuid": "ep-a1", "source_key": "doc-a.txt", "content": "doc-a-ch1"},
+            {"episode_uuid": "ep-b0", "source_key": "doc-b.txt", "content": "doc-b-ch0"},
+            {"episode_uuid": "ep-b1", "source_key": "doc-b.txt", "content": "doc-b-ch1"},
+            {"episode_uuid": "ep-c0", "source_key": "doc-c.txt", "content": "doc-c-ch0"},
+            {"episode_uuid": "ep-c1", "source_key": "doc-c.txt", "content": "doc-c-ch1"},
+            {"episode_uuid": "ep-a2", "source_key": "doc-a.txt", "content": "doc-a-ch2"},
+            {"episode_uuid": "ep-a3", "source_key": "doc-a.txt", "content": "doc-a-ch3"},
+            {"episode_uuid": "ep-a4", "source_key": "doc-a.txt", "content": "doc-a-ch4"},
+            {"episode_uuid": "ep-a5", "source_key": "doc-a.txt", "content": "doc-a-ch5"},
+            {"episode_uuid": "ep-a6", "source_key": "doc-a.txt", "content": "TARGET-RANK-11-ARMOR-AP"},
+            {"episode_uuid": "ep-a7", "source_key": "doc-a.txt", "content": "doc-a-ch7"},
+            {"episode_uuid": "ep-a8", "source_key": "doc-a.txt", "content": "doc-a-ch8"},
+            {"episode_uuid": "ep-a9", "source_key": "doc-a.txt", "content": "doc-a-ch9"},
+            {"episode_uuid": "ep-b2", "source_key": "doc-b.txt", "content": "doc-b-ch2"},
+            {"episode_uuid": "ep-b3", "source_key": "doc-b.txt", "content": "doc-b-ch3"},
+            {"episode_uuid": "ep-b4", "source_key": "doc-b.txt", "content": "doc-b-ch4"},
+            {"episode_uuid": "ep-c2", "source_key": "doc-c.txt", "content": "doc-c-ch2"},
+            {"episode_uuid": "ep-c3", "source_key": "doc-c.txt", "content": "doc-c-ch3"},
+            {"episode_uuid": "ep-c4", "source_key": "doc-c.txt", "content": "doc-c-ch4"},
+        ]
+        edges = [
+            SimpleNamespace(
+                uuid=f"e-{i}",
+                name="COUNTERS",
+                fact=f"护甲穿透机制关系 {i}",
+                source_node_uuid=f"n-{i}",
+                target_node_uuid=f"m-{i}",
+                group_id="helldivers_2",
+                valid_at="2026-12-26T00:00:00+00:00",
+                invalid_at=None,
+                episodes=["ep-a6"],
+            )
+            for i in range(16)
+        ]
+        nodes = [
+            SimpleNamespace(uuid=f"node-{i}", name=f"实体{i}", summary="护甲实体", group_id="helldivers_2")
+            for i in range(8)
+        ]
+        seen_docs: list[list[str]] = []
+
+        async def _rank_prediversified(_url, headers, json, timeout):
+            docs = json["input"]["documents"]
+            seen_docs.append(list(docs))
+            results = []
+            for idx, txt in enumerate(docs):
+                if txt == "TARGET-RANK-11-ARMOR-AP":
+                    score = 0.99
+                elif txt.startswith("护甲穿透机制关系"):
+                    score = 0.85 - idx * 0.001
+                else:
+                    score = 0.50 - idx * 0.005
+                results.append({"index": idx, "relevance_score": score})
+            return {"output": {"results": results}}
+
+        svc = GraphitiService(
+            graphiti_client=_FakeGraphiti(edges=edges, nodes=nodes),
+            falkor_client=_FakeFalkor(),
+            reranker=AliyunReranker(api_key="test", post_fn=_rank_prediversified),
+        )
+        res = asyncio.run(
+            svc.search(query="武器穿透护甲部位", group_ids=["helldivers-2"], limit=10, pg_candidates=pg_prediversified)
+        )
+        self.assertEqual(len(seen_docs), 1)
+        self.assertLessEqual(len(seen_docs[0]), 36)
+        self.assertEqual(seen_docs[0][:16], [c["content"] for c in pg_prediversified[:16]])
+        self.assertEqual(seen_docs[0][10], "TARGET-RANK-11-ARMOR-AP")
+        self.assertIn("TARGET-RANK-11-ARMOR-AP", [it["text"] for it in res["items"][:5]])
+        self.assertEqual(res["items"][0]["text"], "TARGET-RANK-11-ARMOR-AP")
+
+        # 2) Non-pre-diversified 20-item counterexample: doc-a x18 + doc-b at #19 + doc-c at #20
+        pg_skewed = [
+            {"episode_uuid": f"ep-sa-{i}", "source_key": "doc-a.txt", "content": f"skew-a-{i}"}
+            for i in range(18)
+        ] + [
+            {"episode_uuid": "ep-sb-0", "source_key": "doc-b.txt", "content": "skew-b-0"},
+            {"episode_uuid": "ep-sc-0", "source_key": "doc-c.txt", "content": "skew-c-0"},
+        ]
+        seen_skewed: list[list[str]] = []
+
+        async def _rank_skewed(_url, headers, json, timeout):
+            docs = json["input"]["documents"]
+            seen_skewed.append(list(docs))
+            return {
+                "output": {
+                    "results": [{"index": idx, "relevance_score": 0.9 - idx * 0.01} for idx in range(len(docs))]
+                }
+            }
+
+        svc_skewed = GraphitiService(
+            graphiti_client=_FakeGraphiti(),
+            falkor_client=_FakeFalkor(),
+            reranker=AliyunReranker(api_key="test", post_fn=_rank_skewed),
+        )
+        asyncio.run(svc_skewed.search(query="多文档测试", group_ids=["helldivers-2"], limit=10, pg_candidates=pg_skewed))
+        self.assertEqual(len(seen_skewed), 1)
+        expected_skewed_16 = [f"skew-a-{i}" for i in range(14)] + ["skew-b-0", "skew-c-0"]
+        self.assertEqual(seen_skewed[0], expected_skewed_16)
+
+        # 3) RRF fallback counterexample: [A1, A2, B1, C1] preserves original input order (A2 stays ahead of B1 & C1)
+        async def _broken_post(*args, **kwargs):
+            raise RuntimeError("rerank timeout")
+
+        pg_rrf = [
+            {"episode_uuid": "ep-a1", "source_key": "doc-a.txt", "content": "chunk-A1"},
+            {"episode_uuid": "ep-a2", "source_key": "doc-a.txt", "content": "chunk-A2"},
+            {"episode_uuid": "ep-b1", "source_key": "doc-b.txt", "content": "chunk-B1"},
+            {"episode_uuid": "ep-c1", "source_key": "doc-c.txt", "content": "chunk-C1"},
+        ]
+        svc_rrf = GraphitiService(
+            graphiti_client=_FakeGraphiti(),
+            falkor_client=_FakeFalkor(),
+            reranker=AliyunReranker(api_key="test", post_fn=_broken_post),
+        )
+        rrf_res = asyncio.run(svc_rrf.search(query="降级排序", group_ids=["helldivers-2"], limit=4, pg_candidates=pg_rrf))
+        self.assertTrue(rrf_res["rerank_degraded"])
+        self.assertEqual([it["text"] for it in rrf_res["items"]], ["chunk-A1", "chunk-A2", "chunk-B1", "chunk-C1"])
+
+    # V2: Grounded graph slot priority (defeats line-159 re-sort, not-chunks early return, noise fallbacks, and RRF)
+    def test_v2_grounded_graph_priority_empty_chunks_fallbacks_and_rrf(self):
+        # 1) Mixed main branch: EXACTLY 1 qualified grounded relationship (0.72 < entities 0.95/0.90) + high-scoring unkeyed entities
+        mixed_ranked = [
+            {"kind": "chunk", "text": "c1", "source_key": "doc-1.txt", "episode_uuid": "ep-c1", "score": 0.99},
+            {"kind": "entity", "text": "E1: 故障机器人", "source_key": "", "episode_uuid": "", "score": 0.95},
+            {"kind": "chunk", "text": "c2", "source_key": "doc-1.txt", "episode_uuid": "ep-c2", "score": 0.93},
+            {"kind": "entity", "text": "E2: 充能球", "source_key": "", "episode_uuid": "", "score": 0.90},
+            {"kind": "chunk", "text": "c3", "source_key": "doc-2.txt", "episode_uuid": "ep-c3", "score": 0.88},
+            {"kind": "chunk", "text": "c4", "source_key": "doc-2.txt", "episode_uuid": "ep-c4", "score": 0.85},
+            {"kind": "entity", "text": "E3: 集中", "source_key": "", "episode_uuid": "", "score": 0.80},
+            {
+                "kind": "relationship",
+                "text": "集中属性增强充能球效果",
+                "source_key": "",
+                "episode_uuid": "ep-rel-1",
+                "episode_uuids": ["ep-rel-1"],
+                "score": 0.72,
+            },
+            {"kind": "chunk", "text": "c5", "source_key": "doc-3.txt", "episode_uuid": "ep-c5", "score": 0.60},
+        ]
+        # limit=5 (win=5, graph_quota=1): grounded relationship at index 1
+        out5 = _select_balanced_results(mixed_ranked, 5)
+        self.assertEqual(out5[1]["kind"], "relationship")
+        self.assertEqual(out5[1]["episode_uuid"], "ep-rel-1")
+        # limit=6/8/10 (win=6, graph_quota=2): index 1 MUST be grounded rel, index 5 MUST be top entity (defeats L159 re-sort)
+        for lim in (6, 8, 10):
+            out = _select_balanced_results(mixed_ranked, lim)
+            self.assertEqual(out[1]["kind"], "relationship", f"limit={lim} displaced grounded rel from slot 1: {out}")
+            self.assertEqual(out[1]["episode_uuid"], "ep-rel-1")
+            self.assertEqual(out[5]["kind"], "entity", f"limit={lim} expected fallback top entity at slot 5: {out}")
+            self.assertEqual(out[5]["text"], "E1: 故障机器人")
+
+        # 2) chunks=[] pure graph early-return branch (limit=3/5/6): grounded relationships precede higher-scoring unkeyed entities
+        pure_graph_ranked = [
+            {"kind": "entity", "text": "E1", "source_key": "", "episode_uuid": "", "score": 0.92},
+            {"kind": "entity", "text": "E2", "source_key": "", "episode_uuid": "", "score": 0.90},
+            {"kind": "entity", "text": "E3", "source_key": "", "episode_uuid": "", "score": 0.88},
+            {"kind": "entity", "text": "E4", "source_key": "", "episode_uuid": "", "score": 0.86},
+            {
+                "kind": "relationship",
+                "text": "R1",
+                "source_key": "",
+                "episode_uuid": "ep-r1",
+                "episode_uuids": ["ep-r1"],
+                "score": 0.78,
+            },
+            {
+                "kind": "relationship",
+                "text": "R2",
+                "source_key": "",
+                "episode_uuid": "",
+                "episode_uuids": ["ep-r2"],
+                "score": 0.70,
+            },
+        ]
+        for lim in (3, 5, 6):
+            out_g = _select_balanced_results(pure_graph_ranked, lim)
+            self.assertEqual([x["text"] for x in out_g[:2]], ["R1", "R2"], f"chunks=[] limit={lim} got {out_g}")
+            self.assertEqual(out_g[2]["text"], "E1")
+
+        # 3) Fallback counterexamples: low-score noise rel (< 0.35 * graph_top), entities-only, and empty-episodes rel
+        low_score_ranked = [
+            {"kind": "chunk", "text": "c1", "source_key": "doc-1.txt", "episode_uuid": "ep-c1", "score": 0.95},
+            {"kind": "entity", "text": "E1", "source_key": "", "episode_uuid": "", "score": 0.90},
+            {
+                "kind": "relationship",
+                "text": "NOISE-REL",
+                "source_key": "",
+                "episode_uuid": "ep-noise",
+                "episode_uuids": ["ep-noise"],
+                "score": 0.20,  # < 0.35 * 0.90 = 0.315
+            },
+        ]
+        self.assertEqual(_select_balanced_results(low_score_ranked, 6)[1]["text"], "E1")
+
+        entities_only_ranked = [
+            {"kind": "chunk", "text": "c1", "source_key": "doc-1.txt", "episode_uuid": "ep-c1", "score": 0.95},
+            {"kind": "entity", "text": "E1", "source_key": "", "episode_uuid": "", "score": 0.90},
+        ]
+        self.assertEqual(_select_balanced_results(entities_only_ranked, 6)[1]["text"], "E1")
+
+        empty_ep_rel_ranked = [
+            {"kind": "chunk", "text": "c1", "source_key": "doc-1.txt", "episode_uuid": "ep-c1", "score": 0.95},
+            {"kind": "entity", "text": "E1", "source_key": "", "episode_uuid": "", "score": 0.90},
+            {"kind": "relationship", "text": "UNGROUNDED-REL", "source_key": "", "episode_uuid": "", "episode_uuids": [], "score": 0.85},
+        ]
+        self.assertEqual(_select_balanced_results(empty_ep_rel_ranked, 6)[1]["text"], "E1")
+
+        # 4) RRF fallback (rerank_degraded=True): raw RRF tie-break places "ent:..." before "rel:..."; items[1] MUST still be grounded rel
+        async def _broken_post(*args, **kwargs):
+            raise RuntimeError("dashscope down")
+
+        edge_rrf = SimpleNamespace(
+            uuid="r1",
+            name="ENHANCES",
+            fact="集中提高充能球效果",
+            source_node_uuid="n1",
+            target_node_uuid="n2",
+            group_id="slay_the_spire",
+            valid_at="2026-12-26T00:00:00+00:00",
+            invalid_at=None,
+            episodes=["ep-rel-rrf"],
+        )
+        node_rrf = SimpleNamespace(uuid="e1", name="充能球", summary="核心机制", group_id="slay_the_spire")
+        svc_rrf = GraphitiService(
+            graphiti_client=_FakeGraphiti(edges=[edge_rrf], nodes=[node_rrf]),
+            falkor_client=_FakeFalkor(),
+            reranker=AliyunReranker(api_key="test", post_fn=_broken_post),
+        )
+        rrf_out = asyncio.run(
+            svc_rrf.search(
+                query="故障机器人充能球",
+                group_ids=["slay-the-spire"],
+                limit=6,
+                pg_candidates=[
+                    {"episode_uuid": f"ep-c{i}", "source_key": "doc-1.txt", "content": f"正文段落{i}"}
+                    for i in range(4)
+                ],
+            )
+        )
+        self.assertTrue(rrf_out["rerank_degraded"])
+        self.assertEqual(rrf_out["items"][0]["kind"], "chunk")
+        self.assertEqual(rrf_out["items"][1]["kind"], "relationship")
+        self.assertEqual(rrf_out["items"][1]["episode_uuid"], "ep-rel-rrf")
+
+    # V3: Multi-UUID episode_uuids output with backward-compatible episode_uuid and empty-episode handling
+    def test_v3_relationship_episode_uuids_and_backward_compat(self):
+        multi_edge = SimpleNamespace(
+            uuid="e-multi",
+            name="DROPS_FROM",
+            fact="矿井木箱可掉落稀有物品",
+            source_node_uuid="n1",
+            target_node_uuid="n2",
+            group_id="stardew_valley",
+            valid_at="2026-12-26T00:00:00+00:00",
+            invalid_at=None,
+            episodes=["ep-old", "ep-reg"],
+        )
+        empty_edge = SimpleNamespace(
+            uuid="e-empty",
+            name="NOTES",
+            fact="无来源旧边",
+            source_node_uuid="n1",
+            target_node_uuid="n3",
+            group_id="stardew_valley",
+            valid_at="2026-12-26T00:00:00+00:00",
+            invalid_at=None,
+            episodes=[],
+        )
+        svc = GraphitiService(
+            graphiti_client=_FakeGraphiti(edges=[multi_edge, empty_edge], nodes=[]),
+            falkor_client=_FakeFalkor(),
+            reranker=None,
+        )
+        res = asyncio.run(svc.search(query="矿井木箱", group_ids=["stardew-valley"], limit=10, pg_candidates=[]))
+        by_text = {it["text"]: it for it in res["items"]}
+        self.assertEqual(by_text["矿井木箱可掉落稀有物品"]["episode_uuid"], "ep-old")
+        self.assertEqual(by_text["矿井木箱可掉落稀有物品"]["episode_uuids"], ["ep-old", "ep-reg"])
+        self.assertEqual(by_text["无来源旧边"]["episode_uuid"], "")
+        self.assertEqual(by_text["无来源旧边"]["episode_uuids"], [])
 
 
 if __name__ == "__main__":
