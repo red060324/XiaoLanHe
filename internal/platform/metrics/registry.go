@@ -181,6 +181,19 @@ func (r *Registry) RecordAssistantFeedback(rating, reason string) {
 	}, 1)
 }
 
+func (r *Registry) RecordCacheOperation(layer, outcome string) {
+	r.increment("xiaolanhe_cache_operations_total", labels{
+		{"layer", bounded(strings.ToLower(layer), cacheLayers)},
+		{"outcome", bounded(strings.ToLower(outcome), cacheOutcomes)},
+	}, 1)
+}
+
+func (r *Registry) RecordGuardrailStaticRefusal(rule string) {
+	r.increment("xiaolanhe_assistant_guardrail_static_refusals_total", labels{
+		{"rule", bounded(strings.ToLower(rule), guardrailRules)},
+	}, 1)
+}
+
 func (r *Registry) ObserveModel(value ModelObservation) {
 	metricLabels := labels{
 		{"operation", bounded(value.Operation, modelOperations)},
@@ -630,6 +643,8 @@ var descriptors = []descriptor{
 	{"xiaolanhe_assistant_web_search_total", "Bounded external web search provider outcomes.", "counter"},
 	{"xiaolanhe_assistant_web_fetch_total", "Bounded two-layer web page fetch and SSRF outcomes.", "counter"},
 	{"xiaolanhe_assistant_feedback_total", "User thumbs-up and thumbs-down feedback on assistant answers.", "counter"},
+	{"xiaolanhe_cache_operations_total", "Bounded cache operations by layer and outcome.", "counter"},
+	{"xiaolanhe_assistant_guardrail_static_refusals_total", "Bounded Layer-1 prompt-injection static template refusals by rule.", "counter"},
 	{"xiaolanhe_assistant_budget_units_total", "Assistant budget units consumed by completed runs.", "counter"},
 	{"xiaolanhe_model_requests_total", "Chat model requests and token-report availability.", "counter"},
 	{"xiaolanhe_model_request_duration_seconds", "Chat model request duration.", "histogram"},
@@ -702,6 +717,9 @@ var (
 	webFetchOutcomes         = vocabulary("ok", "empty_shell", "error", "ssrf_blocked", "fallback_summary", "extracted")
 	assistantFeedbackRatings = vocabulary("up", "down", "none", "clear")
 	assistantFeedbackReasons = vocabulary("none", "inaccurate", "missing_source", "bad_format", "off_topic", "other")
+	cacheLayers              = vocabulary("assistant_reply", "kb_search")
+	cacheOutcomes            = vocabulary("hit", "miss", "bypass", "error")
+	guardrailRules           = vocabulary("cn_system_prompt_extraction", "cn_instruction_override", "cn_role_hijack", "en_instruction_override", "en_system_prompt_extraction", "en_jailbreak_mode")
 	modelOperations          = vocabulary("generate", "stream")
 	modelOutcomes            = vocabulary("ok", "error", "cancelled", "deadline")
 	lightragOperations       = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete", "graph_labels", "graph_snapshot")

@@ -95,3 +95,10 @@ type TruthStore interface {
 	ListActiveGroupIDs(ctx context.Context) ([]string, error)
 	CountDocumentsByStatus(ctx context.Context) (map[string]int, error)
 }
+
+// KnowledgeVersionProvider is an optional narrow interface implemented by
+// PostgreSQL TruthStore to expose a lightweight PROCESSED-document fingerprint
+// for cross-process cache invalidation without requiring Redis access from CLIs.
+type KnowledgeVersionProvider interface {
+	KnowledgeVersion(ctx context.Context) (string, error)
+}

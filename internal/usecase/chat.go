@@ -52,6 +52,7 @@ type AssistantInput struct {
 	Message, Context string
 	UserID           int64
 	DeepSearch       bool
+	BypassCache      bool
 	OnProgress       func(ProgressEvent)
 }
 
@@ -84,10 +85,11 @@ type Answer struct {
 }
 
 type ChatInput struct {
-	SessionID  string
-	Message    string
-	UserID     int64
-	DeepSearch bool
+	SessionID   string
+	Message     string
+	UserID      int64
+	DeepSearch  bool
+	BypassCache bool
 }
 
 type ChatResult struct {
@@ -251,12 +253,13 @@ func (c *Chat) Run(ctx context.Context, in ChatInput) (ChatResult, error) {
 	}
 
 	answer, err := c.assistant.Generate(ctx, AssistantInput{
-		SessionKey: sessionID,
-		Message:    in.Message,
-		Context:    contextText,
-		UserID:     in.UserID,
-		DeepSearch: in.DeepSearch,
-		OnProgress: onProgress,
+		SessionKey:  sessionID,
+		Message:     in.Message,
+		Context:     contextText,
+		UserID:      in.UserID,
+		DeepSearch:  in.DeepSearch,
+		BypassCache: in.BypassCache,
+		OnProgress:  onProgress,
 	})
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("generate answer: %w", err)
@@ -325,12 +328,13 @@ func (c *Chat) PrepareStream(ctx context.Context, in ChatInput) (PreparedChatStr
 			}
 
 			stream, err := c.assistant.Stream(runCtx, AssistantInput{
-				SessionKey: sessionID,
-				Message:    in.Message,
-				Context:    contextText,
-				UserID:     in.UserID,
-				DeepSearch: in.DeepSearch,
-				OnProgress: forwardProgress,
+				SessionKey:  sessionID,
+				Message:     in.Message,
+				Context:     contextText,
+				UserID:      in.UserID,
+				DeepSearch:  in.DeepSearch,
+				BypassCache: in.BypassCache,
+				OnProgress:  forwardProgress,
 			})
 			if err != nil {
 				return ChatStream{}, fmt.Errorf("start answer stream: %w", err)

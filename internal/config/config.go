@@ -39,6 +39,7 @@ type Config struct {
 	WebFetch                WebFetchConfig
 	DeepSearch              DeepSearchConfig
 	SteamPrice              SteamPriceConfig
+	Cache                   CacheConfig
 	Observability           ObservabilityConfig
 	CookieSecure            bool
 	PublicOrigin            string
@@ -54,6 +55,27 @@ type SteamPriceConfig struct {
 	Timeout   time.Duration
 	PriceTTL  time.Duration
 	SearchTTL time.Duration
+}
+
+type CacheConfig struct {
+	AssistantReplyEnabled bool
+	AssistantReplyTTL     time.Duration
+	KBSearchEnabled       bool
+	KBSearchTTL           time.Duration
+}
+
+func (c CacheConfig) EffectiveAssistantWebReplyTTL() time.Duration {
+	if c.AssistantReplyTTL <= 0 {
+		return 10 * time.Minute
+	}
+	return min(c.AssistantReplyTTL, 10*time.Minute)
+}
+
+func (c CacheConfig) EffectiveKBEmptyTTL() time.Duration {
+	if c.KBSearchTTL <= 0 {
+		return 5 * time.Minute
+	}
+	return min(c.KBSearchTTL, 5*time.Minute)
 }
 
 type TavilySearchConfig struct {
@@ -259,6 +281,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	cacheCfg, err := loadCache()
+	if err != nil {
+		return Config{}, err
+	}
 	observabilityCfg, err := loadObservability()
 	if err != nil {
 		return Config{}, err
@@ -316,6 +342,7 @@ func Load() (Config, error) {
 		WebFetch:                webFetchCfg,
 		DeepSearch:              deepSearchCfg,
 		SteamPrice:              steamPriceCfg,
+		Cache:                   cacheCfg,
 		Observability:           observabilityCfg,
 		CookieSecure:            !strings.EqualFold(env("XLH_COOKIE_SECURE", "true"), "false"),
 		PublicOrigin:            strings.TrimRight(os.Getenv("XLH_PUBLIC_ORIGIN"), "/"),
@@ -503,6 +530,31 @@ func loadSteamPrice() (SteamPriceConfig, error) {
 		Timeout:   timeout,
 		PriceTTL:  priceTTL,
 		SearchTTL: searchTTL,
+	}, nil
+}
+
+func loadCache() (CacheConfig, error) {
+	replyEnabled, err := strconv.ParseBool(env("XLH_ASSISTANT_REPLY_CACHE_ENABLED", "true"))
+	if err != nil {
+		return CacheConfig{}, errors.New("XLH_ASSISTANT_REPLY_CACHE_ENABLED must be true or false")
+	}
+	replyTTL, err := positiveDuration("XLH_ASSISTANT_REPLY_CACHE_TTL", "30m")
+	if err != nil || replyTTL < time.Minute || replyTTL > 24*time.Hour {
+		return CacheConfig{}, errors.New("XLH_ASSISTANT_REPLY_CACHE_TTL must be between 1m and 24h")
+	}
+	kbEnabled, err := strconv.ParseBool(env("XLH_KB_SEARCH_CACHE_ENABLED", "true"))
+	if err != nil {
+		return CacheConfig{}, errors.New("XLH_KB_SEARCH_CACHE_ENABLED must be true or false")
+	}
+	kbTTL, err := positiveDuration("XLH_KB_SEARCH_CACHE_TTL", "1h")
+	if err != nil || kbTTL < time.Minute || kbTTL > 24*time.Hour {
+		return CacheConfig{}, errors.New("XLH_KB_SEARCH_CACHE_TTL must be between 1m and 24h")
+	}
+	return CacheConfig{
+		AssistantReplyEnabled: replyEnabled,
+		AssistantReplyTTL:     replyTTL,
+		KBSearchEnabled:       kbEnabled,
+		KBSearchTTL:           kbTTL,
 	}, nil
 }
 

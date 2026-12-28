@@ -143,3 +143,97 @@ func TestCountDocumentsByStatusIntegration(t *testing.T) {
 		t.Fatalf("expected exact 4 statuses, got %+v", counts)
 	}
 }
+
+func TestKnowledgeVersionIntegration(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("XLH_POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("XLH_POSTGRES_TEST_DSN not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	raw007, err := postgresmigrations.Files.ReadFile("007_knowledge_graphiti_store.sql")
+	if err != nil {
+		t.Fatalf("read 007 migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(raw007)); err != nil {
+		t.Fatalf("exec 007 migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE knowledge_document_episodes, knowledge_documents CASCADE`); err != nil {
+		t.Fatalf("truncate knowledge tables: %v", err)
+	}
+
+	store := NewStore(pool)
+	// 1. Empty table must return zero fingerprint without NULL scan error.
+	vEmpty, err := store.KnowledgeVersion(ctx)
+	if err != nil {
+		t.Fatalf("KnowledgeVersion empty: %v", err)
+	}
+	if vEmpty != "0:0:0000000000000000" {
+		t.Fatalf("unexpected empty version: %q", vEmpty)
+	}
+
+	// 2. PENDING / PROCESSING / FAILED rows MUST NOT change KnowledgeVersion.
+	insertDoc := func(id, sha, status string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `
+			INSERT INTO knowledge_documents(
+				id, source_key, game_code, group_id, source_type, title,
+				content_sha256, content_text, content_length, chunks_count, status, track_id
+			) VALUES ($1, $2, 'demo', 'game_demo', 'guide', $3, $4, 'body', 4, 1, $5, 'trk-1')
+		`, id, "xlh-g-demo-"+id+".txt", id, sha, status)
+		if err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	sha1 := strings.Repeat("1", 64)
+	sha2 := strings.Repeat("2", 64)
+	sha3 := strings.Repeat("3", 64)
+	insertDoc("doc-pend", sha1, knowledgeuc.DocStatusPending)
+	insertDoc("doc-proc", sha2, knowledgeuc.DocStatusProcessing)
+	insertDoc("doc-fail", sha3, knowledgeuc.DocStatusFailed)
+	vUnprocessed, err := store.KnowledgeVersion(ctx)
+	if err != nil || vUnprocessed != vEmpty {
+		t.Fatalf("unprocessed statuses must not thrash version: got=%q want=%q err=%v", vUnprocessed, vEmpty, err)
+	}
+
+	// 3. Finalizing doc-1 to PROCESSED changes fingerprint.
+	if err := store.FinalizeDocumentStatus(ctx, "doc-pend", knowledgeuc.DocStatusProcessed, ""); err != nil {
+		t.Fatalf("finalize doc-pend: %v", err)
+	}
+	v1, err := store.KnowledgeVersion(ctx)
+	if err != nil || v1 == vEmpty || !strings.HasPrefix(v1, "1:") {
+		t.Fatalf("expected PROCESSED count=1 version, got %q err=%v", v1, err)
+	}
+
+	// 4. Adding doc-2 PROCESSED changes fingerprint.
+	if err := store.FinalizeDocumentStatus(ctx, "doc-proc", knowledgeuc.DocStatusProcessed, ""); err != nil {
+		t.Fatalf("finalize doc-proc: %v", err)
+	}
+	v2, err := store.KnowledgeVersion(ctx)
+	if err != nil || v2 == v1 || !strings.HasPrefix(v2, "2:") {
+		t.Fatalf("expected PROCESSED count=2 version, got %q err=%v", v2, err)
+	}
+
+	// 5. Replacing doc-pend with doc-fail (same count=2, distinct content_sha256/id) changes BIT_XOR even if updated_at is backdated!
+	if err := store.DeleteDocument(ctx, "doc-pend"); err != nil {
+		t.Fatalf("delete doc-pend: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE knowledge_documents
+		SET status = 'PROCESSED', updated_at = NOW() - INTERVAL '1 hour'
+		WHERE id = 'doc-fail'
+	`); err != nil {
+		t.Fatalf("promote backdated doc-fail: %v", err)
+	}
+	vReplaced, err := store.KnowledgeVersion(ctx)
+	if err != nil || vReplaced == v2 || !strings.HasPrefix(vReplaced, "2:") {
+		t.Fatalf("XOR fingerprint must distinguish swapped doc set even with backdated timestamp: v2=%q vReplaced=%q err=%v", v2, vReplaced, err)
+	}
+}

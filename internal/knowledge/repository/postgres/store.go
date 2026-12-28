@@ -592,3 +592,24 @@ func (s *Store) ListActiveGroupIDs(ctx context.Context) ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) KnowledgeVersion(ctx context.Context) (string, error) {
+	var (
+		count        int64
+		maxUpdatedUs int64
+		xorHash      int64
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)::bigint,
+		       COALESCE((EXTRACT(EPOCH FROM MAX(updated_at)) * 1000000)::bigint, 0),
+		       COALESCE(BIT_XOR(hashtextextended(concat(id, ':', content_sha256), 0)), 0)::bigint
+		FROM knowledge_documents
+		WHERE status = $1
+	`, knowledgeuc.DocStatusProcessed).Scan(&count, &maxUpdatedUs, &xorHash)
+	if err != nil {
+		return "", fmt.Errorf("query knowledge version: %w", err)
+	}
+	return fmt.Sprintf("%d:%d:%016x", count, maxUpdatedUs, uint64(xorHash)), nil
+}
+
+var _ knowledgeuc.KnowledgeVersionProvider = (*Store)(nil)

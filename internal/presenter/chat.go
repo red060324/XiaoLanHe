@@ -18,9 +18,10 @@ var ErrInvalidSessionID = errors.New("session id must be a UUIDv4")
 var sessionIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
 type ChatRequest struct {
-	SessionID  string `json:"sessionId"`
-	Message    string `json:"message"`
-	DeepSearch bool   `json:"deepSearch,omitempty"`
+	SessionID   string `json:"sessionId"`
+	Message     string `json:"message"`
+	DeepSearch  bool   `json:"deepSearch,omitempty"`
+	BypassCache bool   `json:"bypassCache,omitempty"`
 }
 
 type ChatResponse struct {
@@ -43,9 +44,10 @@ func (r ChatRequest) Input() (usecase.ChatInput, error) {
 		return usecase.ChatInput{}, ErrMessageTooLong
 	}
 	return usecase.ChatInput{
-		SessionID:  sessionID,
-		Message:    r.Message,
-		DeepSearch: r.DeepSearch,
+		SessionID:   sessionID,
+		Message:     r.Message,
+		DeepSearch:  r.DeepSearch,
+		BypassCache: r.BypassCache,
 	}, nil
 }
 

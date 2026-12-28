@@ -59,6 +59,7 @@ type SearchInput struct {
 	Mode                 Mode
 	GameCode, RegionCode string
 	Limit                int
+	BypassCache          bool
 }
 
 type SearchResult struct {
@@ -66,6 +67,10 @@ type SearchResult struct {
 	Provider string
 	Mode     Mode
 	Items    []Evidence
+	// Degraded is an internal domain signal (not exposed in HTTP SearchResponse)
+	// indicating PG fallback, Rerank degradation, source resolution failure, or
+	// active group lookup failure. Degraded results must never be cached.
+	Degraded bool
 }
 
 type Document struct {

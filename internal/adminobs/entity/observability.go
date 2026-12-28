@@ -70,20 +70,25 @@ type RedisPoolSummary struct {
 }
 
 type AssistantSummary struct {
-	TotalRuns         uint64
-	ErrorRuns         uint64
-	TTFTP50Ms         float64
-	TTFTP95Ms         float64
-	FallbacksTotal    uint64
-	FallbackByReason  map[string]uint64
-	FeedbackUp        uint64
-	FeedbackDown      uint64
-	WebSearchOK       uint64
-	WebSearchFallback uint64
-	WebSearchError    uint64
-	WebFetchOK        uint64
-	WebFetchError     uint64
-	WebFetchSSRFBlock uint64
+	TotalRuns               uint64
+	ErrorRuns               uint64
+	TTFTP50Ms               float64
+	TTFTP95Ms               float64
+	FallbacksTotal          uint64
+	FallbackByReason        map[string]uint64
+	FeedbackUp              uint64
+	FeedbackDown            uint64
+	WebSearchOK             uint64
+	WebSearchFallback       uint64
+	WebSearchError          uint64
+	WebFetchOK              uint64
+	WebFetchError           uint64
+	WebFetchSSRFBlock       uint64
+	ReplyCacheHit           uint64
+	ReplyCacheMiss          uint64
+	ReplyCacheBypass        uint64
+	ReplyCacheError         uint64
+	GuardrailStaticRefusals uint64
 }
 
 type ModelSummary struct {
@@ -95,14 +100,18 @@ type ModelSummary struct {
 }
 
 type LightRAGSummary struct {
-	TotalRequests    uint64
-	ErrorRequests    uint64
-	QueriesTotal     uint64
-	QueryP95Ms       float64
-	Healthy          bool
-	PipelineActive   bool
-	RecoveryRequired bool
-	Documents        map[string]int
+	TotalRequests     uint64
+	ErrorRequests     uint64
+	QueriesTotal      uint64
+	QueryP95Ms        float64
+	Healthy           bool
+	PipelineActive    bool
+	RecoveryRequired  bool
+	Documents         map[string]int
+	SearchCacheHit    uint64
+	SearchCacheMiss   uint64
+	SearchCacheBypass uint64
+	SearchCacheError  uint64
 }
 
 type RuntimeSummary struct {

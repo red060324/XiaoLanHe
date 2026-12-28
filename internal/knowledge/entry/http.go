@@ -126,12 +126,18 @@ func (h *HTTP) search(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "search", err)
 		return
 	}
+	bypassCache, err := parseOptionalBoolQuery(string(c.Query("bypassCache")))
+	if err != nil {
+		h.writeError(ctx, c, "search", err)
+		return
+	}
 	input := entity.SearchInput{
-		Query:      strings.TrimSpace(string(c.Query("query"))),
-		Mode:       entity.Mode(string(c.Query("mode"))),
-		GameCode:   strings.TrimSpace(string(c.Query("gameCode"))),
-		RegionCode: strings.TrimSpace(string(c.Query("regionCode"))),
-		Limit:      limit,
+		Query:       strings.TrimSpace(string(c.Query("query"))),
+		Mode:        entity.Mode(string(c.Query("mode"))),
+		GameCode:    strings.TrimSpace(string(c.Query("gameCode"))),
+		RegionCode:  strings.TrimSpace(string(c.Query("regionCode"))),
+		Limit:       limit,
+		BypassCache: bypassCache,
 	}
 	if !validPublicSearch(input) {
 		h.writeError(ctx, c, "search", entity.ErrInvalidInput)

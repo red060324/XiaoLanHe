@@ -28,6 +28,26 @@ import (
 
 const instrumentationScope = "github.com/red060324/XiaoLanHe"
 
+type suppressTelemetryKey struct{}
+
+// WithSuppressTelemetry marks ctx so synthetic offline replay runs do not emit
+// Prometheus metrics or slog entries into live observability buffers.
+func WithSuppressTelemetry(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, suppressTelemetryKey{}, true)
+}
+
+// IsTelemetrySuppressed reports whether ctx suppresses Prometheus metrics/logs.
+func IsTelemetrySuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(suppressTelemetryKey{}).(bool)
+	return v
+}
+
 type Config struct {
 	Enabled        bool
 	OTLPEndpoint   string

@@ -21,6 +21,7 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
 const (
@@ -34,28 +35,45 @@ const (
 
 // Config configures the composite Graphiti + PG TruthStore knowledge provider.
 type Config struct {
-	BaseURL       string
-	APIKey        string
-	AllowInsecure bool
-	Timeout       time.Duration
-	QueryTimeout  time.Duration
-	IngestTimeout time.Duration
-	HTTPClient    *http.Client
-	Metrics       *platformmetrics.Registry
+	BaseURL            string
+	APIKey             string
+	AllowInsecure      bool
+	Timeout            time.Duration
+	QueryTimeout       time.Duration
+	IngestTimeout      time.Duration
+	HTTPClient         *http.Client
+	Metrics            *platformmetrics.Registry
+	SearchCache        SearchCache
+	SearchCacheEnabled bool
+	SearchCacheTTL     time.Duration
+	VersionCacheTTL    time.Duration
 }
 
 // Client implements knowledgeuc.Provider, GraphProvider, and ScopedGraphProvider
 // using PostgreSQL as the document/chapter truth store and the Graphiti 1.0 +
 // FalkorDB FastAPI sidecar as the physical game-partitioned graph engine.
 type Client struct {
-	baseURL       string
-	apiKey        string
-	timeout       time.Duration
-	queryTimeout  time.Duration
-	ingestTimeout time.Duration
-	httpClient    *http.Client
-	store         knowledgeuc.TruthStore
-	metrics       *platformmetrics.Registry
+	baseURL            string
+	apiKey             string
+	timeout            time.Duration
+	queryTimeout       time.Duration
+	ingestTimeout      time.Duration
+	httpClient         *http.Client
+	store              knowledgeuc.TruthStore
+	metrics            *platformmetrics.Registry
+	searchCache        SearchCache
+	searchCacheEnabled bool
+	searchCacheTTL     time.Duration
+	versionCacheTTL    time.Duration
+	now                func() time.Time
+
+	versionMu       sync.Mutex
+	versionEpoch    uint64
+	cachedVersion   string
+	cachedVersionAt time.Time
+
+	searchFlightMu sync.Mutex
+	searchFlights  map[string]*inflightSearch
 
 	queue      chan string
 	workerCtx  context.Context
@@ -108,19 +126,33 @@ func NewClient(cfg Config, store knowledgeuc.TruthStore) (*Client, error) {
 	if reg == nil {
 		reg = platformmetrics.Default()
 	}
+	searchCacheTTL := cfg.SearchCacheTTL
+	if searchCacheTTL <= 0 {
+		searchCacheTTL = defaultSearchCacheTTL
+	}
+	versionCacheTTL := cfg.VersionCacheTTL
+	if versionCacheTTL <= 0 {
+		versionCacheTTL = defaultKBVersionCacheTTL
+	}
 	workerCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		baseURL:       baseURL,
-		apiKey:        apiKey,
-		timeout:       timeout,
-		queryTimeout:  queryTimeout,
-		ingestTimeout: ingestTimeout,
-		httpClient:    hc,
-		store:         store,
-		metrics:       reg,
-		queue:         make(chan string, 128),
-		workerCtx:     workerCtx,
-		cancelWork:    cancel,
+		baseURL:            baseURL,
+		apiKey:             apiKey,
+		timeout:            timeout,
+		queryTimeout:       queryTimeout,
+		ingestTimeout:      ingestTimeout,
+		httpClient:         hc,
+		store:              store,
+		metrics:            reg,
+		searchCache:        cfg.SearchCache,
+		searchCacheEnabled: cfg.SearchCacheEnabled,
+		searchCacheTTL:     searchCacheTTL,
+		versionCacheTTL:    versionCacheTTL,
+		now:                time.Now,
+		searchFlights:      make(map[string]*inflightSearch),
+		queue:              make(chan string, 128),
+		workerCtx:          workerCtx,
+		cancelWork:         cancel,
 	}
 	c.wg.Add(1)
 	go c.runWorker()
@@ -425,7 +457,9 @@ func (c *Client) processDocument(ctx context.Context, docID string) {
 		}
 	}
 	if len(pending) == 0 {
-		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusProcessed, "")
+		if err := c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusProcessed, ""); err == nil {
+			c.invalidateKBVersion(ctx)
+		}
 		return
 	}
 
@@ -445,6 +479,7 @@ func (c *Client) processDocument(ctx context.Context, docID string) {
 	}
 
 	anyFailed := false
+	ingestedCount := 0
 	for i := 0; i < len(pending); i += batchSize {
 		end := i + batchSize
 		if end > len(pending) {
@@ -515,6 +550,7 @@ func (c *Client) processDocument(ctx context.Context, docID string) {
 			}
 			st := strings.ToUpper(strings.TrimSpace(item.Status))
 			if st == knowledgeuc.DocStatusProcessed && strings.TrimSpace(item.EpisodeUUID) != "" {
+				ingestedCount++
 				_ = c.store.UpdateEpisodeResult(ctx, ep.ID, knowledgeuc.DocStatusProcessed, item.EpisodeUUID, "")
 			} else {
 				anyFailed = true
@@ -531,8 +567,13 @@ func (c *Client) processDocument(ctx context.Context, docID string) {
 
 	if anyFailed {
 		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusFailed, "episode_ingest_failed")
+		if ingestedCount > 0 {
+			c.invalidateKBVersion(ctx)
+		}
 	} else {
-		_ = c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusProcessed, "")
+		if err := c.store.FinalizeDocumentStatus(ctx, docID, knowledgeuc.DocStatusProcessed, ""); err == nil {
+			c.invalidateKBVersion(ctx)
+		}
 	}
 }
 
@@ -575,6 +616,13 @@ func (c *Client) Delete(ctx context.Context, documentID string) (res entity.Dele
 		outcome = classifyStoreOutcome(ctx, err)
 		return entity.DeleteResult{}, err
 	}
+	sidecarDeleteAttempted := false
+	deletedDoc := false
+	defer func() {
+		if sidecarDeleteAttempted || deletedDoc {
+			c.invalidateKBVersion(ctx)
+		}
+	}()
 	for _, ep := range episodes {
 		epUUID := strings.TrimSpace(ep.EpisodeUUID)
 		if epUUID == "" {
@@ -582,6 +630,7 @@ func (c *Client) Delete(ctx context.Context, documentID string) (res entity.Dele
 		}
 		path := fmt.Sprintf("/v1/episodes/%s?game_code=%s", url.PathEscape(epUUID), url.QueryEscape(doc.GameCode))
 		reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+		sidecarDeleteAttempted = true
 		statusCode, callErr := c.doJSON(reqCtx, http.MethodDelete, path, nil, nil, true)
 		if callErr != nil {
 			outcome = classifySidecarOutcome(ctx, reqCtx, statusCode, callErr)
@@ -603,6 +652,7 @@ func (c *Client) Delete(ctx context.Context, documentID string) (res entity.Dele
 		outcome = classifyStoreOutcome(ctx, err)
 		return entity.DeleteResult{}, err
 	}
+	deletedDoc = true
 	c.refreshDocumentStatusMetrics(ctx)
 	return entity.DeleteResult{DocumentID: documentID, Status: "deleted"}, nil
 }
@@ -613,12 +663,175 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	if modeLabel == "" {
 		modeLabel = string(entity.ModeMix)
 	}
-	reg := c.metricsRegistry()
-
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 5
 	}
+	normQuery := NormalizeSearchCacheQuery(in.Query)
+	cacheActive := c.searchCache != nil && c.searchCacheEnabled && normQuery != ""
+
+	if !cacheActive {
+		res, _, err := c.searchLive(ctx, in, modeLabel, limit, true)
+		return res, err
+	}
+	if in.BypassCache {
+		c.recordCacheOp(ctx, "bypass")
+		res, _, err := c.searchLive(ctx, in, modeLabel, limit, true)
+		return res, err
+	}
+
+	kbVer, verErr := c.CurrentKBVersion(ctx)
+	if verErr != nil || strings.TrimSpace(kbVer) == "" {
+		c.recordCacheOp(ctx, "error")
+		if !telemetry.IsTelemetrySuppressed(ctx) {
+			slog.WarnContext(ctx, "graphiti kb version lookup failed; falling back to live search",
+				"event", "graphiti.cache.version",
+				"error_class", telemetry.ErrorClass(verErr),
+			)
+		}
+		res, _, err := c.searchLive(ctx, in, modeLabel, limit, true)
+		return res, err
+	}
+
+	includeHistorical := IsHistoricalQuery(in.Query)
+	cacheKey := buildSearchCacheKey(kbVer, normQuery, in.GameCode, in.RegionCode, modeLabel, limit, includeHistorical)
+
+	raw, hit, getErr := c.searchCache.Get(ctx, cacheKey)
+	if getErr != nil {
+		c.recordCacheOp(ctx, "error")
+		if !telemetry.IsTelemetrySuppressed(ctx) {
+			slog.WarnContext(ctx, "graphiti search cache get failed; falling back to live search",
+				"event", "graphiti.cache.get",
+				"error_class", telemetry.ErrorClass(getErr),
+			)
+		}
+		res, _, err := c.searchLive(ctx, in, modeLabel, limit, true)
+		return res, err
+	}
+	if hit {
+		if items, ok := decodeSearchCachePayload(raw); ok {
+			c.recordCacheOp(ctx, "hit")
+			if !telemetry.IsTelemetrySuppressed(ctx) {
+				c.metricsRegistry().ObserveLightRAGQuery(modeLabel, "ok", time.Since(totalStarted))
+			}
+			return cloneSearchResult(entity.SearchResult{
+				Query:    in.Query,
+				Provider: "graphiti",
+				Mode:     in.Mode,
+				Items:    items,
+			}, in.Query), nil
+		}
+		c.recordCacheOp(ctx, "error")
+		if !telemetry.IsTelemetrySuppressed(ctx) {
+			slog.WarnContext(ctx, "graphiti search cache payload invalid; falling back to live search",
+				"event", "graphiti.cache.decode",
+			)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		if !telemetry.IsTelemetrySuppressed(ctx) {
+			c.metricsRegistry().ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, err), time.Since(totalStarted))
+		}
+		return entity.SearchResult{}, err
+	}
+
+	c.recordCacheOp(ctx, "miss")
+
+	c.searchFlightMu.Lock()
+	if c.searchFlights == nil {
+		c.searchFlights = make(map[string]*inflightSearch)
+	}
+	if flight, exists := c.searchFlights[cacheKey]; exists {
+		c.searchFlightMu.Unlock()
+		select {
+		case <-flight.done:
+			if !telemetry.IsTelemetrySuppressed(ctx) {
+				c.metricsRegistry().ObserveLightRAGQuery(modeLabel, flight.queryOutcome, time.Since(totalStarted))
+			}
+			if flight.err != nil {
+				return entity.SearchResult{}, flight.err
+			}
+			return cloneSearchResult(flight.result, in.Query), nil
+		case <-ctx.Done():
+			if !telemetry.IsTelemetrySuppressed(ctx) {
+				c.metricsRegistry().ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, ctx.Err()), time.Since(totalStarted))
+			}
+			return entity.SearchResult{}, ctx.Err()
+		}
+	}
+
+	flight := &inflightSearch{done: make(chan struct{})}
+	c.searchFlights[cacheKey] = flight
+	c.searchFlightMu.Unlock()
+
+	go func() {
+		defer func() {
+			c.searchFlightMu.Lock()
+			delete(c.searchFlights, cacheKey)
+			c.searchFlightMu.Unlock()
+			close(flight.done)
+		}()
+		liveTimeout := max(c.queryTimeout+2*time.Second, 5*time.Second)
+		liveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveTimeout)
+		defer cancel()
+
+		liveRes, queryOutcome, liveErr := c.searchLive(liveCtx, in, modeLabel, limit, false)
+		flight.result = liveRes
+		flight.queryOutcome = queryOutcome
+		flight.err = liveErr
+
+		if liveErr == nil && !liveRes.Degraded {
+			if encoded, ok := encodeSearchCachePayload(liveRes.Items); ok {
+				ttl := c.searchCacheTTL
+				if len(liveRes.Items) == 0 {
+					ttl = c.effectiveEmptyCacheTTL()
+				}
+				if setErr := c.searchCache.Set(liveCtx, cacheKey, encoded, ttl); setErr != nil {
+					c.recordCacheOp(liveCtx, "error")
+					if !telemetry.IsTelemetrySuppressed(liveCtx) {
+						slog.WarnContext(liveCtx, "graphiti search cache set failed",
+							"event", "graphiti.cache.set",
+							"error_class", telemetry.ErrorClass(setErr),
+						)
+					}
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-flight.done:
+		if !telemetry.IsTelemetrySuppressed(ctx) {
+			c.metricsRegistry().ObserveLightRAGQuery(modeLabel, flight.queryOutcome, time.Since(totalStarted))
+		}
+		if flight.err != nil {
+			return entity.SearchResult{}, flight.err
+		}
+		return cloneSearchResult(flight.result, in.Query), nil
+	case <-ctx.Done():
+		if !telemetry.IsTelemetrySuppressed(ctx) {
+			c.metricsRegistry().ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, ctx.Err()), time.Since(totalStarted))
+		}
+		return entity.SearchResult{}, ctx.Err()
+	}
+}
+
+func (c *Client) searchLive(ctx context.Context, in entity.SearchInput, modeLabel string, limit int, recordQueryMetric bool) (entity.SearchResult, string, error) {
+	totalStarted := time.Now()
+	reg := c.metricsRegistry()
+	suppressed := telemetry.IsTelemetrySuppressed(ctx)
+	observeRequest := func(op, outcome string, d time.Duration) {
+		if !suppressed {
+			reg.ObserveLightRAGRequest(op, outcome, d)
+		}
+	}
+	observeQuery := func(outcome string) {
+		if recordQueryMetric && !suppressed {
+			reg.ObserveLightRAGQuery(modeLabel, outcome, time.Since(totalStarted))
+		}
+	}
+
 	tokens := ExtractSearchTokens(in.Query, maxQueryTokens)
 	rawTerms := ExtractRawQueryTerms(in.Query)
 
@@ -626,12 +839,12 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	pgCandidates, err := c.store.SearchEpisodesByTokens(ctx, in.GameCode, tokens, rawTerms, pgLimit)
 	if err != nil {
 		outcome := classifyStoreOutcome(ctx, err)
-		reg.ObserveLightRAGRequest("query", outcome, time.Since(totalStarted))
-		reg.ObserveLightRAGQuery(modeLabel, outcome, time.Since(totalStarted))
-		return entity.SearchResult{}, err
+		observeRequest("query", outcome, time.Since(totalStarted))
+		observeQuery(outcome)
+		return entity.SearchResult{}, outcome, err
 	}
 
-	groupIDs := c.resolveSearchGroupIDs(ctx, in.GameCode, pgCandidates)
+	groupIDs, listGroupsErr := c.resolveSearchGroupIDs(ctx, in.GameCode, pgCandidates)
 	includeHistorical := IsHistoricalQuery(in.Query)
 
 	type pgCandPayload struct {
@@ -690,21 +903,23 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		if sidecarOutcome == "ok" {
 			sidecarOutcome = "unavailable"
 		}
-		reg.ObserveLightRAGRequest("query", sidecarOutcome, sidecarDur)
-		reg.ObserveLightRAGQuery(modeLabel, sidecarOutcome, time.Since(totalStarted))
+		observeRequest("query", sidecarOutcome, sidecarDur)
+		observeQuery(sidecarOutcome)
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return entity.SearchResult{}, ctx.Err()
+			return entity.SearchResult{}, sidecarOutcome, ctx.Err()
 		}
-		slog.WarnContext(ctx, "graphiti sidecar search unavailable; degrading to PG exact-term chapters",
-			"event", "graphiti.search.degraded_pg",
-			"game_code", in.GameCode,
-			"status_code", statusCode,
-		)
-		return c.buildPGDegradedResult(in, pgCandidates, limit), nil
+		if !suppressed {
+			slog.WarnContext(ctx, "graphiti sidecar search unavailable; degrading to PG exact-term chapters",
+				"event", "graphiti.search.degraded_pg",
+				"game_code", in.GameCode,
+				"status_code", statusCode,
+			)
+		}
+		return c.buildPGDegradedResult(in, pgCandidates, limit), sidecarOutcome, nil
 	}
-	reg.ObserveLightRAGRequest("query", "ok", sidecarDur)
+	observeRequest("query", "ok", sidecarDur)
 
-	if respBody.RerankDegraded {
+	if respBody.RerankDegraded && !suppressed {
 		slog.WarnContext(ctx, "graphiti rerank degraded to deterministic RRF",
 			"event", "graphiti.rerank.fallback",
 			"game_code", in.GameCode,
@@ -728,16 +943,20 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		}
 	}
 	resolvedSources := map[string]knowledgeuc.TruthEpisodeSource{}
+	var resolveErr error
 	if len(uuidsToResolve) > 0 {
-		m, resolveErr := c.store.ResolveEpisodeSources(ctx, uuidsToResolve)
+		var m map[string]knowledgeuc.TruthEpisodeSource
+		m, resolveErr = c.store.ResolveEpisodeSources(ctx, uuidsToResolve)
 		if resolveErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				reg.ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, ctx.Err()), time.Since(totalStarted))
-				return entity.SearchResult{}, ctx.Err()
+				out := classifyStoreOutcome(ctx, ctx.Err())
+				observeQuery(out)
+				return entity.SearchResult{}, out, ctx.Err()
 			}
 			if errors.Is(resolveErr, context.Canceled) || errors.Is(resolveErr, context.DeadlineExceeded) {
-				reg.ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, resolveErr), time.Since(totalStarted))
-				return entity.SearchResult{}, resolveErr
+				out := classifyStoreOutcome(ctx, resolveErr)
+				observeQuery(out)
+				return entity.SearchResult{}, out, resolveErr
 			}
 		} else if m != nil {
 			resolvedSources = m
@@ -778,13 +997,14 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	if len(items) > limit {
 		items = items[:limit]
 	}
-	reg.ObserveLightRAGQuery(modeLabel, "ok", time.Since(totalStarted))
+	observeQuery("ok")
 	return entity.SearchResult{
 		Query:    in.Query,
 		Provider: "graphiti",
 		Mode:     in.Mode,
 		Items:    items,
-	}, nil
+		Degraded: respBody.RerankDegraded || resolveErr != nil || listGroupsErr != nil,
+	}, "ok", nil
 }
 
 func candidateEpisodeUUIDs(primary string, all []string) []string {
@@ -808,9 +1028,9 @@ func candidateEpisodeUUIDs(primary string, all []string) []string {
 	return out
 }
 
-func (c *Client) resolveSearchGroupIDs(ctx context.Context, gameCode string, pgCandidates []knowledgeuc.TruthEpisodeCandidate) []string {
+func (c *Client) resolveSearchGroupIDs(ctx context.Context, gameCode string, pgCandidates []knowledgeuc.TruthEpisodeCandidate) ([]string, error) {
 	if strings.TrimSpace(gameCode) != "" {
-		return []string{GroupIDForGame(gameCode)}
+		return []string{GroupIDForGame(gameCode)}, nil
 	}
 	out := make([]string, 0, 4)
 	seen := map[string]bool{}
@@ -830,6 +1050,7 @@ func (c *Client) resolveSearchGroupIDs(ctx context.Context, gameCode string, pgC
 			add(pc.GroupID)
 		}
 	}
+	var listErr error
 	if len(out) == 0 {
 		if active, err := c.store.ListActiveGroupIDs(ctx); err == nil {
 			for _, g := range active {
@@ -840,10 +1061,12 @@ func (c *Client) resolveSearchGroupIDs(ctx context.Context, gameCode string, pgC
 					add(g)
 				}
 			}
+		} else {
+			listErr = err
 		}
 	}
 	add("global")
-	return out
+	return out, listErr
 }
 
 func (c *Client) buildPGDegradedResult(in entity.SearchInput, pgCandidates []knowledgeuc.TruthEpisodeCandidate, limit int) entity.SearchResult {
@@ -872,6 +1095,7 @@ func (c *Client) buildPGDegradedResult(in entity.SearchInput, pgCandidates []kno
 		Provider: "graphiti_degraded_pg",
 		Mode:     in.Mode,
 		Items:    items,
+		Degraded: true,
 	}
 }
 

@@ -56,20 +56,25 @@ type RedisPoolSummaryDTO struct {
 }
 
 type AssistantSummaryDTO struct {
-	TotalRuns         uint64            `json:"totalRuns"`
-	ErrorRuns         uint64            `json:"errorRuns"`
-	TTFTP50Ms         float64           `json:"ttftP50Ms"`
-	TTFTP95Ms         float64           `json:"ttftP95Ms"`
-	FallbacksTotal    uint64            `json:"fallbacksTotal"`
-	FallbackByReason  map[string]uint64 `json:"fallbackByReason"`
-	FeedbackUp        uint64            `json:"feedbackUp"`
-	FeedbackDown      uint64            `json:"feedbackDown"`
-	WebSearchOK       uint64            `json:"webSearchOk"`
-	WebSearchFallback uint64            `json:"webSearchFallback"`
-	WebSearchError    uint64            `json:"webSearchError"`
-	WebFetchOK        uint64            `json:"webFetchOk"`
-	WebFetchError     uint64            `json:"webFetchError"`
-	WebFetchSSRFBlock uint64            `json:"webFetchSsrfBlocked"`
+	TotalRuns               uint64            `json:"totalRuns"`
+	ErrorRuns               uint64            `json:"errorRuns"`
+	TTFTP50Ms               float64           `json:"ttftP50Ms"`
+	TTFTP95Ms               float64           `json:"ttftP95Ms"`
+	FallbacksTotal          uint64            `json:"fallbacksTotal"`
+	FallbackByReason        map[string]uint64 `json:"fallbackByReason"`
+	FeedbackUp              uint64            `json:"feedbackUp"`
+	FeedbackDown            uint64            `json:"feedbackDown"`
+	WebSearchOK             uint64            `json:"webSearchOk"`
+	WebSearchFallback       uint64            `json:"webSearchFallback"`
+	WebSearchError          uint64            `json:"webSearchError"`
+	WebFetchOK              uint64            `json:"webFetchOk"`
+	WebFetchError           uint64            `json:"webFetchError"`
+	WebFetchSSRFBlock       uint64            `json:"webFetchSsrfBlocked"`
+	ReplyCacheHit           uint64            `json:"replyCacheHit"`
+	ReplyCacheMiss          uint64            `json:"replyCacheMiss"`
+	ReplyCacheBypass        uint64            `json:"replyCacheBypass"`
+	ReplyCacheError         uint64            `json:"replyCacheError"`
+	GuardrailStaticRefusals uint64            `json:"guardrailStaticRefusals"`
 }
 
 type ModelSummaryDTO struct {
@@ -81,14 +86,18 @@ type ModelSummaryDTO struct {
 }
 
 type LightRAGSummaryDTO struct {
-	TotalRequests    uint64         `json:"totalRequests"`
-	ErrorRequests    uint64         `json:"errorRequests"`
-	QueriesTotal     uint64         `json:"queriesTotal"`
-	QueryP95Ms       float64        `json:"queryP95Ms"`
-	Healthy          bool           `json:"healthy"`
-	PipelineActive   bool           `json:"pipelineActive"`
-	RecoveryRequired bool           `json:"recoveryRequired"`
-	Documents        map[string]int `json:"documents"`
+	TotalRequests     uint64         `json:"totalRequests"`
+	ErrorRequests     uint64         `json:"errorRequests"`
+	QueriesTotal      uint64         `json:"queriesTotal"`
+	QueryP95Ms        float64        `json:"queryP95Ms"`
+	Healthy           bool           `json:"healthy"`
+	PipelineActive    bool           `json:"pipelineActive"`
+	RecoveryRequired  bool           `json:"recoveryRequired"`
+	Documents         map[string]int `json:"documents"`
+	SearchCacheHit    uint64         `json:"searchCacheHit"`
+	SearchCacheMiss   uint64         `json:"searchCacheMiss"`
+	SearchCacheBypass uint64         `json:"searchCacheBypass"`
+	SearchCacheError  uint64         `json:"searchCacheError"`
 }
 
 type RuntimeSummaryDTO struct {
@@ -249,30 +258,39 @@ func PresentOverview(in entity.Overview) OverviewResponse {
 			Timeouts:   in.Redis.Timeouts,
 		},
 		LightRAG: LightRAGSummaryDTO{
-			TotalRequests:    in.LightRAG.TotalRequests,
-			ErrorRequests:    in.LightRAG.ErrorRequests,
-			QueriesTotal:     in.LightRAG.QueriesTotal,
-			QueryP95Ms:       in.LightRAG.QueryP95Ms,
-			Healthy:          in.LightRAG.Healthy,
-			PipelineActive:   in.LightRAG.PipelineActive,
-			RecoveryRequired: in.LightRAG.RecoveryRequired,
-			Documents:        docs,
+			TotalRequests:     in.LightRAG.TotalRequests,
+			ErrorRequests:     in.LightRAG.ErrorRequests,
+			QueriesTotal:      in.LightRAG.QueriesTotal,
+			QueryP95Ms:        in.LightRAG.QueryP95Ms,
+			Healthy:           in.LightRAG.Healthy,
+			PipelineActive:    in.LightRAG.PipelineActive,
+			RecoveryRequired:  in.LightRAG.RecoveryRequired,
+			Documents:         docs,
+			SearchCacheHit:    in.LightRAG.SearchCacheHit,
+			SearchCacheMiss:   in.LightRAG.SearchCacheMiss,
+			SearchCacheBypass: in.LightRAG.SearchCacheBypass,
+			SearchCacheError:  in.LightRAG.SearchCacheError,
 		},
 		Assistant: AssistantSummaryDTO{
-			TotalRuns:         in.Assistant.TotalRuns,
-			ErrorRuns:         in.Assistant.ErrorRuns,
-			TTFTP50Ms:         in.Assistant.TTFTP50Ms,
-			TTFTP95Ms:         in.Assistant.TTFTP95Ms,
-			FallbacksTotal:    in.Assistant.FallbacksTotal,
-			FallbackByReason:  fallbacks,
-			FeedbackUp:        in.Assistant.FeedbackUp,
-			FeedbackDown:      in.Assistant.FeedbackDown,
-			WebSearchOK:       in.Assistant.WebSearchOK,
-			WebSearchFallback: in.Assistant.WebSearchFallback,
-			WebSearchError:    in.Assistant.WebSearchError,
-			WebFetchOK:        in.Assistant.WebFetchOK,
-			WebFetchError:     in.Assistant.WebFetchError,
-			WebFetchSSRFBlock: in.Assistant.WebFetchSSRFBlock,
+			TotalRuns:               in.Assistant.TotalRuns,
+			ErrorRuns:               in.Assistant.ErrorRuns,
+			TTFTP50Ms:               in.Assistant.TTFTP50Ms,
+			TTFTP95Ms:               in.Assistant.TTFTP95Ms,
+			FallbacksTotal:          in.Assistant.FallbacksTotal,
+			FallbackByReason:        fallbacks,
+			FeedbackUp:              in.Assistant.FeedbackUp,
+			FeedbackDown:            in.Assistant.FeedbackDown,
+			WebSearchOK:             in.Assistant.WebSearchOK,
+			WebSearchFallback:       in.Assistant.WebSearchFallback,
+			WebSearchError:          in.Assistant.WebSearchError,
+			WebFetchOK:              in.Assistant.WebFetchOK,
+			WebFetchError:           in.Assistant.WebFetchError,
+			WebFetchSSRFBlock:       in.Assistant.WebFetchSSRFBlock,
+			ReplyCacheHit:           in.Assistant.ReplyCacheHit,
+			ReplyCacheMiss:          in.Assistant.ReplyCacheMiss,
+			ReplyCacheBypass:        in.Assistant.ReplyCacheBypass,
+			ReplyCacheError:         in.Assistant.ReplyCacheError,
+			GuardrailStaticRefusals: in.Assistant.GuardrailStaticRefusals,
 		},
 		Model: ModelSummaryDTO{
 			TotalRequests:    in.Model.TotalRequests,

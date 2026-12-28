@@ -25,7 +25,7 @@ func filterAssistantMetricLines(prom string) string {
 		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "xiaolanhe_assistant_") || strings.HasPrefix(line, "xiaolanhe_model_") || strings.HasPrefix(line, "xiaolanhe_lightrag_") {
+		if strings.HasPrefix(line, "xiaolanhe_assistant_") || strings.HasPrefix(line, "xiaolanhe_model_") || strings.HasPrefix(line, "xiaolanhe_lightrag_") || strings.HasPrefix(line, "xiaolanhe_cache_") {
 			out = append(out, line)
 		}
 	}
