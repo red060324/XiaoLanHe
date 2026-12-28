@@ -22,11 +22,15 @@ const testGraphitiKey = "0123456789abcdef0123456789abcdef"
 
 // fakeTruthStore is a concurrency-safe in-memory TruthStore for deterministic -race unit tests.
 type fakeTruthStore struct {
-	mu       sync.Mutex
-	docs     map[string]knowledgeuc.TruthDocument
-	bySource map[string]string
-	episodes map[string][]knowledgeuc.TruthEpisode
-	nextEpID int64
+	mu              sync.Mutex
+	docs            map[string]knowledgeuc.TruthDocument
+	bySource        map[string]string
+	episodes        map[string][]knowledgeuc.TruthEpisode
+	nextEpID        int64
+	resolveCalls    int
+	lastResolveArgs []string
+	resolveErr      error
+	resolveHook     func(context.Context, []string) error
 }
 
 func newFakeTruthStore() *fakeTruthStore {
@@ -297,7 +301,21 @@ func (f *fakeTruthStore) SearchEpisodesByTokens(_ context.Context, gameCode stri
 	return out, nil
 }
 
-func (f *fakeTruthStore) ResolveEpisodeSources(_ context.Context, episodeUUIDs []string) (map[string]knowledgeuc.TruthEpisodeSource, error) {
+func (f *fakeTruthStore) ResolveEpisodeSources(ctx context.Context, episodeUUIDs []string) (map[string]knowledgeuc.TruthEpisodeSource, error) {
+	f.mu.Lock()
+	f.resolveCalls++
+	f.lastResolveArgs = append([]string(nil), episodeUUIDs...)
+	hook := f.resolveHook
+	injectErr := f.resolveErr
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, episodeUUIDs); err != nil {
+			return nil, err
+		}
+	}
+	if injectErr != nil {
+		return nil, injectErr
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	want := map[string]bool{}
@@ -737,4 +755,339 @@ func TestV9DocumentLifecycleInFlightGuardsDeleteAndDrain(t *testing.T) {
 	if err := client.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
+}
+
+// V4: Multi-UUID ordered batch source backfill (two registered UUIDs, empty primary, legacy single-field,
+// all-unregistered orphan-only non-fabrication, non-cancel DB error fallback), cross-layer Service.Search
+// limit=3/4/5 and assistant SearchAdapter end-to-end assertions, plus ctx cancellation propagation under -race.
+func TestV4MultiUUIDSourceBackfillCrossLayerFilterAndCancellation(t *testing.T) {
+	store := newFakeTruthStore()
+	stsKey1 := "xlh-g-slay-the-spire-" + strings.Repeat("1", 64) + ".txt"
+	stsKey2 := "xlh-g-slay-the-spire-" + strings.Repeat("2", 64) + ".txt"
+	stsKeyLegacy := "xlh-g-slay-the-spire-" + strings.Repeat("3", 64) + ".txt"
+
+	seedDoc := func(sourceKey, gameCode, patchVer, epUUID, content string) {
+		doc := knowledgeuc.TruthDocument{
+			ID:           graphiti.StableDocumentID(sourceKey),
+			SourceKey:    sourceKey,
+			GameCode:     gameCode,
+			GroupID:      graphiti.GroupIDForGame(gameCode),
+			SourceType:   "wiki_guide",
+			Title:        "doc-" + patchVer,
+			PatchVersion: patchVer,
+			Status:       knowledgeuc.DocStatusProcessed,
+			TrackID:      graphiti.StableTrackID(sourceKey),
+		}
+		ep := knowledgeuc.TruthEpisode{
+			SeqIndex:     0,
+			HeadingPath:  "核心机制",
+			Content:      content,
+			SearchTokens: graphiti.ExtractSearchTokens(content, 256),
+			EpisodeUUID:  epUUID,
+			Status:       knowledgeuc.DocStatusProcessed,
+		}
+		_, _, _, _ = store.CreateOrGetDocument(context.Background(), doc, []knowledgeuc.TruthEpisode{ep})
+	}
+	seedDoc(stsKey1, "slay-the-spire", "2.4", "ep-reg-1", "故障机器人集中属性可以增强充能球效果。")
+	seedDoc(stsKey2, "slay-the-spire", "2.3", "ep-reg-2", "充能球被动触发与激发机制详解。")
+	seedDoc(stsKeyLegacy, "slay-the-spire", "2.2", "ep-reg-legacy", "兼容单字段引用的旧版攻略。")
+
+	var (
+		mu       sync.Mutex
+		scenario = "multi"
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testGraphitiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/v1/search" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		sc := scenario
+		mu.Unlock()
+
+		var items []map[string]any
+		switch sc {
+		case "multi":
+			items = []map[string]any{
+				{
+					"kind":         "chunk",
+					"text":         "正文段落0",
+					"episode_uuid": "ep-chunk-keyed",
+					"source_key":   stsKey1,
+					"score":        0.99,
+				},
+				{
+					"kind":          "relationship",
+					"text":          "双已登记有序边：集中增强充能球",
+					"episode_uuid":  "ep-old",
+					"episode_uuids": []string{"ep-old", "ep-reg-1", "ep-reg-2"},
+					"source_key":    "",
+					"score":         0.92,
+					"attributes":    map[string]string{"relation": "ENHANCES", "group_id": "slay_the_spire"},
+				},
+				{
+					"kind":          "relationship",
+					"text":          "首空次已登记边：激发充能球",
+					"episode_uuid":  "",
+					"episode_uuids": []string{"", "ep-old", "ep-reg-2"},
+					"source_key":    "",
+					"score":         0.88,
+					"attributes":    map[string]string{"relation": "TRIGGERS", "group_id": "slay_the_spire"},
+				},
+				{
+					"kind":         "relationship",
+					"text":         "旧侧车单字段兼容边",
+					"episode_uuid": "ep-reg-legacy",
+					"source_key":   "",
+					"score":        0.85,
+					"attributes":   map[string]string{"relation": "COMPAT", "group_id": "slay_the_spire"},
+				},
+				{
+					"kind":          "relationship",
+					"text":          "仅指向未登记旧节点的边",
+					"episode_uuid":  "ep-orphan-only",
+					"episode_uuids": []string{"ep-orphan-only", "ep-orphan-2"},
+					"source_key":    "",
+					"score":         0.80,
+					"attributes":    map[string]string{"relation": "ORPHAN", "group_id": "slay_the_spire"},
+				},
+			}
+		case "new_order":
+			// Fixed sidecar order: grounded relationship at slot 1 (2nd item), entity at slot 5 (6th item).
+			items = []map[string]any{
+				{"kind": "chunk", "text": "c1", "episode_uuid": "ep-c1", "source_key": stsKey1, "score": 0.99},
+				{
+					"kind":          "relationship",
+					"text":          "集中属性增强充能球效果",
+					"episode_uuid":  "ep-old",
+					"episode_uuids": []string{"ep-old", "ep-reg-1", "ep-reg-2"},
+					"source_key":    "",
+					"score":         0.72,
+					"attributes":    map[string]string{"relation": "ENHANCES", "group_id": "slay_the_spire"},
+				},
+				{"kind": "chunk", "text": "c2", "episode_uuid": "ep-c2", "source_key": stsKey1, "score": 0.93},
+				{"kind": "chunk", "text": "c3", "episode_uuid": "ep-c3", "source_key": stsKey2, "score": 0.88},
+				{"kind": "chunk", "text": "c4", "episode_uuid": "ep-c4", "source_key": stsKey2, "score": 0.85},
+				{"kind": "entity", "text": "E1: 故障机器人", "episode_uuid": "", "source_key": "", "score": 0.95},
+			}
+		case "old_order":
+			// Broken legacy order (line-159 re-sort): entity at slot 1, grounded relationship pushed to slot 5.
+			items = []map[string]any{
+				{"kind": "chunk", "text": "c1", "episode_uuid": "ep-c1", "source_key": stsKey1, "score": 0.99},
+				{"kind": "entity", "text": "E1: 故障机器人", "episode_uuid": "", "source_key": "", "score": 0.95},
+				{"kind": "chunk", "text": "c2", "episode_uuid": "ep-c2", "source_key": stsKey1, "score": 0.93},
+				{"kind": "chunk", "text": "c3", "episode_uuid": "ep-c3", "source_key": stsKey2, "score": 0.88},
+				{"kind": "chunk", "text": "c4", "episode_uuid": "ep-c4", "source_key": stsKey2, "score": 0.85},
+				{
+					"kind":          "relationship",
+					"text":          "集中属性增强充能球效果",
+					"episode_uuid":  "ep-old",
+					"episode_uuids": []string{"ep-old", "ep-reg-1", "ep-reg-2"},
+					"source_key":    "",
+					"score":         0.72,
+					"attributes":    map[string]string{"relation": "ENHANCES", "group_id": "slay_the_spire"},
+				},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items":              items,
+			"include_historical": false,
+			"rerank_degraded":    false,
+		})
+	}))
+	defer srv.Close()
+
+	client, err := graphiti.NewClient(graphiti.Config{
+		BaseURL:       srv.URL,
+		APIKey:        testGraphitiKey,
+		AllowInsecure: true,
+		Timeout:       3 * time.Second,
+		QueryTimeout:  2 * time.Second,
+	}, store)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = client.Shutdown(context.Background()) }()
+
+	svc := knowledgeuc.NewService(client)
+	adapter := assistantlightrag.NewSearchAdapter(svc)
+
+	// 1) Multi-UUID deterministic order, single batched deduplicated call, legacy compat, and orphan non-fabrication.
+	res, err := client.Search(context.Background(), entity.SearchInput{
+		Query:    "充能球",
+		GameCode: "slay-the-spire",
+		Mode:     entity.ModeMix,
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatalf("client.Search multi: %v", err)
+	}
+	store.mu.Lock()
+	calls := store.resolveCalls
+	gotArgs := append([]string(nil), store.lastResolveArgs...)
+	store.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 batched ResolveEpisodeSources call, got %d", calls)
+	}
+	wantArgs := []string{"ep-old", "ep-reg-1", "ep-reg-2", "ep-reg-legacy", "ep-orphan-only", "ep-orphan-2"}
+	if !slices.Equal(gotArgs, wantArgs) {
+		t.Fatalf("expected deduplicated resolve args %v (excluding keyed chunk), got %v", wantArgs, gotArgs)
+	}
+	if len(res.Items) != 5 {
+		t.Fatalf("expected 5 items, got %d", len(res.Items))
+	}
+	// Item 1: two registered UUIDs ["ep-old", "ep-reg-1", "ep-reg-2"] -> MUST deterministically pick ep-reg-1!
+	if res.Items[1].SourceKey != stsKey1 || res.Items[1].ReferenceID != "ep-reg-1" || res.Items[1].Attributes["patch_version"] != "2.4" {
+		t.Fatalf("ordered multi-UUID backfill mismatch: %+v", res.Items[1])
+	}
+	// Item 2: empty primary + ["", "ep-old", "ep-reg-2"] -> picks ep-reg-2
+	if res.Items[2].SourceKey != stsKey2 || res.Items[2].ReferenceID != "ep-reg-2" || res.Items[2].Attributes["patch_version"] != "2.3" {
+		t.Fatalf("empty-primary multi-UUID backfill mismatch: %+v", res.Items[2])
+	}
+	// Item 3: legacy single episode_uuid backward compatibility
+	if res.Items[3].SourceKey != stsKeyLegacy || res.Items[3].ReferenceID != "ep-reg-legacy" || res.Items[3].Attributes["patch_version"] != "2.2" {
+		t.Fatalf("legacy single episode_uuid backfill mismatch: %+v", res.Items[3])
+	}
+	// Item 4: all-unregistered orphan-only edge -> MUST keep SourceKey="" and original ReferenceID, never fabricate
+	if res.Items[4].SourceKey != "" || res.Items[4].ReferenceID != "ep-orphan-only" {
+		t.Fatalf("orphan-only edge must stay unkeyed with original ReferenceID: %+v", res.Items[4])
+	}
+
+	// Verify through Service.Search that orphan-only edge falls into neutral (after all matched items).
+	svcRes, err := svc.Search(context.Background(), entity.SearchInput{
+		Query:    "充能球",
+		GameCode: "slay-the-spire",
+		Mode:     entity.ModeMix,
+		Limit:    5,
+	})
+	if err != nil {
+		t.Fatalf("svc.Search multi: %v", err)
+	}
+	if len(svcRes.Items) != 5 || svcRes.Items[4].SourceKey != "" || svcRes.Items[4].ReferenceID != "ep-orphan-only" {
+		t.Fatalf("expected orphan-only edge placed in neutral at tail, got %+v", svcRes.Items)
+	}
+
+	// 2) Non-cancel ResolveEpisodeSources DB error: graceful fallback, SourceKey="" & ReferenceID preserved.
+	store.mu.Lock()
+	store.resolveErr = errors.New("temporary db hiccup")
+	store.mu.Unlock()
+	errRes, err := client.Search(context.Background(), entity.SearchInput{
+		Query:    "充能球",
+		GameCode: "slay-the-spire",
+		Mode:     entity.ModeMix,
+		Limit:    10,
+	})
+	store.mu.Lock()
+	store.resolveErr = nil
+	store.mu.Unlock()
+	if err != nil {
+		t.Fatalf("expected graceful fallback on non-cancel ResolveEpisodeSources error, got %v", err)
+	}
+	if errRes.Items[1].SourceKey != "" || errRes.Items[1].ReferenceID != "ep-old" {
+		t.Fatalf("non-cancel DB error must keep SourceKey empty and original ReferenceID, got %+v", errRes.Items[1])
+	}
+
+	// 3) Cross-layer Service.Search(limit=3/4/5) new order vs old order counterexample + SearchAdapter.SearchEvidence.
+	mu.Lock()
+	scenario = "new_order"
+	mu.Unlock()
+	for _, lim := range []int{3, 4, 5} {
+		got, err := svc.Search(context.Background(), entity.SearchInput{
+			Query:    "充能球",
+			GameCode: "slay-the-spire",
+			Mode:     entity.ModeMix,
+			Limit:    lim,
+		})
+		if err != nil {
+			t.Fatalf("svc.Search new_order limit=%d: %v", lim, err)
+		}
+		if len(got.Items) != lim || got.Items[1].Kind != "relationship" || got.Items[1].SourceKey != stsKey1 || got.Items[1].ReferenceID != "ep-reg-1" {
+			t.Fatalf("new_order limit=%d expected backfilled relationship at index 1, got %+v", lim, got.Items)
+		}
+	}
+	// Assistant SearchAdapter end-to-end with gameCode non-empty and empty at limit=5.
+	for _, gc := range []string{"slay-the-spire", ""} {
+		evs, err := adapter.SearchEvidence(context.Background(), "充能球", gc, "", "mix", 5)
+		if err != nil {
+			t.Fatalf("SearchEvidence(gameCode=%q): %v", gc, err)
+		}
+		var foundRel bool
+		for _, ev := range evs {
+			if ev.Title == stsKey1 && strings.Contains(ev.Content, "[relationship") && strings.Contains(ev.Content, "patch:2.4") {
+				foundRel = true
+			}
+		}
+		if !foundRel {
+			t.Fatalf("SearchEvidence(gameCode=%q) missing backfilled relationship with Title & patch tag: %+v", gc, evs)
+		}
+	}
+
+	// Counterexample: old order with entity at slot 1 drops relationship completely at limit=3 and limit=4!
+	mu.Lock()
+	scenario = "old_order"
+	mu.Unlock()
+	for _, lim := range []int{3, 4} {
+		got, err := svc.Search(context.Background(), entity.SearchInput{
+			Query:    "充能球",
+			GameCode: "slay-the-spire",
+			Mode:     entity.ModeMix,
+			Limit:    lim,
+		})
+		if err != nil {
+			t.Fatalf("svc.Search old_order limit=%d: %v", lim, err)
+		}
+		for _, it := range got.Items {
+			if it.Kind == "relationship" {
+				t.Fatalf("old_order counterexample expected relationship evicted at limit=%d, got %+v", lim, got.Items)
+			}
+		}
+	}
+
+	// 4) Explicit context cancellation propagation on BOTH sidecar call AND ResolveEpisodeSources call!
+	mu.Lock()
+	scenario = "multi"
+	mu.Unlock()
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if got, err := svc.Search(canceledCtx, entity.SearchInput{Query: "充能球", GameCode: "slay-the-spire", Mode: entity.ModeMix, Limit: 5}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on canceled sidecar search (not degraded PG), got res=%+v err=%v", got, err)
+	}
+
+	resolveCtx, cancelInResolve := context.WithCancel(context.Background())
+	store.mu.Lock()
+	store.resolveHook = func(_ context.Context, _ []string) error {
+		cancelInResolve()
+		return context.Canceled
+	}
+	store.mu.Unlock()
+	if got, err := svc.Search(resolveCtx, entity.SearchInput{Query: "充能球", GameCode: "slay-the-spire", Mode: entity.ModeMix, Limit: 5}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled propagated from ResolveEpisodeSources, got res=%+v err=%v", got, err)
+	}
+	store.mu.Lock()
+	store.resolveHook = nil
+	store.mu.Unlock()
+
+	// 5) Concurrent multi-UUID searches under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, searchErr := svc.Search(context.Background(), entity.SearchInput{
+				Query:    "充能球",
+				GameCode: "slay-the-spire",
+				Mode:     entity.ModeMix,
+				Limit:    5,
+			})
+			if searchErr != nil || len(got.Items) != 5 {
+				t.Errorf("concurrent multi-UUID search failed: len=%d err=%v", len(got.Items), searchErr)
+			}
+		}()
+	}
+	wg.Wait()
 }
