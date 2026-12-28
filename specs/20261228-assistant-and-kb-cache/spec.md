@@ -1,7 +1,7 @@
 # AI 助手精确回复缓存、Graphiti 检索缓存与注入静态拒答
 
 - Format: 2
-- Status: READY
+- Status: COMPLETE
 - Mode: FULL
 - Risk: high
 - Branch: feat/assistant-and-kb-cache
