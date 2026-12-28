@@ -17,5 +17,5 @@ services:
 networks:
   xlh-search-egress:
     # Isolated public-egress bridge network for optional SearXNG fallback;
-    # never attached to MySQL/Redis/Milvus private networks.
+    # never attached to PostgreSQL/Redis/FalkorDB private networks.
     driver: bridge

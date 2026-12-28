@@ -179,3 +179,65 @@ func TestV10ScopedGraphParamsAndDeleteConflictHTTP(t *testing.T) {
 		t.Fatalf("expected 409 for in-flight document delete, got %d body=%s", w.Code, w.Body.String())
 	}
 }
+
+func TestV3GraphEdgeTemporalWireJSON(t *testing.T) {
+	prov := &graphFakeProvider{
+		labels: []string{"催化剂(Catalyst)", "中毒"},
+		snapshot: entity.GraphSnapshot{
+			Nodes: []entity.GraphNode{
+				{ID: "n1", Label: "催化剂(Catalyst)", EntityType: "Skill"},
+				{ID: "n2", Label: "中毒", EntityType: "Mechanic"},
+			},
+			Edges: []entity.GraphEdge{
+				{
+					ID:          "e-active",
+					Source:      "n1",
+					Target:      "n2",
+					Keywords:    "AMPLIFIES",
+					Description: "当前版本翻倍中毒层数",
+					Weight:      1,
+					ValidAt:     "2026-12-26T00:00:00Z",
+				},
+				{
+					ID:          "e-historical",
+					Source:      "n1",
+					Target:      "n2",
+					Keywords:    "AMPLIFIES",
+					Description: "旧版本效果",
+					Weight:      1,
+					ValidAt:     "2025-01-01T00:00:00Z",
+					InvalidAt:   "2026-12-26T00:00:00Z",
+				},
+			},
+		},
+	}
+	h := NewHTTP(knowledge.NewService(prov), graphAuthStub{}, "http://localhost:8080")
+	r := server.Default()
+	h.Register(r)
+
+	adminCookie := ut.Header{Key: "Cookie", Value: "xlh_session=admin-token"}
+	w := ut.PerformRequest(r.Engine, http.MethodGet, "/api/knowledge/graph?label=*&includeHistorical=true", nil, adminCookie)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var raw struct {
+		Edges []map[string]any `json:"edges"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode graph response: %v", err)
+	}
+	if len(raw.Edges) != 2 {
+		t.Fatalf("expected 2 edges, got %d", len(raw.Edges))
+	}
+	// Active edge must emit validAt and OMIT invalidAt (omitempty).
+	if raw.Edges[0]["validAt"] != "2026-12-26T00:00:00Z" {
+		t.Fatalf("active edge validAt=%v", raw.Edges[0]["validAt"])
+	}
+	if _, hasInvalid := raw.Edges[0]["invalidAt"]; hasInvalid {
+		t.Fatalf("active edge must omit invalidAt, got %v", raw.Edges[0])
+	}
+	// Historical edge must emit both validAt and invalidAt.
+	if raw.Edges[1]["validAt"] != "2025-01-01T00:00:00Z" || raw.Edges[1]["invalidAt"] != "2026-12-26T00:00:00Z" {
+		t.Fatalf("historical edge timestamps mismatch: %v", raw.Edges[1])
+	}
+}

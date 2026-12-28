@@ -279,6 +279,35 @@ func (s *Store) ListDocuments(ctx context.Context, in entity.ListInput) (entity.
 	}, nil
 }
 
+func (s *Store) CountDocumentsByStatus(ctx context.Context) (map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT UPPER(status), COUNT(*)
+		FROM knowledge_documents
+		GROUP BY UPPER(status)
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("count knowledge_documents by status: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, fmt.Errorf("scan knowledge_documents status count: %w", err)
+		}
+		key := strings.ToUpper(strings.TrimSpace(status))
+		if key != "" {
+			counts[key] = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
+
 func (s *Store) GetTrack(ctx context.Context, trackID string) (entity.Track, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, source_key, status, title, source_type, game_code,

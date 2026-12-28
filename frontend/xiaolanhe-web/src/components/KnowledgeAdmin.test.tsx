@@ -56,6 +56,8 @@ describe('KnowledgeAdmin', () => {
     expect(
       screen.getByText('xlh-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.txt'),
     ).toBeInTheDocument();
+    expect(screen.getByText('知识库管理')).toBeInTheDocument();
+    expect(screen.queryByText(/LightRAG/i)).not.toBeInTheDocument();
   });
 
   it('fetches cleaned URL preview into draft without auto-submitting, confirms overwrite, and preserves draft on error', async () => {

@@ -16,14 +16,13 @@ Run from the repository root. `Makefile` is the canonical command interface.
 | `make web-build` | TypeScript and Vite production build |
 | `make architecture` | Clean Architecture import boundary check |
 | `make spec-drift BASE_REF=origin/master` | Check the full change against a matching approved spec |
-| `make verify` | Normal local Go/frontend/architecture gate |
+| `make graphiti-static` | Compile and unit-test the Graphiti 1.0 FastAPI sidecar (`deploy/graphiti/`) |
+| `make postgres-static` | Run static/unit tests across all PostgreSQL repository and migration packages |
+| `make verify` | Normal local Go/frontend/architecture/Graphiti gate |
 | `make pr-check BASE_REF=origin/master` | Reproduce the GitHub Actions check job |
 | `make ci BASE_REF=origin/master` | Extended local suite including race tests, eval and production web build |
 | `make docker-build` | Deployment image build when deployment files change |
-| `make lightrag-static` | Verify the immutable native-store manifest and lifecycle script syntax |
-| `make lightrag-live` | Verify auth, public-health redaction, version, topology, stores and pipeline contract on a running service |
-| `make lightrag-lifecycle` | Explicitly acknowledged isolated real-provider ingest/query/restart/backup/restore/delete gate |
-| `make integration-live` | Fail-fast PostgreSQL, Redis, RocketMQ and LightRAG integration gate after provisioning the real local stack |
+| `make integration-live` | Fail-fast PostgreSQL, Redis and RocketMQ integration gate after provisioning the real local stack |
 
 Use an exact package/test first during development:
 
@@ -36,7 +35,8 @@ go test ./internal/assistant/... -run '^TestName$' -count=1
 Install Go from go.mod, Node 22, ripgrep and the locked web dependencies
 (`npm --prefix frontend/xiaolanhe-web ci`). Fetch master and ensure Git has
 the merge base. Run `make pr-check BASE_REF=origin/master` on your branch.
-It runs formatting, vet, hooks, architecture, spec drift, Go tests and Vitest.
+It runs formatting, vet, hooks, architecture, spec drift, workflow tests,
+Graphiti sidecar static tests, Go tests and Vitest.
 Run `make workflow-test` for offline workflow regression cases. These also run
 in pr-check. The [Format 2 checks](../reference/spec-quality.md) validate
 recorded evidence and versions. Review approval remains a human decision.
@@ -47,19 +47,8 @@ Only successful master push or manual master runs publish and deploy.
 PR jobs never use deployment credentials. Branch protection is separate.
 
 For opt-in middleware tests, follow the [local setup](../../README.md),
-configure the test endpoints required by the Makefile, then run
-`make integration-live`. For an empty, isolated LightRAG stack only,
-`bash deploy/check-lightrag-local.sh` combines bootstrap, contract checks,
-guarded startup and live verification. Set a dedicated COMPOSE_PROJECT_NAME
-and the bootstrap variables from the README first. It starts real services,
-leaves them running and prints service logs to stderr on failure. Keep logs
-private. Use the same project and environment for `make lightrag-down`.
-For a provisioned stack use `make lightrag-live` directly.
-
-
-`make lightrag-lifecycle` is intentionally outside routine CI because it performs
-real provider calls and destroys its own disposable test volume. It refuses to run
-without `XLH_LIGHTRAG_LIFECYCLE_ACK=isolated-destructive-test`.
+configure the test endpoints required by the Makefile (`XLH_POSTGRES_TEST_DSN`,
+`XLH_TEST_REDIS_URL`, `XLH_TEST_ROCKETMQ_*`), then run `make integration-live`.
 
 ## Change-To-Check Matrix
 
@@ -71,6 +60,7 @@ without `XLH_LIGHTRAG_LIFECYCLE_ACK=isolated-destructive-test`.
 | HTTP/SSE contract | presenter/handler tests and wire-level case |
 | PostgreSQL/schema | migration on clean DB, compatibility/constraint cases |
 | Provider adapter | local stub success/error/timeout/malformed cases |
+| Graphiti sidecar | `make graphiti-static`, `go test -v ./deploy` |
 | Frontend | affected test when present and `make web-build` |
 | Docker/deploy | `make docker-build`, health and rollback plan |
 | Real model/search | ROLLOUT smoke only; record cost-bearing credentials/environment |

@@ -1,9 +1,8 @@
 GO_PACKAGES ?= ./...
 WEB_DIR := frontend/xiaolanhe-web
 BASE_REF ?= origin/master
-LIGHTRAG_COMPOSE_FILE ?= deploy/docker-compose.lightrag.yml
 
-.PHONY: fmt-check vet test test-race eval web-test web-build hooks architecture spec-drift verify ci integration-live docker-build middleware-config middleware-up middleware-down postgres-static postgres-live redis-live rocketmq-live milvus-static milvus-live fence-static fence-live lightrag-static lightrag-config lightrag-bootstrap-empty lightrag-up lightrag-down lightrag-live lightrag-lifecycle graphiti-static
+.PHONY: fmt-check vet test test-race eval web-test web-build hooks architecture spec-drift verify ci integration-live docker-build middleware-config middleware-up middleware-down observability-up observability-down postgres-static postgres-live redis-live rocketmq-live graphiti-static
 
 fmt-check:
 	@files="$$(gofmt -l $$(find cmd internal -type f -name '*.go'))"; \
@@ -43,12 +42,11 @@ spec-drift:
 pr-check:
 	@command -v rg >/dev/null || { echo "ripgrep is required" >&2; exit 1; }
 	@git merge-base HEAD "$(BASE_REF)" >/dev/null || { echo "Missing or unrelated BASE_REF" >&2; exit 1; }
-	@bash -n deploy/check-lightrag-local.sh
 	$(MAKE) fmt-check vet hooks architecture spec-drift workflow-test graphiti-static test web-test
 
-verify: fmt-check vet test eval web-test hooks architecture postgres-static lightrag-static graphiti-static web-build
+verify: fmt-check vet test eval web-test hooks architecture postgres-static graphiti-static web-build
 
-ci: fmt-check vet test test-race eval web-test hooks architecture postgres-static lightrag-static graphiti-static spec-drift web-build
+ci: fmt-check vet test test-race eval web-test hooks architecture postgres-static graphiti-static spec-drift web-build
 
 graphiti-static:
 	@python3 -m py_compile deploy/graphiti/*.py deploy/graphiti/tests/*.py
@@ -56,7 +54,7 @@ graphiti-static:
 
 # Provision real services locally before running this opt-in target. Every target
 # below requires its connection variables and fails instead of silently skipping.
-integration-live: postgres-live redis-live rocketmq-live lightrag-live
+integration-live: postgres-live redis-live rocketmq-live
 
 docker-build:
 	docker build -t xiaolanhe:local .
@@ -77,7 +75,7 @@ observability-down:
 	docker compose -f deploy/docker-compose.observability.yml down
 
 postgres-static:
-	@go test -count=1 ./internal/storage ./internal/adapter/postgres ./internal/account/repository/postgres ./internal/assistant/repository/postgres ./internal/catalog/repository/postgres ./internal/community/repository/postgres ./internal/flashsale/repository/postgres ./internal/order/repository/postgres ./internal/promotion/repository/postgres ./migrations/postgres
+	@go test -count=1 ./internal/storage ./internal/adapter/postgres ./internal/account/repository/postgres ./internal/assistant/repository/postgres ./internal/catalog/repository/postgres ./internal/community/repository/postgres ./internal/flashsale/repository/postgres ./internal/knowledge/repository/postgres ./internal/order/repository/postgres ./internal/promotion/repository/postgres ./migrations/postgres
 
 postgres-live:
 	@test -n "$$XLH_POSTGRES_TEST_DSN" || { echo "XLH_POSTGRES_TEST_DSN is required" >&2; exit 2; }
@@ -91,49 +89,6 @@ rocketmq-live:
 	@test -n "$$XLH_TEST_ROCKETMQ_NAMESERVERS" || { echo "XLH_TEST_ROCKETMQ_NAMESERVERS is required" >&2; exit 2; }
 	@test -n "$$XLH_TEST_ROCKETMQ_BROKER_ADDR" || { echo "XLH_TEST_ROCKETMQ_BROKER_ADDR is required" >&2; exit 2; }
 	@go test -count=1 -v ./internal/flashsale/repository/rocketmq -run '^TestRocketMQTransactionCommitAndRollbackIntegration$$'
-
-milvus-static:
-	@bash deploy/check-lightrag-compose.sh
-	@bash -n deploy/check-lightrag-milvus.sh
-	@go test -count=1 ./deploy
-	@python3 -m unittest deploy/lightrag/test_init_milvus.py
-
-milvus-live:
-	@bash deploy/check-lightrag-milvus.sh "$(LIGHTRAG_COMPOSE_FILE)" "$${COMPOSE_PROJECT_NAME:-}"
-
-fence-static:
-	@bash -n deploy/check-lightrag-fence.sh deploy/lightrag-bootstrap-empty.sh deploy/lightrag-up.sh deploy/lightrag-contract-hash.sh
-	@python3 -m unittest deploy/lightrag/test_prepare_shared_fence.py deploy/lightrag/test_validate_shared_fence_host.py deploy/lightrag/test_rebuild_fence.py deploy/lightrag/test_guarded_start.py
-
-fence-live:
-	@test -n "$$XLH_LIGHTRAG_REBUILD_FENCE_DIR" || { echo "XLH_LIGHTRAG_REBUILD_FENCE_DIR is required" >&2; exit 2; }
-	@test -n "$$XLH_LIGHTRAG_DEPLOYMENT_GENERATION" || { echo "XLH_LIGHTRAG_DEPLOYMENT_GENERATION is required" >&2; exit 2; }
-	@test -n "$$XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256" || { echo "XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256 is required" >&2; exit 2; }
-	@test -n "$$XLH_LIGHTRAG_SHARED_GID" || { echo "XLH_LIGHTRAG_SHARED_GID is required" >&2; exit 2; }
-	@bash deploy/check-lightrag-fence.sh "$$XLH_LIGHTRAG_REBUILD_FENCE_DIR" "$$XLH_LIGHTRAG_DEPLOYMENT_GENERATION" "$$XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256" "$$XLH_LIGHTRAG_SHARED_GID"
-
-lightrag-static: milvus-static fence-static
-	@bash -n deploy/check-lightrag-live.sh deploy/check-lightrag-lifecycle.sh
-
-lightrag-config: lightrag-static
-	@test -n "$$XLH_LIGHTRAG_REBUILD_FENCE_HOST_DIR" && test "$${XLH_LIGHTRAG_REBUILD_FENCE_HOST_DIR#/}" != "$$XLH_LIGHTRAG_REBUILD_FENCE_HOST_DIR" || { echo "XLH_LIGHTRAG_REBUILD_FENCE_HOST_DIR must be absolute" >&2; exit 2; }
-	@test -n "$$XLH_LIGHTRAG_WRITER_EVIDENCE_HOST_DIR" && test "$${XLH_LIGHTRAG_WRITER_EVIDENCE_HOST_DIR#/}" != "$$XLH_LIGHTRAG_WRITER_EVIDENCE_HOST_DIR" || { echo "XLH_LIGHTRAG_WRITER_EVIDENCE_HOST_DIR must be absolute" >&2; exit 2; }
-	docker compose --profile bootstrap -f $(LIGHTRAG_COMPOSE_FILE) config --quiet
-
-lightrag-bootstrap-empty: lightrag-static
-	@bash deploy/lightrag-bootstrap-empty.sh "$(LIGHTRAG_COMPOSE_FILE)"
-
-lightrag-up: lightrag-static
-	@bash deploy/lightrag-up.sh "$(LIGHTRAG_COMPOSE_FILE)" "$${COMPOSE_PROJECT_NAME:-}"
-
-lightrag-down:
-	docker compose -f $(LIGHTRAG_COMPOSE_FILE) down
-
-lightrag-live: milvus-live fence-live
-	@bash deploy/check-lightrag-live.sh http://127.0.0.1:9621 "$$XLH_LIGHTRAG_API_KEY" "$$XLH_LIGHTRAG_REBUILD_FENCE_DIR" "$$XLH_LIGHTRAG_DEPLOYMENT_GENERATION" "$$XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256" "$$XLH_LIGHTRAG_SHARED_GID"
-
-lightrag-lifecycle:
-	@bash deploy/check-lightrag-lifecycle.sh
 
 # Advisory only. Keep the default target and existing CI gates unchanged.
 .PHONY: agent-check

@@ -10,28 +10,39 @@ const AdminEvalPage = lazy(() => import('./AdminEvalPage'));
 
 type Props = AdminRoute & { onAskAssistant: (prompt: string) => void };
 
+type ResolvedGame = { slug: string; name: string } | null;
+
 function GameGraph({ game, onAskAssistant }: Pick<Props, 'game' | 'onAskAssistant'>) {
-  const [label, setLabel] = useState<string | null>(game ? null : '');
+  const [resolved, setResolved] = useState<ResolvedGame | 'loading'>(game ? 'loading' : null);
+
   useEffect(() => {
-    if (!game) return;
+    if (!game) {
+      setResolved(null);
+      return;
+    }
     let active = true;
+    setResolved('loading');
     getGame(game)
       .then((result) => {
-        if (active) setLabel(result.name);
+        if (active) setResolved({ slug: result.slug, name: result.name });
       })
       .catch(() => {
-        if (active) setLabel('');
+        if (active) setResolved(null);
       });
     return () => {
       active = false;
     };
   }, [game]);
 
-  if (label === null) return <p role="status">正在定位游戏…</p>;
+  if (resolved === 'loading') return <p role="status">正在定位游戏…</p>;
   return (
     <>
-      {game && !label && <p role="status">未能定位游戏，已显示全局图谱。</p>}
-      <KnowledgeGraphPage initialLabel={label} onAskAssistant={onAskAssistant} />
+      {game && !resolved && <p role="status">未能定位游戏，已显示全局图谱。</p>}
+      <KnowledgeGraphPage
+        initialGameCode={resolved?.slug ?? ''}
+        initialGameName={resolved?.name ?? ''}
+        onAskAssistant={onAskAssistant}
+      />
     </>
   );
 }

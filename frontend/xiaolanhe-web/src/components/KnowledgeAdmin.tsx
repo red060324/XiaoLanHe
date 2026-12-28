@@ -115,7 +115,7 @@ export default function KnowledgeAdmin() {
       const track = await getKnowledgeTrack(trackId, controller.signal);
       if (generation.current !== requestGeneration || controller.signal.aborted) return;
       const statuses = track.documents.map((document) => document.status.toUpperCase());
-      if (statuses.some((status) => status === 'FAILED')) throw new Error('LightRAG 索引失败');
+      if (statuses.some((status) => status === 'FAILED')) throw new Error('知识文档索引失败');
       if (statuses.length > 0 && statuses.every((status) => terminalKnowledgeStatuses.has(status))) {
         setKnowledgeNotice('知识文档索引完成。');
         await refreshDocuments(1, requestGeneration);
@@ -195,15 +195,15 @@ export default function KnowledgeAdmin() {
   return (
     <section className="settings-card knowledge-admin">
       <div>
-        <h2>LightRAG 知识管理</h2>
-        <p>文档由官方 LightRAG 异步索引；这里只显示小蓝盒管理的 source。</p>
+        <h2>知识库管理</h2>
+        <p>文档由 Graphiti 异步构建章节与图谱索引；这里只显示小蓝盒管理的 source。</p>
       </div>
       {knowledgeAvailable === false ? (
         <p className="knowledge-disabled" role="status">
-          当前部署未启用高级 AI / LightRAG，知识管理功能不可用。
+          当前部署未启用高级 AI / 知识库功能，知识管理功能不可用。
         </p>
       ) : knowledgeAvailable === null && knowledgeBusy ? (
-        <p role="status">正在检查 LightRAG 功能…</p>
+        <p role="status">正在检查知识库功能…</p>
       ) : (
         <>
           <form className="settings-form" onSubmit={submitKnowledge}>

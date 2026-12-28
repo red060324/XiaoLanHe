@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -14,25 +15,47 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/ingestion/steam"
 	knowledgeentity "github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
-	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	"github.com/red060324/XiaoLanHe/internal/platform/auth"
 	"github.com/red060324/XiaoLanHe/internal/storage"
 )
 
+type cliOptions struct {
+	appIDs           string
+	catalogOnly      bool
+	withKnowledge    bool
+	allKnowledge     bool
+	newsPerGame      int
+	pace             time.Duration
+	steamTimeout     time.Duration
+	waitLightRAG     bool
+	lightragWaitTime time.Duration
+}
+
+func parseFlags(args []string) (cliOptions, error) {
+	fs := flag.NewFlagSet("ingest-steam", flag.ContinueOnError)
+	var opts cliOptions
+	fs.StringVar(&opts.appIDs, "appids", "", "optional comma-separated Steam AppIDs overriding the default curated roster")
+	fs.BoolVar(&opts.catalogOnly, "catalog-only", false, "synchronize PostgreSQL game catalog only, skipping knowledge ingestion")
+	fs.BoolVar(&opts.withKnowledge, "with-knowledge", false, "ingest structured guide and official patch-note documents into Graphiti for knowledge-tier games (disabled by default to avoid polluting the game knowledge graph with Steam hardware specs)")
+	fs.BoolVar(&opts.allKnowledge, "all-knowledge", false, "ingest knowledge documents for every selected AppID rather than only KnowledgeTier entries")
+	fs.IntVar(&opts.newsPerGame, "news-per-game", 1, "maximum official Steam announcements/patch notes to ingest per knowledge-tier game")
+	fs.DurationVar(&opts.pace, "pace", 1200*time.Millisecond, "polite delay between Steam API games")
+	fs.DurationVar(&opts.steamTimeout, "steam-timeout", 20*time.Second, "per-request Steam HTTP timeout")
+	// Preserve legacy CLI flag names for Phase 3 compatibility (see I9/AC6).
+	fs.BoolVar(&opts.waitLightRAG, "wait-lightrag", true, "wait for knowledge track completion between documents")
+	fs.DurationVar(&opts.lightragWaitTime, "lightrag-wait-timeout", 180*time.Second, "maximum wait per knowledge document track")
+	if err := fs.Parse(args); err != nil {
+		return cliOptions{}, err
+	}
+	return opts, nil
+}
+
 func main() {
-	var (
-		appIDsFlag       = flag.String("appids", "", "optional comma-separated Steam AppIDs overriding the default curated roster")
-		catalogOnly      = flag.Bool("catalog-only", false, "synchronize PostgreSQL game catalog only, skipping LightRAG knowledge ingestion")
-		withKnowledge    = flag.Bool("with-knowledge", false, "ingest structured guide and official patch-note documents into LightRAG for knowledge-tier games (disabled by default to avoid polluting the game knowledge graph with Steam hardware specs)")
-		allKnowledge     = flag.Bool("all-knowledge", false, "ingest LightRAG documents for every selected AppID rather than only KnowledgeTier entries")
-		newsPerGame      = flag.Int("news-per-game", 1, "maximum official Steam announcements/patch notes to ingest per knowledge-tier game")
-		pace             = flag.Duration("pace", 1200*time.Millisecond, "polite delay between Steam API games")
-		steamTimeout     = flag.Duration("steam-timeout", 20*time.Second, "per-request Steam HTTP timeout")
-		waitLightRAG     = flag.Bool("wait-lightrag", true, "wait for single-worker LightRAG track completion between documents")
-		lightragWaitTime = flag.Duration("lightrag-wait-timeout", 180*time.Second, "maximum wait per LightRAG document track")
-	)
-	flag.Parse()
+	opts, err := parseFlags(os.Args[1:])
+	if err != nil {
+		os.Exit(2)
+	}
 
 	databaseURL := strings.TrimSpace(os.Getenv("XLH_DATABASE_URL"))
 	if databaseURL == "" {
@@ -65,7 +88,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	enableKnowledge := *withKnowledge && !*catalogOnly
+	enableKnowledge := opts.withKnowledge && !opts.catalogOnly
 	var knowledgeSvc *knowledgeuc.Service
 	if enableKnowledge {
 		svc, shutdownKnowledge, err := buildKnowledgeService(rootCtx, stores.KnowledgeTruth)
@@ -77,14 +100,14 @@ func main() {
 		knowledgeSvc = svc
 	}
 
-	roster, err := resolveRoster(*appIDsFlag, *allKnowledge)
+	roster, err := resolveRoster(opts.appIDs, opts.allKnowledge)
 	if err != nil {
 		slog.Error("invalid --appids", "error", err)
 		os.Exit(1)
 	}
 
 	steamClient := steam.NewClient(steam.ClientConfig{
-		Timeout:    *steamTimeout,
+		Timeout:    opts.steamTimeout,
 		MaxRetries: 2,
 	})
 	principal := auth.Principal{
@@ -105,16 +128,16 @@ func main() {
 	slog.Info("starting Steam catalog & knowledge ingestion",
 		"games_target", len(roster),
 		"knowledge_enabled", enableKnowledge,
-		"news_per_game", *newsPerGame,
+		"news_per_game", opts.newsPerGame,
 	)
 
 	for idx, entry := range roster {
-		if idx > 0 && *pace > 0 {
-			time.Sleep(*pace)
+		if idx > 0 && opts.pace > 0 {
+			time.Sleep(opts.pace)
 		}
-		wantDocs := enableKnowledge && (entry.KnowledgeTier || *allKnowledge)
+		wantDocs := enableKnowledge && (entry.KnowledgeTier || opts.allKnowledge)
 		fetchCtx, fetchCancel := context.WithTimeout(rootCtx, 60*time.Second)
-		bundle, err := steamClient.FetchGameBundle(fetchCtx, entry, wantDocs, *newsPerGame)
+		bundle, err := steamClient.FetchGameBundle(fetchCtx, entry, wantDocs, opts.newsPerGame)
 		fetchCancel()
 		if err != nil {
 			gamesFailed++
@@ -168,7 +191,7 @@ func main() {
 			continue
 		}
 		for _, draft := range bundle.Knowledge {
-			replayed, err := submitAndAwaitDocument(rootCtx, knowledgeSvc, principal, draft, *waitLightRAG, *lightragWaitTime)
+			replayed, err := submitAndAwaitDocument(rootCtx, knowledgeSvc, principal, draft, opts.waitLightRAG, opts.lightragWaitTime)
 			if err != nil {
 				docsFailed++
 				slog.Warn("ingest knowledge document failed", "slug", bundle.Game.Slug, "title", draft.Title, "error", err)
@@ -230,85 +253,54 @@ func buildKnowledgeService(ctx context.Context, truthStore knowledgeuc.TruthStor
 		}
 		return fallback
 	}
-	providerName := strings.ToLower(strings.TrimSpace(envStr("XLH_KNOWLEDGE_PROVIDER", "lightrag")))
-	if providerName == "graphiti" {
-		built, err := knowledgefactory.Build(config.AdvancedAIConfig{
-			KnowledgeProvider: "graphiti",
-			Graphiti: config.GraphitiConfig{
-				BaseURL:       envStr("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622"),
-				APIKey:        strings.TrimSpace(os.Getenv("XLH_GRAPHITI_API_KEY")),
-				AllowInsecure: true,
-				Timeout:       30 * time.Second,
-				QueryTimeout:  15 * time.Second,
-				IngestTimeout: 180 * time.Second,
-			},
-		}, truthStore)
-		if err != nil {
-			return nil, func() {}, err
-		}
-		svc := knowledgeuc.NewService(built.Provider)
-		readyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if err := svc.Ready(readyCtx); err != nil {
-			_ = built.Shutdown(context.Background())
-			return nil, func() {}, fmt.Errorf("Graphiti not ready: %w", err)
-		}
-		shutdown := func() {
-			sCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer sCancel()
-			_ = built.Shutdown(sCtx)
-		}
-		return svc, shutdown, nil
+	providerName := strings.ToLower(strings.TrimSpace(envStr("XLH_KNOWLEDGE_PROVIDER", "graphiti")))
+	if providerName == "lightrag" {
+		return nil, func() {}, errors.New("XLH_KNOWLEDGE_PROVIDER=lightrag is no longer supported; migrate to graphiti")
 	}
-	if providerName != "lightrag" {
-		return nil, func() {}, fmt.Errorf("unsupported XLH_KNOWLEDGE_PROVIDER %q", providerName)
-	}
-	baseURL := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_BASE_URL"))
-	apiKey := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY"))
-	if baseURL == "" || apiKey == "" {
-		return nil, func() {}, fmt.Errorf("XLH_LIGHTRAG_BASE_URL and XLH_LIGHTRAG_API_KEY are required when --with-knowledge is enabled")
+	if providerName != "graphiti" {
+		return nil, func() {}, fmt.Errorf("unsupported XLH_KNOWLEDGE_PROVIDER %q (must be graphiti)", providerName)
 	}
 	allowInsecure := true
-	if raw := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_ALLOW_INSECURE")); raw != "" {
-		if parsed, err := strconv.ParseBool(raw); err == nil {
-			allowInsecure = parsed
+	if raw := strings.TrimSpace(os.Getenv("XLH_GRAPHITI_ALLOW_INSECURE")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, func() {}, errors.New("XLH_GRAPHITI_ALLOW_INSECURE must be true or false")
+		}
+		allowInsecure = parsed
+	}
+	ingestTimeout := 180 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("XLH_GRAPHITI_INGEST_TIMEOUT")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			ingestTimeout = d
 		}
 	}
-	workers := 0
-	if raw := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_EXPECTED_WORKERS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
-			workers = parsed
-		}
-	}
-	client, err := knowledgelightrag.NewClient(knowledgelightrag.Config{
-		BaseURL:             baseURL,
-		APIKey:              apiKey,
-		Workspace:           envStr("XLH_LIGHTRAG_WORKSPACE", "xiaolanhe_v1"),
-		WorkingDirectory:    envStr("XLH_LIGHTRAG_WORKING_DIR", "/app/data/rag_storage"),
-		CoreVersion:         os.Getenv("XLH_LIGHTRAG_CORE_VERSION"),
-		APIVersion:          os.Getenv("XLH_LIGHTRAG_API_VERSION"),
-		KVStorage:           envStr("XLH_LIGHTRAG_KV_STORAGE", "PGKVStorage"),
-		VectorStorage:       envStr("XLH_LIGHTRAG_VECTOR_STORAGE", "PGVectorStorage"),
-		GraphStorage:        envStr("XLH_LIGHTRAG_GRAPH_STORAGE", "PGGraphStorage"),
-		DocStatusStorage:    envStr("XLH_LIGHTRAG_DOC_STATUS_STORAGE", "PGDocStatusStorage"),
-		ExpectedWorkers:     workers,
-		FenceMode:           envStr("XLH_LIGHTRAG_FENCE_MODE", "none"),
-		FencePath:           os.Getenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR"),
-		FenceGeneration:     os.Getenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION"),
-		FenceContractSHA256: os.Getenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256"),
-		AllowInsecure:       allowInsecure,
-		Timeout:             30 * time.Second,
-	})
+	built, err := knowledgefactory.Build(config.AdvancedAIConfig{
+		KnowledgeProvider: "graphiti",
+		Graphiti: config.GraphitiConfig{
+			BaseURL:       envStr("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622"),
+			APIKey:        strings.TrimSpace(os.Getenv("XLH_GRAPHITI_API_KEY")),
+			AllowInsecure: allowInsecure,
+			Timeout:       30 * time.Second,
+			QueryTimeout:  15 * time.Second,
+			IngestTimeout: ingestTimeout,
+		},
+	}, truthStore)
 	if err != nil {
 		return nil, func() {}, err
 	}
-	svc := knowledgeuc.NewService(client)
+	svc := knowledgeuc.NewService(built.Provider)
 	readyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := svc.Ready(readyCtx); err != nil {
-		return nil, func() {}, fmt.Errorf("LightRAG not ready: %w", err)
+		_ = built.Shutdown(context.Background())
+		return nil, func() {}, fmt.Errorf("Graphiti not ready: %w", err)
 	}
-	return svc, func() {}, nil
+	shutdown := func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer sCancel()
+		_ = built.Shutdown(sCtx)
+	}
+	return svc, shutdown, nil
 }
 
 func submitAndAwaitDocument(

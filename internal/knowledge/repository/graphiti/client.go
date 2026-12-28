@@ -20,6 +20,7 @@ import (
 
 	"github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
+	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 )
 
 const (
@@ -40,6 +41,7 @@ type Config struct {
 	QueryTimeout  time.Duration
 	IngestTimeout time.Duration
 	HTTPClient    *http.Client
+	Metrics       *platformmetrics.Registry
 }
 
 // Client implements knowledgeuc.Provider, GraphProvider, and ScopedGraphProvider
@@ -53,6 +55,7 @@ type Client struct {
 	ingestTimeout time.Duration
 	httpClient    *http.Client
 	store         knowledgeuc.TruthStore
+	metrics       *platformmetrics.Registry
 
 	queue      chan string
 	workerCtx  context.Context
@@ -101,6 +104,10 @@ func NewClient(cfg Config, store knowledgeuc.TruthStore) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: max(timeout, ingestTimeout)}
 	}
+	reg := cfg.Metrics
+	if reg == nil {
+		reg = platformmetrics.Default()
+	}
 	workerCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		baseURL:       baseURL,
@@ -110,6 +117,7 @@ func NewClient(cfg Config, store knowledgeuc.TruthStore) (*Client, error) {
 		ingestTimeout: ingestTimeout,
 		httpClient:    hc,
 		store:         store,
+		metrics:       reg,
 		queue:         make(chan string, 128),
 		workerCtx:     workerCtx,
 		cancelWork:    cancel,
@@ -181,7 +189,100 @@ func (c *Client) enqueueDocument(docID string) error {
 	}
 }
 
+func (c *Client) metricsRegistry() *platformmetrics.Registry {
+	if c.metrics != nil {
+		return c.metrics
+	}
+	return platformmetrics.Default()
+}
+
+func (c *Client) refreshDocumentStatusMetrics(ctx context.Context) {
+	counts, err := c.store.CountDocumentsByStatus(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "count knowledge document statuses failed", "event", "graphiti.metrics.doc_counts_failed")
+		return
+	}
+	c.metricsRegistry().SetLightRAGDocumentStatuses(counts)
+}
+
+func classifySidecarOutcome(parentCtx, reqCtx context.Context, statusCode int, callErr error) string {
+	if errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(callErr, context.Canceled) {
+		return "cancelled"
+	}
+	if errors.Is(parentCtx.Err(), context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(callErr, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	if errors.Is(callErr, entity.ErrContract) {
+		return "contract"
+	}
+	if callErr != nil {
+		return "unavailable"
+	}
+	switch {
+	case statusCode >= 200 && statusCode < 300:
+		return "ok"
+	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
+		return "contract"
+	case statusCode == http.StatusBadRequest:
+		return "invalid_input"
+	case statusCode == http.StatusNotFound:
+		return "not_found"
+	case statusCode == http.StatusConflict:
+		return "conflict"
+	case statusCode == http.StatusTooManyRequests:
+		return "capacity"
+	default:
+		return "unavailable"
+	}
+}
+
+func classifyStoreOutcome(parentCtx context.Context, err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	if errors.Is(parentCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	switch {
+	case errors.Is(err, entity.ErrInvalidInput):
+		return "invalid_input"
+	case errors.Is(err, entity.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, entity.ErrConflict):
+		return "conflict"
+	case errors.Is(err, entity.ErrCapacity):
+		return "capacity"
+	case errors.Is(err, entity.ErrContract):
+		return "contract"
+	default:
+		return "unavailable"
+	}
+}
+
+func wrapSidecarError(op string, parentCtx, reqCtx context.Context, statusCode int, callErr error) error {
+	if errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(callErr, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(parentCtx.Err(), context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(callErr, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	if errors.Is(callErr, entity.ErrContract) {
+		return fmt.Errorf("%s: %w", op, callErr)
+	}
+	if callErr != nil {
+		return fmt.Errorf("%w: %s: %w", entity.ErrUnavailable, op, callErr)
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return fmt.Errorf("%w: %s status=%d", entity.ErrContract, op, statusCode)
+	}
+	return fmt.Errorf("%w: %s status=%d", entity.ErrUnavailable, op, statusCode)
+}
+
 func (c *Client) Health(ctx context.Context) (entity.Health, error) {
+	started := time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	var payload struct {
@@ -192,12 +293,31 @@ func (c *Client) Health(ctx context.Context) (entity.Health, error) {
 		Graphs          []string `json:"graphs"`
 	}
 	statusCode, err := c.doJSON(reqCtx, http.MethodGet, "/health", nil, &payload, false)
+	reg := c.metricsRegistry()
 	if err != nil {
-		return entity.Health{}, fmt.Errorf("%w: %v", entity.ErrUnavailable, err)
+		outcome := classifySidecarOutcome(ctx, reqCtx, statusCode, err)
+		reg.ObserveLightRAGRequest("health", outcome, time.Since(started))
+		reg.SetLightRAGHealth(false, false, false)
+		reg.SetLightRAGBackend(true, false, true)
+		return entity.Health{}, wrapSidecarError("sidecar health", ctx, reqCtx, statusCode, err)
 	}
 	if statusCode != http.StatusOK || !strings.EqualFold(payload.Status, "ok") {
-		return entity.Health{}, fmt.Errorf("%w: sidecar health status=%d", entity.ErrUnavailable, statusCode)
+		outcome := classifySidecarOutcome(ctx, reqCtx, statusCode, nil)
+		if outcome == "ok" {
+			outcome = "contract"
+		}
+		reg.ObserveLightRAGRequest("health", outcome, time.Since(started))
+		reg.SetLightRAGHealth(false, false, false)
+		reg.SetLightRAGBackend(true, false, true)
+		if statusCode == http.StatusOK {
+			return entity.Health{}, fmt.Errorf("%w: sidecar health status=%q", entity.ErrContract, payload.Status)
+		}
+		return entity.Health{}, wrapSidecarError("sidecar health", ctx, reqCtx, statusCode, nil)
 	}
+	reg.ObserveLightRAGRequest("health", "ok", time.Since(started))
+	reg.SetLightRAGHealth(true, false, false)
+	reg.SetLightRAGBackend(true, true, true)
+	c.refreshDocumentStatusMetrics(ctx)
 	return entity.Health{
 		CoreVersion:      payload.GraphitiVersion,
 		APIVersion:       "graphiti-sidecar-v1",
@@ -211,7 +331,11 @@ func (c *Client) Health(ctx context.Context) (entity.Health, error) {
 	}, nil
 }
 
-func (c *Client) Create(ctx context.Context, sourceKey, envelope string) (entity.AcceptedDocument, error) {
+func (c *Client) Create(ctx context.Context, sourceKey, envelope string) (accepted entity.AcceptedDocument, resultErr error) {
+	started := time.Now()
+	defer func() {
+		c.metricsRegistry().ObserveLightRAGRequest("document_create", classifyStoreOutcome(ctx, resultErr), time.Since(started))
+	}()
 	parsed := ParseEnvelope(envelope)
 	docID := StableDocumentID(sourceKey)
 	trackID := StableTrackID(sourceKey)
@@ -413,25 +537,42 @@ func (c *Client) processDocument(ctx context.Context, docID string) {
 }
 
 func (c *Client) Track(ctx context.Context, trackID string) (entity.Track, error) {
-	return c.store.GetTrack(ctx, trackID)
+	started := time.Now()
+	tr, err := c.store.GetTrack(ctx, trackID)
+	c.metricsRegistry().ObserveLightRAGRequest("document_track", classifyStoreOutcome(ctx, err), time.Since(started))
+	return tr, err
 }
 
 func (c *Client) List(ctx context.Context, in entity.ListInput) (entity.DocumentList, error) {
-	return c.store.ListDocuments(ctx, in)
+	started := time.Now()
+	list, err := c.store.ListDocuments(ctx, in)
+	c.metricsRegistry().ObserveLightRAGRequest("document_list", classifyStoreOutcome(ctx, err), time.Since(started))
+	if err == nil {
+		c.refreshDocumentStatusMetrics(ctx)
+	}
+	return list, err
 }
 
-func (c *Client) Delete(ctx context.Context, documentID string) (entity.DeleteResult, error) {
+func (c *Client) Delete(ctx context.Context, documentID string) (res entity.DeleteResult, resultErr error) {
+	started := time.Now()
+	outcome := "ok"
+	defer func() {
+		c.metricsRegistry().ObserveLightRAGRequest("document_delete", outcome, time.Since(started))
+	}()
 	doc, err := c.store.GetDocumentByID(ctx, documentID)
 	if err != nil {
+		outcome = classifyStoreOutcome(ctx, err)
 		return entity.DeleteResult{}, err
 	}
 	status := strings.ToUpper(strings.TrimSpace(doc.Status))
 	if status == knowledgeuc.DocStatusPending || status == knowledgeuc.DocStatusProcessing {
+		outcome = "conflict"
 		return entity.DeleteResult{}, entity.ErrConflict
 	}
 
 	episodes, err := c.store.ListDocumentEpisodes(ctx, documentID)
 	if err != nil {
+		outcome = classifyStoreOutcome(ctx, err)
 		return entity.DeleteResult{}, err
 	}
 	for _, ep := range episodes {
@@ -442,23 +583,38 @@ func (c *Client) Delete(ctx context.Context, documentID string) (entity.DeleteRe
 		path := fmt.Sprintf("/v1/episodes/%s?game_code=%s", url.PathEscape(epUUID), url.QueryEscape(doc.GameCode))
 		reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 		statusCode, callErr := c.doJSON(reqCtx, http.MethodDelete, path, nil, nil, true)
-		cancel()
 		if callErr != nil {
-			return entity.DeleteResult{}, fmt.Errorf("%w: delete episode %s: %v", entity.ErrUnavailable, epUUID, callErr)
+			outcome = classifySidecarOutcome(ctx, reqCtx, statusCode, callErr)
+			wrapped := wrapSidecarError("delete episode "+epUUID, ctx, reqCtx, statusCode, callErr)
+			cancel()
+			return entity.DeleteResult{}, wrapped
 		}
 		if statusCode == http.StatusOK || statusCode == http.StatusNoContent || statusCode == http.StatusNotFound {
+			cancel()
 			continue
 		}
-		return entity.DeleteResult{}, fmt.Errorf("%w: delete episode %s status=%d", entity.ErrUnavailable, epUUID, statusCode)
+		outcome = classifySidecarOutcome(ctx, reqCtx, statusCode, nil)
+		wrapped := wrapSidecarError("delete episode "+epUUID, ctx, reqCtx, statusCode, nil)
+		cancel()
+		return entity.DeleteResult{}, wrapped
 	}
 
 	if err := c.store.DeleteDocument(ctx, documentID); err != nil {
+		outcome = classifyStoreOutcome(ctx, err)
 		return entity.DeleteResult{}, err
 	}
+	c.refreshDocumentStatusMetrics(ctx)
 	return entity.DeleteResult{DocumentID: documentID, Status: "deleted"}, nil
 }
 
 func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.SearchResult, error) {
+	totalStarted := time.Now()
+	modeLabel := strings.ToLower(strings.TrimSpace(string(in.Mode)))
+	if modeLabel == "" {
+		modeLabel = string(entity.ModeMix)
+	}
+	reg := c.metricsRegistry()
+
 	limit := in.Limit
 	if limit <= 0 {
 		limit = 5
@@ -469,6 +625,9 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	pgLimit := max(limit*2, 10)
 	pgCandidates, err := c.store.SearchEpisodesByTokens(ctx, in.GameCode, tokens, rawTerms, pgLimit)
 	if err != nil {
+		outcome := classifyStoreOutcome(ctx, err)
+		reg.ObserveLightRAGRequest("query", outcome, time.Since(totalStarted))
+		reg.ObserveLightRAGQuery(modeLabel, outcome, time.Since(totalStarted))
 		return entity.SearchResult{}, err
 	}
 
@@ -520,11 +679,19 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		RerankDegraded    bool `json:"rerank_degraded"`
 	}
 
+	sidecarStarted := time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, c.queryTimeout)
 	statusCode, callErr := c.doJSON(reqCtx, http.MethodPost, "/v1/search", reqBody, &respBody, true)
+	sidecarDur := time.Since(sidecarStarted)
+	sidecarOutcome := classifySidecarOutcome(ctx, reqCtx, statusCode, callErr)
 	cancel()
 
 	if callErr != nil || statusCode != http.StatusOK {
+		if sidecarOutcome == "ok" {
+			sidecarOutcome = "unavailable"
+		}
+		reg.ObserveLightRAGRequest("query", sidecarOutcome, sidecarDur)
+		reg.ObserveLightRAGQuery(modeLabel, sidecarOutcome, time.Since(totalStarted))
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return entity.SearchResult{}, ctx.Err()
 		}
@@ -535,6 +702,7 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		)
 		return c.buildPGDegradedResult(in, pgCandidates, limit), nil
 	}
+	reg.ObserveLightRAGRequest("query", "ok", sidecarDur)
 
 	if respBody.RerankDegraded {
 		slog.WarnContext(ctx, "graphiti rerank degraded to deterministic RRF",
@@ -564,9 +732,11 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 		m, resolveErr := c.store.ResolveEpisodeSources(ctx, uuidsToResolve)
 		if resolveErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				reg.ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, ctx.Err()), time.Since(totalStarted))
 				return entity.SearchResult{}, ctx.Err()
 			}
 			if errors.Is(resolveErr, context.Canceled) || errors.Is(resolveErr, context.DeadlineExceeded) {
+				reg.ObserveLightRAGQuery(modeLabel, classifyStoreOutcome(ctx, resolveErr), time.Since(totalStarted))
 				return entity.SearchResult{}, resolveErr
 			}
 		} else if m != nil {
@@ -608,6 +778,7 @@ func (c *Client) Search(ctx context.Context, in entity.SearchInput) (entity.Sear
 	if len(items) > limit {
 		items = items[:limit]
 	}
+	reg.ObserveLightRAGQuery(modeLabel, "ok", time.Since(totalStarted))
 	return entity.SearchResult{
 		Query:    in.Query,
 		Provider: "graphiti",
@@ -709,6 +880,7 @@ func (c *Client) GraphLabels(ctx context.Context) ([]string, error) {
 }
 
 func (c *Client) GraphLabelsScoped(ctx context.Context, gameCode string) ([]string, error) {
+	started := time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	q := url.Values{}
@@ -720,9 +892,15 @@ func (c *Client) GraphLabelsScoped(ctx context.Context, gameCode string) ([]stri
 		Labels []string `json:"labels"`
 	}
 	statusCode, err := c.doJSON(reqCtx, http.MethodGet, "/v1/graph/labels?"+q.Encode(), nil, &respBody, true)
+	outcome := classifySidecarOutcome(ctx, reqCtx, statusCode, err)
 	if err != nil || statusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: graph labels status=%d err=%v", entity.ErrUnavailable, statusCode, err)
+		if outcome == "ok" {
+			outcome = "unavailable"
+		}
+		c.metricsRegistry().ObserveLightRAGRequest("graph_labels", outcome, time.Since(started))
+		return nil, wrapSidecarError("graph labels", ctx, reqCtx, statusCode, err)
 	}
+	c.metricsRegistry().ObserveLightRAGRequest("graph_labels", "ok", time.Since(started))
 	return respBody.Labels, nil
 }
 
@@ -731,6 +909,7 @@ func (c *Client) Graph(ctx context.Context, in entity.GraphInput) (entity.GraphS
 }
 
 func (c *Client) GraphScoped(ctx context.Context, in entity.GraphInput) (entity.GraphSnapshot, error) {
+	started := time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	q := url.Values{}
@@ -766,12 +945,20 @@ func (c *Client) GraphScoped(ctx context.Context, in entity.GraphInput) (entity.
 			Keywords    string  `json:"keywords"`
 			Description string  `json:"description"`
 			Weight      float64 `json:"weight"`
+			ValidAt     string  `json:"valid_at"`
+			InvalidAt   string  `json:"invalid_at"`
 		} `json:"edges"`
 	}
 	statusCode, err := c.doJSON(reqCtx, http.MethodGet, "/v1/graph/snapshot?"+q.Encode(), nil, &respBody, true)
+	outcome := classifySidecarOutcome(ctx, reqCtx, statusCode, err)
 	if err != nil || statusCode != http.StatusOK {
-		return entity.GraphSnapshot{}, fmt.Errorf("%w: graph snapshot status=%d err=%v", entity.ErrUnavailable, statusCode, err)
+		if outcome == "ok" {
+			outcome = "unavailable"
+		}
+		c.metricsRegistry().ObserveLightRAGRequest("graph_snapshot", outcome, time.Since(started))
+		return entity.GraphSnapshot{}, wrapSidecarError("graph snapshot", ctx, reqCtx, statusCode, err)
 	}
+	c.metricsRegistry().ObserveLightRAGRequest("graph_snapshot", "ok", time.Since(started))
 	nodes := make([]entity.GraphNode, 0, len(respBody.Nodes))
 	for _, n := range respBody.Nodes {
 		nodes = append(nodes, entity.GraphNode{
@@ -790,6 +977,8 @@ func (c *Client) GraphScoped(ctx context.Context, in entity.GraphInput) (entity.
 			Keywords:    e.Keywords,
 			Description: e.Description,
 			Weight:      e.Weight,
+			ValidAt:     strings.TrimSpace(e.ValidAt),
+			InvalidAt:   strings.TrimSpace(e.InvalidAt),
 		})
 	}
 	return entity.GraphSnapshot{

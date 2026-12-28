@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-func TestLoadKnowledgeProviderConditionalValidation(t *testing.T) {
-	t.Run("graphiti mode succeeds without LightRAG API key", func(t *testing.T) {
+func TestLoadKnowledgeProviderGraphitiOnly(t *testing.T) {
+	t.Run("empty provider defaults to graphiti without LightRAG env vars", func(t *testing.T) {
 		t.Setenv("XLH_ENV", "local")
-		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "graphiti")
+		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "")
 		t.Setenv("XLH_LIGHTRAG_API_KEY", "")
 		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://127.0.0.1:9622")
 		t.Setenv("XLH_GRAPHITI_API_KEY", strings.Repeat("g", 32))
@@ -17,13 +17,39 @@ func TestLoadKnowledgeProviderConditionalValidation(t *testing.T) {
 
 		cfg, err := loadAdvancedAI()
 		if err != nil {
-			t.Fatalf("loadAdvancedAI graphiti mode: %v", err)
+			t.Fatalf("loadAdvancedAI default graphiti: %v", err)
 		}
 		if cfg.ActiveKnowledgeProvider() != "graphiti" {
 			t.Fatalf("provider=%q want graphiti", cfg.ActiveKnowledgeProvider())
 		}
 		if cfg.ActiveKnowledgeQueryTimeout().Seconds() != 11 {
 			t.Fatalf("query timeout=%v want 11s", cfg.ActiveKnowledgeQueryTimeout())
+		}
+	})
+
+	t.Run("explicit graphiti succeeds", func(t *testing.T) {
+		t.Setenv("XLH_ENV", "local")
+		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "graphiti")
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://127.0.0.1:9622")
+		t.Setenv("XLH_GRAPHITI_API_KEY", strings.Repeat("g", 32))
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "true")
+
+		cfg, err := loadAdvancedAI()
+		if err != nil || cfg.ActiveKnowledgeProvider() != "graphiti" {
+			t.Fatalf("loadAdvancedAI graphiti: cfg=%+v err=%v", cfg, err)
+		}
+	})
+
+	t.Run("explicit lightrag fails fast with migration guidance", func(t *testing.T) {
+		t.Setenv("XLH_ENV", "local")
+		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "lightrag")
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://127.0.0.1:9622")
+		t.Setenv("XLH_GRAPHITI_API_KEY", strings.Repeat("g", 32))
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "true")
+
+		_, err := loadAdvancedAI()
+		if err == nil || !strings.Contains(err.Error(), "no longer supported") || !strings.Contains(err.Error(), "graphiti") {
+			t.Fatalf("expected lightrag migration error, got %v", err)
 		}
 	})
 

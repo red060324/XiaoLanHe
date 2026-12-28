@@ -539,6 +539,34 @@ export async function listGames(query = ''): Promise<Game[]> {
   return result.items;
 }
 
+export async function listAllGames(signal?: AbortSignal): Promise<Game[]> {
+  const maxPages = 20;
+  const seenSlugs = new Set<string>();
+  const seenCursors = new Set<string>();
+  const all: Game[] = [];
+  let cursor = '';
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const params = new URLSearchParams({ limit: '50' });
+    if (cursor) params.set('cursor', cursor);
+    const result = await requestJSON<{ items?: Game[]; nextCursor?: string }>(`/api/games?${params}`, { signal });
+    for (const game of result.items ?? []) {
+      const key = game.slug || game.id;
+      if (!key || seenSlugs.has(key)) continue;
+      seenSlugs.add(key);
+      all.push(game);
+    }
+    const next = (result.nextCursor ?? '').trim();
+    if (!next || seenCursors.has(next)) {
+      break;
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+
+  return all;
+}
+
 export async function getGame(slug: string): Promise<Game> {
   const result = await requestJSON<{ game: Game }>(`/api/games/${encodeURIComponent(slug)}`);
   return result.game;
@@ -733,6 +761,8 @@ export type KnowledgeGraphEdge = {
   keywords: string;
   description: string;
   weight: number;
+  validAt?: string;
+  invalidAt?: string;
 };
 
 export type KnowledgeGraphResponse = {
@@ -747,10 +777,21 @@ export type KnowledgeGraphLabelsResponse = {
   totalCount: number;
 };
 
-export async function fetchKnowledgeGraphLabels(q = '', limit = 60, signal?: AbortSignal): Promise<KnowledgeGraphLabelsResponse> {
+export type KnowledgeGraphOptions = {
+  gameCode?: string;
+  includeHistorical?: boolean;
+};
+
+export async function fetchKnowledgeGraphLabels(
+  q = '',
+  limit = 60,
+  signal?: AbortSignal,
+  gameCode = ''
+): Promise<KnowledgeGraphLabelsResponse> {
   const params = new URLSearchParams();
   if (q.trim()) params.set('q', q.trim());
   if (limit > 0) params.set('limit', String(limit));
+  if (gameCode.trim()) params.set('gameCode', gameCode.trim());
   return requestJSON<KnowledgeGraphLabelsResponse>(`/api/knowledge/graph/labels?${params}`, { signal });
 }
 
@@ -758,12 +799,16 @@ export async function fetchKnowledgeGraph(
   label = '*',
   maxDepth = 2,
   maxNodes = 60,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: KnowledgeGraphOptions
 ): Promise<KnowledgeGraphResponse> {
   const params = new URLSearchParams();
   params.set('label', label.trim() || '*');
   params.set('maxDepth', String(maxDepth));
   params.set('maxNodes', String(maxNodes));
+  const gameCode = options?.gameCode?.trim() ?? '';
+  if (gameCode) params.set('gameCode', gameCode);
+  if (options?.includeHistorical) params.set('includeHistorical', 'true');
   return requestJSON<KnowledgeGraphResponse>(`/api/knowledge/graph?${params}`, { signal });
 }
 

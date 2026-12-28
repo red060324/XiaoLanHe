@@ -1,5 +1,7 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as api from '../lib/api';
+import AdminTools from './AdminTools';
 import AdminWorkspace from './AdminWorkspace';
 import {
   adminPath,
@@ -236,5 +238,56 @@ describe('AdminWorkspace 管理后台工作区布局与导航交互', () => {
 
     clickInteractiveByText('退出登录');
     expect(onSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('通过 AdminTools /admin/graph?game=<slug> 深链直达对应游戏分图，非法 slug 安全降级至全局图谱', async () => {
+    const getGameSpy = vi.spyOn(api, 'getGame');
+    const listAllSpy = vi.spyOn(api, 'listAllGames').mockResolvedValue([]);
+    const fetchGraphSpy = vi.spyOn(api, 'fetchKnowledgeGraph').mockResolvedValue({
+      label: '*',
+      isTruncated: false,
+      nodes: [{ id: 'n1', label: '博德之门3(BG3)', entityType: 'Game', descriptions: [] }],
+      edges: [],
+    });
+
+    try {
+      getGameSpy.mockResolvedValueOnce({
+        id: 'bg3',
+        slug: 'baldurs-gate-3',
+        name: '博德之门3',
+        summary: '',
+        owned: false,
+      });
+
+      const { unmount } = render(
+        <AdminTools page="graph" game="baldurs-gate-3" onAskAssistant={vi.fn()} />,
+      );
+
+      const gameSelect = (await screen.findByRole('combobox', { name: '游戏分图' })) as HTMLSelectElement;
+      expect(gameSelect.value).toBe('baldurs-gate-3');
+      await waitFor(() => {
+        expect(fetchGraphSpy).toHaveBeenCalledWith(
+          '*',
+          2,
+          150,
+          expect.any(AbortSignal),
+          { gameCode: 'baldurs-gate-3', includeHistorical: false },
+        );
+      });
+      unmount();
+
+      fetchGraphSpy.mockClear();
+      getGameSpy.mockRejectedValueOnce(new Error('not found'));
+      render(<AdminTools page="graph" game="zelda/totk" onAskAssistant={vi.fn()} />);
+
+      expect(await screen.findByText('未能定位游戏，已显示全局图谱。')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(fetchGraphSpy).toHaveBeenCalledWith('*', 2, 150, expect.any(AbortSignal));
+      });
+    } finally {
+      getGameSpy.mockRestore();
+      listAllSpy.mockRestore();
+      fetchGraphSpy.mockRestore();
+    }
   });
 });

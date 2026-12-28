@@ -22,7 +22,7 @@ if [ -z "$before_sha" ] || [ "$before_sha" = "$zero_sha" ] || ! git -C "$repo_di
   exit 0
 fi
 
-deploy_pattern='^(cmd/|internal/|migrations/|prompts/|frontend/xiaolanhe-web/|go\.mod$|go\.sum$|Dockerfile$|\.dockerignore$|deploy/docker-compose\.ecs-2g\.yml$|\.github/workflows/deploy-ecs\.yml$|scripts/check-deploy-needed\.sh$)'
+deploy_pattern='^(cmd/|internal/|migrations/|prompts/|frontend/xiaolanhe-web/|go\.mod$|go\.sum$|Dockerfile$|\.dockerignore$|deploy/docker-compose\.ecs-2g\.yml$|deploy/graphiti/(Dockerfile\.ecs|requirements\.txt|[^/.][^/]*\.py)$|\.github/workflows/deploy-ecs\.yml$|scripts/check-deploy-needed\.sh$)'
 
 changed_files="$(git -C "$repo_dir" -c core.quotePath=false diff --name-only "$before_sha" "$head_sha")"
 if [ -z "$changed_files" ]; then

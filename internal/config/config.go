@@ -115,7 +115,6 @@ type DatabaseConfig struct {
 type AdvancedAIConfig struct {
 	Enabled                                     bool
 	KnowledgeProvider                           string
-	LightRAG                                    LightRAGConfig
 	Graphiti                                    GraphitiConfig
 	OverallTimeout                              time.Duration
 	MaxModelCalls, MaxToolCalls, MaxDelegations int
@@ -139,36 +138,17 @@ type GraphitiConfig struct {
 func (c AdvancedAIConfig) ActiveKnowledgeProvider() string {
 	p := strings.ToLower(strings.TrimSpace(c.KnowledgeProvider))
 	if p == "" {
-		return "lightrag"
+		return "graphiti"
 	}
 	return p
 }
 
 func (c AdvancedAIConfig) ActiveKnowledgeQueryTimeout() time.Duration {
-	if c.ActiveKnowledgeProvider() == "graphiti" && c.Graphiti.QueryTimeout > 0 {
-		return c.Graphiti.QueryTimeout
-	}
-	return c.LightRAG.QueryTimeout
+	return c.Graphiti.QueryTimeout
 }
 
 func (c AdvancedAIConfig) ActiveKnowledgeTimeout() time.Duration {
-	if c.ActiveKnowledgeProvider() == "graphiti" && c.Graphiti.Timeout > 0 {
-		return c.Graphiti.Timeout
-	}
-	return c.LightRAG.Timeout
-}
-
-type LightRAGConfig struct {
-	BaseURL, APIKey, Workspace, WorkingDirectory    string
-	CoreVersion, APIVersion                         string
-	KVStorage, VectorStorage, GraphStorage          string
-	DocStatusStorage                                string
-	ExpectedWorkers                                 int
-	FenceMode                                       string
-	FencePath, FenceGeneration, FenceContractSHA256 string
-	AllowInsecure                                   bool
-	Timeout                                         time.Duration
-	QueryTimeout                                    time.Duration
+	return c.Graphiti.Timeout
 }
 
 type FlashSaleConfig struct {
@@ -613,59 +593,22 @@ func loadDatabase() (DatabaseConfig, error) {
 func LoadDatabaseConfig() (DatabaseConfig, error) { return loadDatabase() }
 
 func loadAdvancedAI() (AdvancedAIConfig, error) {
-	provider := strings.ToLower(strings.TrimSpace(env("XLH_KNOWLEDGE_PROVIDER", "lightrag")))
-	if provider != "lightrag" && provider != "graphiti" {
-		return AdvancedAIConfig{}, errors.New("XLH_KNOWLEDGE_PROVIDER must be lightrag or graphiti")
+	provider := strings.ToLower(strings.TrimSpace(env("XLH_KNOWLEDGE_PROVIDER", "graphiti")))
+	if provider == "lightrag" {
+		return AdvancedAIConfig{}, errors.New("XLH_KNOWLEDGE_PROVIDER=lightrag is no longer supported; migrate to graphiti")
 	}
-	allowInsecure, err := strconv.ParseBool(env("XLH_LIGHTRAG_ALLOW_INSECURE", defaultAllowInsecure()))
-	if err != nil {
-		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_ALLOW_INSECURE must be true or false")
+	if provider != "graphiti" {
+		return AdvancedAIConfig{}, errors.New("XLH_KNOWLEDGE_PROVIDER must be graphiti")
 	}
 	graphitiAllowInsecure, err := strconv.ParseBool(env("XLH_GRAPHITI_ALLOW_INSECURE", defaultAllowInsecure()))
 	if err != nil {
 		return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_ALLOW_INSECURE must be true or false")
 	}
-	fenceMode := strings.ToLower(strings.TrimSpace(env("XLH_LIGHTRAG_FENCE_MODE", "none")))
-	if fenceMode != "none" && fenceMode != "strict" {
-		return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_FENCE_MODE must be none or strict")
-	}
-	expectedWorkers := 0
-	if rawWorkers := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_EXPECTED_WORKERS")); rawWorkers != "" {
-		w, wErr := strconv.Atoi(rawWorkers)
-		if wErr != nil || w < 0 || w > 16 {
-			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_EXPECTED_WORKERS must be between 0 and 16")
-		}
-		expectedWorkers = w
-	}
 	cfg := AdvancedAIConfig{Enabled: true, KnowledgeProvider: provider}
-	cfg.LightRAG = LightRAGConfig{
-		BaseURL:             strings.TrimRight(strings.TrimSpace(env("XLH_LIGHTRAG_BASE_URL", "https://127.0.0.1:9621")), "/"),
-		APIKey:              strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY")),
-		Workspace:           strings.TrimSpace(env("XLH_LIGHTRAG_WORKSPACE", "xiaolanhe_v1")),
-		WorkingDirectory:    strings.TrimSpace(env("XLH_LIGHTRAG_WORKING_DIR", "/app/data/rag_storage")),
-		KVStorage:           strings.TrimSpace(env("XLH_LIGHTRAG_KV_STORAGE", "PGKVStorage")),
-		VectorStorage:       strings.TrimSpace(env("XLH_LIGHTRAG_VECTOR_STORAGE", "PGVectorStorage")),
-		GraphStorage:        strings.TrimSpace(env("XLH_LIGHTRAG_GRAPH_STORAGE", "PGGraphStorage")),
-		DocStatusStorage:    strings.TrimSpace(env("XLH_LIGHTRAG_DOC_STATUS_STORAGE", "PGDocStatusStorage")),
-		ExpectedWorkers:     expectedWorkers,
-		FenceMode:           fenceMode,
-		FencePath:           strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR")),
-		FenceGeneration:     strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION")),
-		FenceContractSHA256: strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256")),
-		AllowInsecure:       allowInsecure,
-		CoreVersion:         strings.TrimSpace(env("XLH_LIGHTRAG_CORE_VERSION", "1.5.7")),
-		APIVersion:          strings.TrimSpace(env("XLH_LIGHTRAG_API_VERSION", "0344")),
-	}
 	cfg.Graphiti = GraphitiConfig{
-		BaseURL:       strings.TrimRight(strings.TrimSpace(env("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622")), "/"),
+		BaseURL:       strings.TrimRight(strings.TrimSpace(env("XLH_GRAPHITI_BASE_URL", "https://127.0.0.1:9622")), "/"),
 		APIKey:        strings.TrimSpace(os.Getenv("XLH_GRAPHITI_API_KEY")),
 		AllowInsecure: graphitiAllowInsecure,
-	}
-	if cfg.LightRAG.Timeout, err = positiveDuration("XLH_LIGHTRAG_TIMEOUT", "15s"); err != nil {
-		return AdvancedAIConfig{}, err
-	}
-	if cfg.LightRAG.QueryTimeout, err = positiveDuration("XLH_LIGHTRAG_QUERY_TIMEOUT", "6s"); err != nil {
-		return AdvancedAIConfig{}, err
 	}
 	if cfg.Graphiti.Timeout, err = positiveDuration("XLH_GRAPHITI_TIMEOUT", "20s"); err != nil {
 		return AdvancedAIConfig{}, err
@@ -676,45 +619,15 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 	if cfg.Graphiti.IngestTimeout, err = positiveDuration("XLH_GRAPHITI_INGEST_TIMEOUT", "180s"); err != nil {
 		return AdvancedAIConfig{}, err
 	}
-	if provider == "lightrag" {
-		parsed, parseErr := url.Parse(cfg.LightRAG.BaseURL)
-		if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_BASE_URL must be an absolute http(s) URL without credentials, query or fragment")
-		}
-		if parsed.Scheme == "http" && !cfg.LightRAG.AllowInsecure {
-			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_BASE_URL must use https unless XLH_LIGHTRAG_ALLOW_INSECURE=true")
-		}
-		if !validSecret(cfg.LightRAG.APIKey) {
-			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_API_KEY must contain 32 to 512 characters without line breaks")
-		}
-		if !regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`).MatchString(cfg.LightRAG.Workspace) {
-			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_WORKSPACE is invalid")
-		}
-		if !strings.HasPrefix(cfg.LightRAG.WorkingDirectory, "/") || strings.Contains(cfg.LightRAG.WorkingDirectory, "..") {
-			return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_WORKING_DIR must be an absolute normalized path")
-		}
-		if cfg.LightRAG.FenceMode == "strict" {
-			if !filepath.IsAbs(cfg.LightRAG.FencePath) || filepath.Clean(cfg.LightRAG.FencePath) != cfg.LightRAG.FencePath {
-				return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_REBUILD_FENCE_DIR must be an absolute normalized path")
-			}
-			if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`).MatchString(cfg.LightRAG.FenceGeneration) {
-				return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_DEPLOYMENT_GENERATION is invalid")
-			}
-			if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(cfg.LightRAG.FenceContractSHA256) {
-				return AdvancedAIConfig{}, errors.New("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256 must be sha256 followed by 64 lowercase hexadecimal characters")
-			}
-		}
-	} else {
-		parsed, parseErr := url.Parse(cfg.Graphiti.BaseURL)
-		if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_BASE_URL must be an absolute http(s) URL without credentials, query or fragment")
-		}
-		if parsed.Scheme == "http" && !cfg.Graphiti.AllowInsecure {
-			return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_BASE_URL must use https unless XLH_GRAPHITI_ALLOW_INSECURE=true")
-		}
-		if !validSecret(cfg.Graphiti.APIKey) {
-			return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_API_KEY must contain 32 to 512 characters without line breaks")
-		}
+	parsed, parseErr := url.Parse(cfg.Graphiti.BaseURL)
+	if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_BASE_URL must be an absolute http(s) URL without credentials, query or fragment")
+	}
+	if parsed.Scheme == "http" && !cfg.Graphiti.AllowInsecure {
+		return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_BASE_URL must use https unless XLH_GRAPHITI_ALLOW_INSECURE=true")
+	}
+	if !validSecret(cfg.Graphiti.APIKey) {
+		return AdvancedAIConfig{}, errors.New("XLH_GRAPHITI_API_KEY must contain 32 to 512 characters without line breaks")
 	}
 	if cfg.OverallTimeout, err = positiveDuration("XLH_ASSISTANT_TOTAL_TIMEOUT", "30s"); err != nil {
 		return AdvancedAIConfig{}, err
@@ -753,7 +666,7 @@ func loadAdvancedAI() (AdvancedAIConfig, error) {
 		return AdvancedAIConfig{}, err
 	}
 	cfg.SummaryPromptVersion = strings.TrimSpace(env("XLH_SUMMARY_PROMPT_VERSION", "summary-v1"))
-	if cfg.LightRAG.Timeout > cfg.OverallTimeout || cfg.LightRAG.QueryTimeout > cfg.OverallTimeout || cfg.MaxModelCalls > 24 || cfg.MaxToolCalls > 24 || cfg.MaxDelegations > 4 {
+	if cfg.Graphiti.Timeout > cfg.OverallTimeout || cfg.Graphiti.QueryTimeout > cfg.OverallTimeout || cfg.MaxModelCalls > 24 || cfg.MaxToolCalls > 24 || cfg.MaxDelegations > 4 {
 		return AdvancedAIConfig{}, errors.New("advanced AI budget exceeds the supported maximum")
 	}
 	if cfg.CopilotMaxIterations > 4 || cfg.PlanningTimeout > cfg.OverallTimeout || cfg.PlanningMaxIterations > 4 || cfg.PlanningMaxToolCalls > 4 || cfg.SummaryTimeout > cfg.OverallTimeout || cfg.SummaryThreshold > 100_000 || cfg.SummaryCap > 10_000 || cfg.RecentWindow > 32 || !regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$").MatchString(cfg.SummaryPromptVersion) {

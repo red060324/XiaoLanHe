@@ -3861,6 +3861,122 @@ a.citation-source-card:hover {
   box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.16);
 }
 
+.xlh-kg-select--game {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.xlh-kg-select--game select {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xlh-kg-toggle {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  background: rgba(255, 255, 255, 0.85);
+  color: #334155;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.xlh-kg-toggle input {
+  margin: 0;
+  accent-color: #d97706;
+  cursor: pointer;
+}
+
+.xlh-kg-toggle:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.16);
+}
+
+.xlh-kg-retry-btn,
+.xlh-kg-games-error-btn {
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #1d4ed8;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.xlh-kg-retry-btn:hover,
+.xlh-kg-games-error-btn:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.xlh-kg-historical-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 0.68rem;
+  font-weight: 600;
+  margin-left: 4px;
+}
+
+.xlh-kg-edge-time {
+  font-size: 0.72rem;
+  color: #92400e;
+}
+
+.xlh-kg-neighbor-btn.is-historical,
+.xlh-kg-parallel-edge.is-historical {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(254, 243, 199, 0.45);
+}
+
+.xlh-kg-parallel-edge {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(248, 250, 252, 0.9);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.xlh-kg-legend-edge-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 0.74rem;
+  color: #475569;
+}
+
+.xlh-kg-legend-edge-note span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.xlh-kg-legend-edge-note i {
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
 .xlh-kg-submit-btn,
 .xlh-kg-global-btn {
   position: relative;
@@ -3943,10 +4059,31 @@ a.citation-source-card:hover {
     font-size: 0.74rem;
   }
 
+  .xlh-kg-select--game {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .xlh-kg-select--game select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
   .xlh-kg-select select {
     height: 30px;
     padding: 0 5px;
     font-size: 0.75rem;
+  }
+
+  .xlh-kg-toggle {
+    height: 30px;
+    padding: 0 6px;
+    font-size: 0.74rem;
+  }
+
+  .xlh-kg-fallback {
+    inset: 188px 12px 76px;
   }
 
   .xlh-kg-submit-btn,
@@ -3985,6 +4122,13 @@ a.citation-source-card:hover {
   .xlh-kg-select select {
     height: 34px;
     padding: 0 3px;
+    font-size: 0.72rem;
+  }
+
+  .xlh-kg-toggle {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 6px;
     font-size: 0.72rem;
   }
 

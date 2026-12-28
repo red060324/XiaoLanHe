@@ -3,30 +3,30 @@
 ## System Shape
 
 XiaoLanHe is a modular monolith. Business modules share one Go deployment and
-one PostgreSQL 17 system of record (wired through the unified `internal/storage`
-factory), while owning their own usecase store interfaces. Knowledge has a
-separate, single boundary: every knowledge operation uses the official LightRAG
-HTTP API, whose KV, doc-status, vector (`pgvector`), and graph (`Apache AGE` or
-`NetworkXStorage`) storage can share the same PostgreSQL 17 instance (in a
-dedicated `lightrag` database) to keep memory footprint minimal on single-node
-2 vCPU / 2 GiB deployments.
+one PostgreSQL 17 system of record (`pgvector/pgvector:pg17`, wired through the
+unified `internal/storage` factory), while owning their own usecase store
+interfaces. Knowledge uses a unified dual-channel architecture: PostgreSQL 17
+(`xiaolanhe` DB) persists authoritative document truth (`knowledge_documents`)
+and structured chapter episodes (`knowledge_document_episodes`), while the
+Graphiti 1.0 FastAPI sidecar maintains per-game temporal knowledge graphs in
+FalkorDB (`falkordb/falkordb-server:v4.24.1`).
 
 ```text
 HTTP / SSE
   -> Account | Catalog | Community | Promotion | Order | Flash Sale | Assistant
-       -> internal/storage -> PostgreSQL 17 (`xiaolanhe` DB)
-       -> Redis (L1 working state, L2 profile cache, Steam price cache, optional flash-sale admission)
-  -> Knowledge -> official LightRAG 1.5.7
-       -> PGKVStorage + PGDocStatusStorage + PGVectorStorage (pgvector) + PGGraphStorage (Apache AGE)
-          inside PostgreSQL 17 (`lightrag` DB)
+       -> internal/storage -> PostgreSQL 17 (`xiaolanhe` DB: relational + pgvector + knowledge truth)
+       -> Redis 7.4 (L1 working state, L2 profile cache, Steam price cache, optional flash-sale admission)
+  -> Knowledge -> Graphiti Go repository (`internal/knowledge/repository/graphiti`)
+       -> PostgreSQL 17 (`knowledge_documents` & `knowledge_document_episodes` truth store)
+       -> Graphiti 1.0 FastAPI sidecar (:9622) -> FalkorDB v4.24.1 (per-game temporal graphs)
 ```
 
 PostgreSQL (`xiaolanhe` DB) owns accounts, sessions, conversations and summaries,
-feedback, profiles, catalog, community, promotions, orders, payments,
-entitlements and durable flash-sale records. LightRAG owns its knowledge tables
-and vector/graph indexes inside the separate `lightrag` database (or external
-Milvus when configured via `XLH_LIGHTRAG_*_STORAGE`). The Go application never
-reads or writes LightRAG's vector/graph tables directly.
+feedback, profiles, catalog, community (including `pgvector` embeddings),
+promotions, orders, payments, entitlements, durable flash-sale records, and
+knowledge truth-store documents/episodes. FalkorDB holds derived temporal graph
+entities, edges, and vector indexes isolated per game (`gameCode`) and is
+accessed exclusively through the Graphiti sidecar HTTP API.
 
 The optional flash-sale path remains in the same Go deployment and retains its
 Redis-backed admission boundary and RocketMQ-backed asynchronous order path:
@@ -49,7 +49,7 @@ Start with these modules only when their product behavior exists:
 - `community`: posts, comments, reactions, moderation
 - `promotion`: campaigns, coupon stock, eligibility, claims
 - `order`: carts, orders, payment state, coupon redemption
-- `knowledge`: LightRAG ingestion, retrieval, evidence and citations
+- `knowledge`: Graphiti + PostgreSQL truth-store ingestion, hybrid retrieval, temporal graph exploration, evidence and citations
 - `assistant`: conversation lifecycle, nodes, Agent runtime and read-only tools
 - `adminops`: PostgreSQL-backed admin operations overview and assistant degradation metrics
 - `adminobs`: in-process bounded observability snapshots, redacted logs, and local trace waterfall queries
@@ -78,33 +78,32 @@ owned by `internal/app` or the executable entry point.
 
 Consumer packages own the narrow contracts they need. Do not add forwarding
 wrappers or one-implementation interfaces solely to make the directory tree
-look architectural. PostgreSQL driver types stay in repository/adapter packages, and
-LightRAG/Milvus provider details do not enter public UseCase or Entity contracts.
+look architectural. PostgreSQL driver types stay in repository/adapter packages,
+and Graphiti/FalkorDB HTTP details do not enter public UseCase or Entity contracts.
 
 ## Knowledge Ownership
 
 UnifiedAssistant and the public/admin knowledge APIs access knowledge through
-LightRAG. The application has no direct vector-store fallback. ECS uses the
-PostgreSQL stores described under Deployment And Storage Decoupling.
+`internal/knowledge/usecase.Service`, wired exclusively to
+`internal/knowledge/repository/graphiti.Client` via `internal/knowledge/providerfactory`.
 
-In the local Milvus integration profile, LightRAG uses four stores:
-
-- `JsonKVStorage` persists full documents, chunks and caches as LightRAG files.
-- `NetworkXStorage` persists the entity/relation graph as LightRAG files.
-- `JsonDocStatusStorage` persists ingestion status as LightRAG files.
-- `MilvusVectorDBStorage` owns the derived chunk/entity/relation vectors.
-
-The three file stores live in the complete persistent `WORKING_DIR`. Moving the
-vector projection to Milvus does not make the whole knowledge system
-horizontally scalable: this release supports one LightRAG service replica with
-one read-write workspace and standalone Milvus. No multi-replica or HA claim is
-made.
-
-Existing NanoVectorDB data can enter Milvus only through the approved offline
-rebuild. All writers must be stopped, the complete source workspace backed up,
-all three official rebuild functions run, and the external five-state fence must
-be `verified` for the exact deployment generation and embedding contract before
-readiness can pass. A storage configuration flip is not a migration.
+- **Authoritative Truth Store (PostgreSQL `xiaolanhe`)**: `knowledge_documents`
+  and `knowledge_document_episodes` record document lifecycle (`PENDING`,
+  `PROCESSING`, `PROCESSED`, `FAILED`), deterministic source keys, chapter
+  content, and episode UUID mappings.
+- **Temporal Graph Engine (Graphiti 1.0 + FalkorDB)**: each game maps to its own
+  FalkorDB graph (`gameCode`), enforcing 7 canonical game-domain entity types
+  (`GAME`, `CHARACTER`, `SKILL`, `ITEM`, `MECHANIC`, `QUEST`, `PATCH`) plus
+  generic `ENTITY` fallback and bitemporal edge timestamps (`validAt` / `invalidAt`).
+- **Fail-open Online Search**: `graphiti.Client.Search` combines PostgreSQL
+  chapter candidates with Graphiti sidecar graph/rerank retrieval; if the sidecar
+  is temporarily unavailable, search falls back to PostgreSQL truth episodes while
+  accurately recording sidecar error metrics.
+- **Legacy Removal**: LightRAG 1.5.7, Milvus, Rebuild Fence, Apache AGE, and
+  legacy migration/alias-merge CLIs have been removed from the repository.
+  (Internal cross-module contract identifiers such as `Source="lightrag"` and
+  `xiaolanhe_lightrag_*` Prometheus metric names remain intact pending a dedicated
+  symbol-renaming pass.)
 
 ## Assistant Runtime
 
@@ -114,8 +113,8 @@ Chat Entry
   -> Chat UseCase -> context(summary + latest 10 + typed profile)
   -> UnifiedAssistant (5-tier adaptive state-graph)
        -> T0_DIRECT: direct response/clarification (0 retrieval calls)
-       -> T1_CATALOG_FACT: authoritative catalog lookup & fuzzy disambiguation (short-circuits LightRAG)
-       -> T2_RESEARCH: parallel multi-source retrieval (catalog/lightrag/forum/web) + up to 1-step CorrectiveReplanNode on missing facets
+       -> T1_CATALOG_FACT: authoritative catalog lookup & fuzzy disambiguation (short-circuits knowledge search)
+       -> T2_RESEARCH: parallel multi-source retrieval (catalog/knowledge/forum/web) + up to 1-step CorrectiveReplanNode on missing facets
        -> T3_PLANNING: parallel retrieval + deterministic Go ConstraintEngine (hard budget/ownership/platform filter)
        -> T4_DEEP_SEARCH (explicit deepSearch=true): bounded multi-round research loop (decompose -> search -> full-page read & >7,000-rune targeted extraction -> facet evaluation) streaming live SSE progress events
   -> Answer Node (temperature 0.35) with streaming [ev_id] -> [1]..[K] citation renumbering & SSE citations emission
@@ -125,7 +124,7 @@ Chat Entry
 Definitions:
 
 - `TriageNode`, `CorrectiveReplanNode`, `DeepSearchNodes` (decompose/follow-up/page extraction), `SummaryNode`, and `PreferenceExtractorNode` run against the structured model instance (`XLH_AI_STRUCTURED_TEMPERATURE=0.0`, optional `XLH_AI_FAST_MODEL`), whereas `AnswerNode` runs at `XLH_AI_TEMPERATURE=0.35`.
-- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, `lightrag` with `6s` online query timeout, `forum`, optional `web` via `FallbackSearch`: Tavily primary -> self-hosted `SearXNG` fallback) with explicit `partial` degradation instead of 504 failures.
+- `ParallelRetriever` executes multi-source lookups concurrently (`catalog`, knowledge search with `XLH_GRAPHITI_QUERY_TIMEOUT`, `forum`, optional `web` via `FallbackSearch`: Tavily primary -> self-hosted `SearXNG` fallback) with explicit `partial` degradation instead of 504 failures.
 - `DeepSearchExecutor` (`T4_DEEP_SEARCH`) enforces its own bounded budget (`75s`, `<= 3` rounds, `<= 3` per-round fetches, `<= 6` total pages, `<= 12` model calls reserving 1 slot for synthesis, `<= 20` tool calls), fetches only search-result allowlisted public URLs with SSRF protection and bounded page extraction.
 - The ReAct tool set includes `web_search`, `web_fetch`, `catalog_lookup` and `kb_search`.
 - `CorrectiveReplanNode` is bounded to at most 1 corrective pass when required facets remain uncovered, strictly excluding failed sources.
@@ -152,7 +151,7 @@ provider token counts only when the provider returns usage metadata; missing usa
 reported as unavailable rather than estimated. Application metrics cover HTTP routes
 (normalized and capped at `<= 128` distinct labels), Agent/model latency and tokens,
 PostgreSQL `pgxpool` stats and applied migrations, Go runtime memory/goroutines,
-Tavily/SearXNG search & fetch outcomes, LightRAG storage/fence/pipeline/managed-document
+Tavily/SearXNG search & fetch outcomes, Graphiti knowledge engine health/query/graph/document-status
 behavior, summaries, and optional flash-sale metrics.
 
 In-process observability (`internal/platform/telemetry`, `internal/adminobs`) runs
@@ -173,20 +172,21 @@ mutations remain explicit user actions through ordinary authenticated HTTP flows
 ## Deployment And Storage Decoupling
 
 The HTTP server, ordinary business modules, optional flash-sale consumer and
-workers, and Assistant Agents run in the same Go process. PostgreSQL 17 and
-Redis are separate stateful services. Official LightRAG is a separate Python
-service connected to the `lightrag` database in PostgreSQL 17 (with `pgvector`
-and `Apache AGE`), or optionally to Milvus via `XLH_LIGHTRAG_*_STORAGE`.
+workers, and Assistant Agents run in the same Go process. PostgreSQL 17
+(`pgvector/pgvector:pg17`), Redis 7.4, FalkorDB v4.24.1, Graphiti 1.0 FastAPI
+sidecar, and SearXNG run as separate containers.
 
-All runtime commands (`cmd/xiaolanhe`, `cmd/seed`) wire relational persistence
+All runtime commands (`cmd/xiaolanhe`, `cmd/seed`, `cmd/eval-live`,
+`cmd/ingest-steam`, `cmd/ingest-knowledge-wiki`) wire relational persistence
 exclusively through `internal/storage`, which composes `internal/adapter/postgres`
 and each module's `repository/postgres` implementation behind Clean Architecture
-`usecase.Store` interfaces. Legacy MySQL adapters, repositories, migrations, and
-cutover tools have been removed; `.hooks/check-architecture.sh` enforces that
+`usecase.Store` interfaces. Legacy MySQL, LightRAG, Milvus, and Apache AGE
+adapters/tools have been removed; `.hooks/check-architecture.sh` enforces that
 domain/usecase/presenter/entry packages never import database or framework
-drivers and that commands do not import concrete PostgreSQL packages directly.
+drivers, that commands do not import concrete PostgreSQL packages directly, and
+that removed legacy packages never return.
 
 Active SQL migrations live under `migrations/postgres/` and are embedded into
-the Go binary. `deploy/docker-compose.ecs-2g.yml` and `deploy/postgres/Dockerfile`
-package the full 5-container stack (`postgres`, `redis`, `lightrag`, `searxng`,
-`xiaolanhe`) tuned for a 2 vCPU / 2 GiB single-node server.
+the Go binary. `deploy/docker-compose.ecs-2g.yml` packages the 6-container stack
+(`postgres`, `redis`, `falkordb`, `graphiti`, `searxng`, `xiaolanhe`) tuned for
+a 2 vCPU / 2 GiB single-node server.

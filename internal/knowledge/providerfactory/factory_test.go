@@ -47,52 +47,37 @@ func (stubTruthStore) ResolveEpisodeSources(context.Context, []string) (map[stri
 	return nil, nil
 }
 func (stubTruthStore) ListActiveGroupIDs(context.Context) ([]string, error) { return nil, nil }
+func (stubTruthStore) CountDocumentsByStatus(context.Context) (map[string]int, error) {
+	return map[string]int{}, nil
+}
 
-func validLightRAGCfg() config.LightRAGConfig {
-	return config.LightRAGConfig{
-		BaseURL:          "http://127.0.0.1:9621",
-		APIKey:           strings.Repeat("a", 32),
-		Workspace:        "xiaolanhe_v1",
-		WorkingDirectory: "/app/data/rag_storage",
-		KVStorage:        "PGKVStorage",
-		VectorStorage:    "PGVectorStorage",
-		GraphStorage:     "PGGraphStorage",
-		DocStatusStorage: "PGDocStatusStorage",
-		FenceMode:        "none",
-		AllowInsecure:    true,
-		Timeout:          15 * time.Second,
-		QueryTimeout:     6 * time.Second,
+func validGraphitiCfg() config.GraphitiConfig {
+	return config.GraphitiConfig{
+		BaseURL:       "http://127.0.0.1:9622",
+		APIKey:        strings.Repeat("b", 32),
+		AllowInsecure: true,
+		Timeout:       20 * time.Second,
+		QueryTimeout:  9 * time.Second,
+		IngestTimeout: 180 * time.Second,
 	}
 }
 
 func TestV11ProviderFactorySelectionAndFailFast(t *testing.T) {
-	t.Run("empty defaults to lightrag", func(t *testing.T) {
-		built, err := Build(config.AdvancedAIConfig{LightRAG: validLightRAGCfg()}, nil)
+	t.Run("empty defaults to graphiti", func(t *testing.T) {
+		built, err := Build(config.AdvancedAIConfig{Graphiti: validGraphitiCfg()}, stubTruthStore{})
 		if err != nil {
-			t.Fatalf("Build default lightrag: %v", err)
+			t.Fatalf("Build default graphiti: %v", err)
 		}
-		if built.Name != "lightrag" || built.Provider == nil || built.QueryTimeout != 6*time.Second {
+		defer func() { _ = built.Shutdown(context.Background()) }()
+		if built.Name != "graphiti" || built.Provider == nil || built.QueryTimeout != 9*time.Second {
 			t.Fatalf("unexpected built: %+v", built)
-		}
-	})
-
-	t.Run("explicit lightrag succeeds", func(t *testing.T) {
-		built, err := Build(config.AdvancedAIConfig{KnowledgeProvider: "lightrag", LightRAG: validLightRAGCfg()}, nil)
-		if err != nil || built.Name != "lightrag" {
-			t.Fatalf("Build lightrag: built=%+v err=%v", built, err)
 		}
 	})
 
 	t.Run("explicit graphiti succeeds and wires QueryTimeout", func(t *testing.T) {
 		built, err := Build(config.AdvancedAIConfig{
 			KnowledgeProvider: "graphiti",
-			Graphiti: config.GraphitiConfig{
-				BaseURL:       "http://127.0.0.1:9622",
-				APIKey:        strings.Repeat("b", 32),
-				AllowInsecure: true,
-				Timeout:       20 * time.Second,
-				QueryTimeout:  9 * time.Second,
-			},
+			Graphiti:          validGraphitiCfg(),
 		}, stubTruthStore{})
 		if err != nil {
 			t.Fatalf("Build graphiti: %v", err)
@@ -100,6 +85,13 @@ func TestV11ProviderFactorySelectionAndFailFast(t *testing.T) {
 		defer func() { _ = built.Shutdown(context.Background()) }()
 		if built.Name != "graphiti" || built.QueryTimeout != 9*time.Second {
 			t.Fatalf("unexpected graphiti built: %+v", built)
+		}
+	})
+
+	t.Run("explicit lightrag fails fast with migration guidance", func(t *testing.T) {
+		_, err := Build(config.AdvancedAIConfig{KnowledgeProvider: "lightrag", Graphiti: validGraphitiCfg()}, stubTruthStore{})
+		if err == nil || !strings.Contains(err.Error(), "no longer supported") || !strings.Contains(err.Error(), "graphiti") {
+			t.Fatalf("expected lightrag migration error, got %v", err)
 		}
 	})
 
@@ -118,7 +110,7 @@ func TestV11ProviderFactorySelectionAndFailFast(t *testing.T) {
 				AllowInsecure: true,
 			},
 		}, stubTruthStore{}); err == nil {
-			t.Fatal("expected error for missing graphiti BaseURL")
+			t.Fatal("expected error for empty Graphiti base URL")
 		}
 		if _, err := Build(config.AdvancedAIConfig{
 			KnowledgeProvider: "graphiti",
@@ -128,17 +120,16 @@ func TestV11ProviderFactorySelectionAndFailFast(t *testing.T) {
 				AllowInsecure: true,
 			},
 		}, stubTruthStore{}); err == nil {
-			t.Fatal("expected error for short graphiti APIKey")
+			t.Fatal("expected error for short Graphiti API key")
 		}
+	})
+
+	t.Run("graphiti nil truthStore fails fast", func(t *testing.T) {
 		if _, err := Build(config.AdvancedAIConfig{
 			KnowledgeProvider: "graphiti",
-			Graphiti: config.GraphitiConfig{
-				BaseURL:       "http://127.0.0.1:9622",
-				APIKey:        strings.Repeat("b", 32),
-				AllowInsecure: true,
-			},
+			Graphiti:          validGraphitiCfg(),
 		}, nil); err == nil {
-			t.Fatal("expected error when truth store is nil")
+			t.Fatal("expected error for nil truthStore")
 		}
 	})
 }

@@ -704,7 +704,7 @@ var (
 	assistantFeedbackReasons = vocabulary("none", "inaccurate", "missing_source", "bad_format", "off_topic", "other")
 	modelOperations          = vocabulary("generate", "stream")
 	modelOutcomes            = vocabulary("ok", "error", "cancelled", "deadline")
-	lightragOperations       = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete")
+	lightragOperations       = vocabulary("auth_verify", "health", "pipeline_status", "query", "document_create", "document_track", "document_list", "document_delete", "graph_labels", "graph_snapshot")
 	lightragOutcomes         = vocabulary("ok", "cancelled", "deadline", "invalid_input", "not_found", "conflict", "capacity", "unavailable", "contract")
 	lightragModes            = vocabulary("local", "global", "hybrid", "mix")
 	documentStatuses         = vocabulary("pending", "parsing", "analyzing", "preprocessed", "processing", "processed", "failed")

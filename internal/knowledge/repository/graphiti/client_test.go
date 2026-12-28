@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,11 +13,17 @@ import (
 	"testing"
 	"time"
 
+	adminobsruntime "github.com/red060324/XiaoLanHe/internal/adminobs/repository/runtime"
 	assistantlightrag "github.com/red060324/XiaoLanHe/internal/assistant/repository/lightrag"
 	"github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	"github.com/red060324/XiaoLanHe/internal/knowledge/repository/graphiti"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
+	"github.com/red060324/XiaoLanHe/internal/knowledge/wiki"
+	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 )
+
+// Compile-time Phase 3 compatibility guard (AC6 / I9): graphiti.Client satisfies wiki.LightRAGAdminAPI.
+var _ wiki.LightRAGAdminAPI = (*graphiti.Client)(nil)
 
 const testGraphitiKey = "0123456789abcdef0123456789abcdef"
 
@@ -31,6 +38,7 @@ type fakeTruthStore struct {
 	lastResolveArgs []string
 	resolveErr      error
 	resolveHook     func(context.Context, []string) error
+	countStatusErr  error
 }
 
 func newFakeTruthStore() *fakeTruthStore {
@@ -299,6 +307,22 @@ func (f *fakeTruthStore) SearchEpisodesByTokens(_ context.Context, gameCode stri
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (f *fakeTruthStore) CountDocumentsByStatus(_ context.Context) (map[string]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.countStatusErr != nil {
+		return nil, f.countStatusErr
+	}
+	counts := make(map[string]int)
+	for _, d := range f.docs {
+		key := strings.ToUpper(strings.TrimSpace(d.Status))
+		if key != "" {
+			counts[key]++
+		}
+	}
+	return counts, nil
 }
 
 func (f *fakeTruthStore) ResolveEpisodeSources(ctx context.Context, episodeUUIDs []string) (map[string]knowledgeuc.TruthEpisodeSource, error) {
@@ -1090,4 +1114,218 @@ func TestV4MultiUUIDSourceBackfillCrossLayerFilterAndCancellation(t *testing.T) 
 		}()
 	}
 	wg.Wait()
+}
+
+func TestV4MetricsAndDegradedErrorClassification(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		healthOK     = true
+		searchStatus = http.StatusOK
+		graphBadJSON = false
+		canaryQuery  = "CANARY_SECRET_QUERY_99481"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hOK := healthOK
+		sStatus := searchStatus
+		badJSON := graphBadJSON
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			if !hOK {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"status":"degraded"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"ok","graphiti_version":"1.0.1","falkordb_rss_bytes":1024}`))
+		case "/v1/episodes/ingest":
+			_, _ = w.Write([]byte(`{"mode":"bulk","results":[{"seq_index":0,"episode_uuid":"ep-metrics-1","status":"PROCESSED"}]}`))
+		case "/v1/search":
+			if sStatus != http.StatusOK {
+				w.WriteHeader(sStatus)
+				_, _ = w.Write([]byte(`{"detail":"sidecar down"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"kind":"chunk","text":"ok","episode_uuid":"ep-1","source_key":"xlh-g-demo-1.txt","score":0.9}],"include_historical":false,"rerank_degraded":false}`))
+		case "/v1/graph/labels":
+			_, _ = w.Write([]byte(`{"labels":["催化剂(Catalyst)","中毒"]}`))
+		case "/v1/graph/snapshot":
+			if badJSON {
+				_, _ = w.Write([]byte(`<html>not json</html>`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"label":"*","is_truncated":false,"nodes":[{"id":"n1","label":"催化剂","entity_type":"Skill","descriptions":["desc"]}],"edges":[{"id":"e1","source":"n1","target":"n1","keywords":"K","description":"D","weight":1,"valid_at":"2026-12-26T00:00:00Z","invalid_at":"2026-12-27T00:00:00Z"}]}`))
+		default:
+			if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/episodes/") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"deleted":true}`))
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := newFakeTruthStore()
+	// Seed >20 documents across all 4 statuses (total 25) to prove full-table aggregation (no 20-item page truncation).
+	statuses := []struct {
+		status string
+		count  int
+	}{
+		{knowledgeuc.DocStatusProcessed, 18},
+		{knowledgeuc.DocStatusFailed, 3},
+		{knowledgeuc.DocStatusPending, 2},
+		{knowledgeuc.DocStatusProcessing, 2},
+	}
+	docIdx := 0
+	for _, st := range statuses {
+		for i := 0; i < st.count; i++ {
+			docIdx++
+			id := fmt.Sprintf("doc-seed-%02d", docIdx)
+			sk := "xlh-g-demo-" + id + ".txt"
+			store.docs[id] = knowledgeuc.TruthDocument{
+				ID: id, SourceKey: sk, GameCode: "demo", GroupID: "demo",
+				Status: st.status, TrackID: "trk-" + id,
+			}
+			store.bySource[sk] = id
+		}
+	}
+
+	reg := platformmetrics.NewRegistry()
+	client, err := graphiti.NewClient(graphiti.Config{
+		BaseURL:       srv.URL,
+		APIKey:        testGraphitiKey,
+		AllowInsecure: true,
+		Timeout:       2 * time.Second,
+		QueryTimeout:  2 * time.Second,
+		IngestTimeout: 2 * time.Second,
+		Metrics:       reg,
+	}, store)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer func() { _ = client.Shutdown(context.Background()) }()
+
+	ctx := context.Background()
+	// 1. Health OK -> sets BOTH SetLightRAGHealth & SetLightRAGBackend + refreshes >20 document counts.
+	if _, err := client.Health(ctx); err != nil {
+		t.Fatalf("Health OK: %v", err)
+	}
+	prom := string(reg.Prometheus())
+	if !strings.Contains(prom, "xiaolanhe_lightrag_service_healthy 1") {
+		t.Fatalf("expected xiaolanhe_lightrag_service_healthy 1 in:\n%s", prom)
+	}
+	obsSnap := adminobsruntime.NewMetricsAdapter(reg).Snapshot().LightRAG
+	if !obsSnap.Healthy || obsSnap.Documents["processed"] != 18 || obsSnap.Documents["failed"] != 3 || obsSnap.Documents["pending"] != 2 || obsSnap.Documents["processing"] != 2 {
+		t.Fatalf("unexpected healthy/document snapshot via adminobs adapter: %+v", obsSnap)
+	}
+
+	// 2. CountDocumentsByStatus error inside Health must NOT break Health or flip Healthy=false.
+	store.mu.Lock()
+	store.countStatusErr = errors.New("pg temporary timeout")
+	store.mu.Unlock()
+	if _, err := client.Health(ctx); err != nil {
+		t.Fatalf("Health must degrade CountDocumentsByStatus error gracefully: %v", err)
+	}
+	if !adminobsruntime.NewMetricsAdapter(reg).Snapshot().LightRAG.Healthy {
+		t.Fatal("Health remained OK so Healthy gauge must remain true")
+	}
+	store.mu.Lock()
+	store.countStatusErr = nil
+	store.mu.Unlock()
+
+	// 3. Health healthy -> unhealthy transition resets BOTH service_healthy=0 AND Snapshot.LightRAG.Healthy=false.
+	mu.Lock()
+	healthOK = false
+	mu.Unlock()
+	if _, err := client.Health(ctx); err == nil {
+		t.Fatal("expected Health failure when sidecar returns 503")
+	}
+	promUnhealthy := string(reg.Prometheus())
+	if !strings.Contains(promUnhealthy, "xiaolanhe_lightrag_service_healthy 0") {
+		t.Fatalf("expected xiaolanhe_lightrag_service_healthy 0 after outage:\n%s", promUnhealthy)
+	}
+	if adminobsruntime.NewMetricsAdapter(reg).Snapshot().LightRAG.Healthy {
+		t.Fatal("expected Snapshot.LightRAG.Healthy=false after Health failure")
+	}
+	mu.Lock()
+	healthOK = true
+	mu.Unlock()
+	if _, err := client.Health(ctx); err != nil {
+		t.Fatalf("Health recovery: %v", err)
+	}
+
+	// 4. Search OK + Search degraded-to-PG (must count as error, NEVER ok!) + canary non-leakage.
+	if _, err := client.Search(ctx, entity.SearchInput{Query: canaryQuery, GameCode: "demo", Mode: entity.ModeMix, Limit: 5}); err != nil {
+		t.Fatalf("Search OK: %v", err)
+	}
+	beforeErrs := adminobsruntime.NewMetricsAdapter(reg).Snapshot().LightRAG.ErrorRequests
+	mu.Lock()
+	searchStatus = http.StatusInternalServerError
+	mu.Unlock()
+	degradedRes, err := client.Search(ctx, entity.SearchInput{Query: canaryQuery, GameCode: "demo", Mode: entity.ModeMix, Limit: 5})
+	if err != nil || degradedRes.Provider != "graphiti_degraded_pg" {
+		t.Fatalf("expected PG degraded search result, got res=%+v err=%v", degradedRes, err)
+	}
+	afterSnap := adminobsruntime.NewMetricsAdapter(reg).Snapshot().LightRAG
+	if afterSnap.ErrorRequests != beforeErrs+1 {
+		t.Fatalf("degraded PG search must increment ErrorRequests (not ok): before=%d after=%d", beforeErrs, afterSnap.ErrorRequests)
+	}
+	if afterSnap.QueriesTotal != 2 {
+		t.Fatalf("expected QueriesTotal=2 (1 ok + 1 degraded unavailable), got %d", afterSnap.QueriesTotal)
+	}
+
+	// 5. CRUD + Graph operations + contract error preservation (%w not %v).
+	if _, err := client.List(ctx, entity.ListInput{Page: 1, PageSize: 20}); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if _, err := client.Track(ctx, "trk-doc-seed-01"); err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+	accepted, err := client.Create(ctx, "xlh-g-demo-new-metrics.txt", "Source-Type: wiki_guide\nGame-Code: demo\nTitle: Metrics Doc\n\n## Section\nBody text for metrics test.")
+	if err != nil || accepted.TrackID == "" {
+		t.Fatalf("Create: accepted=%+v err=%v", accepted, err)
+	}
+	if _, err := client.Delete(ctx, "doc-seed-01"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if labels, err := client.GraphLabelsScoped(ctx, "demo"); err != nil || len(labels) != 2 {
+		t.Fatalf("GraphLabelsScoped: labels=%v err=%v", labels, err)
+	}
+	snap, err := client.GraphScoped(ctx, entity.GraphInput{Label: "*", GameCode: "demo", IncludeHistorical: true})
+	if err != nil || len(snap.Edges) != 1 || snap.Edges[0].ValidAt != "2026-12-26T00:00:00Z" || snap.Edges[0].InvalidAt != "2026-12-27T00:00:00Z" {
+		t.Fatalf("GraphScoped temporal edge decode mismatch: snap=%+v err=%v", snap, err)
+	}
+	mu.Lock()
+	graphBadJSON = true
+	mu.Unlock()
+	if _, err := client.GraphScoped(ctx, entity.GraphInput{Label: "*", GameCode: "demo"}); !errors.Is(err, entity.ErrContract) {
+		t.Fatalf("expected wrapped entity.ErrContract on malformed graph JSON, got %v", err)
+	}
+
+	finalProm := string(reg.Prometheus())
+	for _, want := range []string{
+		`xiaolanhe_lightrag_requests_total{operation="health",outcome="ok"}`,
+		`xiaolanhe_lightrag_requests_total{operation="query",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="query",outcome="unavailable"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="document_create",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="document_track",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="document_list",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="document_delete",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="graph_labels",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="graph_snapshot",outcome="ok"} 1`,
+		`xiaolanhe_lightrag_requests_total{operation="graph_snapshot",outcome="contract"} 1`,
+	} {
+		if !strings.Contains(finalProm, want) {
+			t.Fatalf("missing metric line %q in:\n%s", want, finalProm)
+		}
+	}
+	if strings.Contains(finalProm, `operation="other"`) || strings.Contains(finalProm, `operation="unknown"`) {
+		t.Fatalf("graph operations must not collapse to other/unknown:\n%s", finalProm)
+	}
+	if strings.Contains(finalProm, canaryQuery) {
+		t.Fatalf("canary query leaked into Prometheus output:\n%s", finalProm)
+	}
 }

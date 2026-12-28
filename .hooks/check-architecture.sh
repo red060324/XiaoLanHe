@@ -10,6 +10,10 @@ while IFS= read -r file; do
       echo "legacy MySQL package must not exist in PostgreSQL-unified architecture: $file" >&2
       failed=1
       ;;
+    internal/knowledge/repository/lightrag/*|internal/knowledge/importer/*)
+      echo "legacy LightRAG/importer package must not exist in Graphiti-unified architecture: $file" >&2
+      failed=1
+      ;;
   esac
 
   case "$file" in
@@ -52,19 +56,13 @@ while IFS= read -r file; do
     failed=1
   fi
 
-  if rg -q '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"; then
-    case "$file" in
-      cmd/import-knowledge/*) ;;
-      *)
-        rg -n '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"
-        echo "legacy knowledge source imported outside cmd/import-knowledge: $file" >&2
-        failed=1
-        ;;
-    esac
+  if rg -n '"github\.com/red060324/XiaoLanHe/internal/knowledge/(repository/lightrag|importer)(/|")' "$file"; then
+    echo "forbidden legacy LightRAG or knowledge importer dependency: $file" >&2
+    failed=1
   fi
 
   if rg -n '"github\.com/milvus-io/|"github\.com/[^"]*milvus' "$file"; then
-    echo "Go runtime must reach Milvus only through the LightRAG API: $file" >&2
+    echo "forbidden legacy Milvus dependency: $file" >&2
     failed=1
   fi
 done < <(find internal -type f -name '*.go' ! -name '*_test.go' | sort)
@@ -74,28 +72,16 @@ while IFS= read -r file; do
     echo "forbidden legacy MySQL dependency in command: $file" >&2
     failed=1
   fi
-  if rg -q '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"; then
-    case "$file" in
-      cmd/import-knowledge/*) ;;
-      *)
-        rg -n '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"
-        echo "command must wire storage through internal/storage instead of importing concrete postgres packages directly: $file" >&2
-        failed=1
-        ;;
-    esac
+  if rg -n '"github\.com/red060324/XiaoLanHe/internal/([^"]*/)?(adapter/postgres|repository/postgres)(/|")' "$file"; then
+    echo "command must wire storage through internal/storage instead of importing concrete postgres packages directly: $file" >&2
+    failed=1
   fi
-  if rg -q '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"; then
-    case "$file" in
-      cmd/import-knowledge/*) ;;
-      *)
-        rg -n '"github\.com/red060324/XiaoLanHe/internal/knowledge/importer/postgres(/|")' "$file"
-        echo "legacy knowledge source imported outside cmd/import-knowledge: $file" >&2
-        failed=1
-        ;;
-    esac
+  if rg -n '"github\.com/red060324/XiaoLanHe/internal/knowledge/(repository/lightrag|importer)(/|")' "$file"; then
+    echo "forbidden legacy LightRAG or knowledge importer dependency in command: $file" >&2
+    failed=1
   fi
   if rg -n '"github\.com/milvus-io/|"github\.com/[^"]*milvus' "$file"; then
-    echo "Go command must reach Milvus only through the LightRAG API: $file" >&2
+    echo "forbidden legacy Milvus dependency in command: $file" >&2
     failed=1
   fi
 done < <(find cmd -type f -name '*.go' ! -name '*_test.go' | sort)

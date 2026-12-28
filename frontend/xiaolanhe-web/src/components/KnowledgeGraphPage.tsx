@@ -6,17 +6,21 @@ import type Sigma from 'sigma';
 import {
   fetchKnowledgeGraph,
   fetchKnowledgeGraphLabels,
+  Game,
   KnowledgeGraphEdge,
-  KnowledgeGraphNode
+  KnowledgeGraphNode,
+  listAllGames
 } from '../lib/api';
 
 type KnowledgeGraphPageProps = {
   initialLabel?: string;
+  initialGameCode?: string;
+  initialGameName?: string;
   onInitialLabelConsumed?: () => void;
   onAskAssistant: (prompt: string) => void;
 };
 
-type NodeAttrs = {
+export type NodeAttrs = {
   x: number;
   y: number;
   size: number;
@@ -27,7 +31,7 @@ type NodeAttrs = {
   degree: number;
 };
 
-type EdgeAttrs = {
+export type EdgeAttrs = {
   size: number;
   color: string;
   label: string;
@@ -35,25 +39,50 @@ type EdgeAttrs = {
   keywords: string;
   weight: number;
   rawId: string;
+  isHistorical: boolean;
+  validAt: string;
+  invalidAt: string;
+  historicalParallelCount: number;
 };
 
 const DEFAULT_GLOBAL_NODES = 150;
 
-const TYPE_COLORS: Record<string, string> = {
-  content: '#2563eb',
-  organization: '#7c3aed',
-  person: '#db2777',
-  artifact: '#0891b2',
-  event: '#ea580c',
-  location: '#16a34a',
-  category: '#ca8a04',
+export const HISTORICAL_EDGE_COLOR = '#d97706';
+export const HISTORICAL_EDGE_SELECTED_COLOR = '#b45309';
+
+// Graphiti 7+1 canonical types (WCAG AA contrast against #ffffff badge text),
+// plus legacy keys retained as fallbacks for older fixtures.
+export const TYPE_COLORS: Record<string, string> = {
+  game: '#1d4ed8',
+  character: '#be185d',
+  skill: '#6d28d9',
+  item: '#0e7490',
+  mechanic: '#4338ca',
+  quest: '#15803d',
+  patch: '#c2410c',
+  entity: '#475569',
+  content: '#1d4ed8',
+  organization: '#6d28d9',
+  person: '#be185d',
+  artifact: '#0e7490',
+  event: '#c2410c',
+  location: '#15803d',
+  category: '#a16207',
   concept: '#475569',
-  data: '#0d9488',
-  method: '#4f46e5',
+  data: '#0f766e',
+  method: '#4338ca',
   creature: '#be123c'
 };
 
-const TYPE_LABELS: Record<string, string> = {
+export const TYPE_LABELS: Record<string, string> = {
+  game: '游戏作品',
+  character: '角色/Boss',
+  skill: '技能/卡牌',
+  item: '道具/装备',
+  mechanic: '机制/系统',
+  quest: '任务/区域',
+  patch: '补丁/版本',
+  entity: '通用实体',
   content: '作品/内容',
   organization: '组织/厂商',
   person: '人物/角色',
@@ -67,18 +96,45 @@ const TYPE_LABELS: Record<string, string> = {
   creature: '生物/敌人'
 };
 
-function normalizeType(entityType: string): string {
+export function normalizeType(entityType: string): string {
   const key = (entityType || '').toLowerCase().trim();
-  return key || 'concept';
+  return key || 'entity';
 }
 
 function colorForType(entityType: string): string {
-  return TYPE_COLORS[normalizeType(entityType)] ?? '#3b82f6';
+  return TYPE_COLORS[normalizeType(entityType)] ?? '#334155';
 }
 
 function displayType(entityType: string): string {
   const key = normalizeType(entityType);
   return TYPE_LABELS[key] ? `${TYPE_LABELS[key]} (${key})` : key;
+}
+
+export function isHistoricalEdge(edge: Pick<KnowledgeGraphEdge, 'invalidAt'>): boolean {
+  return Boolean(edge.invalidAt && edge.invalidAt.trim());
+}
+
+export function formatEdgeTimestamp(raw?: string): string {
+  if (!raw || !raw.trim()) return '';
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.trim();
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(date);
+  } catch {
+    return raw.trim();
+  }
+}
+
+function pairKey(a: string, b: string): string {
+  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
 }
 
 function hashSeed(input: string): number {
@@ -101,18 +157,73 @@ function supportsWebGL2(): boolean {
   }
 }
 
-function buildGraphologyGraph(
+export function resolveEdgeReducerAttrs(
+  attrs: EdgeAttrs,
+  data: {
+    color?: string;
+    size?: number;
+    opacity?: number;
+    zIndex?: number;
+    labelVisibility?: 'auto' | 'visible' | 'hidden';
+    visibility?: 'hidden' | 'visible';
+  },
+  opts: {
+    hidden: boolean;
+    isSelected: boolean;
+    hasFocus: boolean;
+    incidentToFocus: boolean;
+  }
+) {
+  if (opts.hidden) {
+    return { visibility: 'hidden' as const };
+  }
+  if (opts.isSelected) {
+    return {
+      ...data,
+      color: attrs.isHistorical ? HISTORICAL_EDGE_SELECTED_COLOR : '#1d4ed8',
+      size: 3,
+      opacity: 1,
+      zIndex: 15,
+      labelVisibility: 'visible' as const
+    };
+  }
+  if (!opts.hasFocus) {
+    return data;
+  }
+  if (opts.incidentToFocus) {
+    return {
+      ...data,
+      color: attrs.isHistorical ? HISTORICAL_EDGE_COLOR : '#2563eb',
+      size: 2.1,
+      opacity: 0.92,
+      zIndex: 10
+    };
+  }
+  return {
+    ...data,
+    color: '#e2e8f0',
+    opacity: 0.06,
+    zIndex: 0
+  };
+}
+
+export function buildGraphologyGraph(
   nodes: KnowledgeGraphNode[],
   edges: KnowledgeGraphEdge[],
   centerLabel: string
 ): Graph<NodeAttrs, EdgeAttrs> {
   const graph = new Graph<NodeAttrs, EdgeAttrs>({ multi: false, type: 'undirected' });
   const degreeMap = new Map<string, number>();
+  const historicalPairCounts = new Map<string, number>();
 
   for (const edge of edges) {
     if (edge.source === edge.target) continue;
     degreeMap.set(edge.source, (degreeMap.get(edge.source) ?? 0) + 1);
     degreeMap.set(edge.target, (degreeMap.get(edge.target) ?? 0) + 1);
+    if (isHistoricalEdge(edge)) {
+      const pk = pairKey(edge.source, edge.target);
+      historicalPairCounts.set(pk, (historicalPairCounts.get(pk) ?? 0) + 1);
+    }
   }
 
   const count = Math.max(nodes.length, 1);
@@ -140,19 +251,30 @@ function buildGraphologyGraph(
     });
   });
 
-  edges.forEach((edge, idx) => {
+  // Prioritize active edges (!invalidAt) ahead of historical edges so multi:false
+  // never drops a current valid fact when a superseded fact shares the same node pair.
+  const orderedEdges = edges
+    .map((edge, idx) => ({ edge, idx, historical: isHistoricalEdge(edge) }))
+    .sort((a, b) => Number(a.historical) - Number(b.historical) || a.idx - b.idx);
+
+  orderedEdges.forEach(({ edge, idx, historical }) => {
     if (edge.source === edge.target) return;
     if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) return;
     if (graph.hasEdge(edge.source, edge.target)) return;
     const weight = edge.weight > 0 ? edge.weight : 1;
+    const pk = pairKey(edge.source, edge.target);
     graph.addEdgeWithKey(edge.id || `edge-${idx}`, edge.source, edge.target, {
       size: Math.max(0.9, Math.min(2.6, 0.8 + Math.log1p(weight) * 0.45)),
-      color: '#cbd5e1',
+      color: historical ? HISTORICAL_EDGE_COLOR : '#cbd5e1',
       label: edge.keywords || '',
       description: edge.description || '',
       keywords: edge.keywords || '',
       weight,
-      rawId: edge.id || `edge-${idx}`
+      rawId: edge.id || `edge-${idx}`,
+      isHistorical: historical,
+      validAt: edge.validAt?.trim() ?? '',
+      invalidAt: edge.invalidAt?.trim() ?? '',
+      historicalParallelCount: historicalPairCounts.get(pk) ?? 0
     });
   });
 
@@ -187,17 +309,18 @@ function buildGraphologyGraph(
 
 function GraphSearchInput({
   value,
+  gameCode,
   onChange,
   onPick
 }: {
   value: string;
+  gameCode: string;
   onChange: (v: string) => void;
   onPick: (v: string) => void;
 }) {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-
   const listboxId = useId();
   const [composing, setComposing] = useState(false);
   const query = value.trim();
@@ -211,7 +334,7 @@ function GraphSearchInput({
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const { items } = await fetchKnowledgeGraphLabels(query, 24, controller.signal);
+        const { items } = await fetchKnowledgeGraphLabels(query, 24, controller.signal, gameCode);
         if (!controller.signal.aborted) setSuggestions(items ?? []);
       } catch {
         // Suggestions are optional. Manual lookup still works.
@@ -222,7 +345,7 @@ function GraphSearchInput({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, isOpen, composing]);
+  }, [query, gameCode, isOpen, composing]);
 
   useEffect(() => {
     if (activeOptionId) document.getElementById(activeOptionId)?.scrollIntoView?.({ block: 'nearest' });
@@ -283,7 +406,7 @@ function GraphSearchInput({
         onKeyDown={handleKeyDown}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
-        placeholder="搜索实体（如 黑神话：悟空、魂系）..."
+        placeholder="搜索实体（如 黑神话：悟空、催化剂）..."
       />
       {isListVisible && (
         <div id={listboxId} className="xlh-kg-suggestions" role="listbox" aria-label="实体搜索建议">
@@ -312,11 +435,20 @@ function GraphSearchInput({
 
 export function KnowledgeGraphPage({
   initialLabel,
+  initialGameCode,
+  initialGameName,
   onInitialLabelConsumed,
   onAskAssistant
 }: KnowledgeGraphPageProps) {
   const [activeLabel, setActiveLabel] = useState(initialLabel?.trim() || '*');
   const [searchInput, setSearchInput] = useState(activeLabel === '*' ? '' : activeLabel);
+  const [gameCode, setGameCode] = useState(initialGameCode?.trim() || '');
+  const [includeHistorical, setIncludeHistorical] = useState(false);
+  const [games, setGames] = useState<Game[]>([]);
+  const [gamesLoadFailed, setGamesLoadFailed] = useState(false);
+  const [gamesReloadToken, setGamesReloadToken] = useState(0);
+  const [graphReloadToken, setGraphReloadToken] = useState(0);
+
   const [maxDepth, setMaxDepth] = useState(2);
   const [maxNodes, setMaxNodes] = useState(
     initialLabel?.trim() && initialLabel.trim() !== '*' ? 80 : DEFAULT_GLOBAL_NODES
@@ -340,6 +472,7 @@ export function KnowledgeGraphPage({
   const sigmaRef = useRef<Sigma<NodeAttrs, EdgeAttrs> | null>(null);
   const graphRef = useRef<Graph<NodeAttrs, EdgeAttrs> | null>(null);
   const layoutRafRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
 
   const hoveredNodeRef = useRef<string | null>(null);
   const selectedNodeIdRef = useRef<string | null>(null);
@@ -349,6 +482,37 @@ export function KnowledgeGraphPage({
   selectedNodeIdRef.current = selectedNodeId;
   selectedEdgeIdRef.current = selectedEdgeId;
   hiddenTypesRef.current = hiddenTypes;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setGamesLoadFailed(false);
+    void listAllGames(controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) {
+          setGames(items ?? []);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return;
+        setGamesLoadFailed(true);
+      });
+    return () => controller.abort();
+  }, [gamesReloadToken]);
+
+  const activeGameName = useMemo(() => {
+    if (!gameCode) return '';
+    const found = games.find((g) => g.slug === gameCode);
+    if (found?.name) return found.name;
+    if (initialGameCode?.trim() === gameCode && initialGameName?.trim()) {
+      return initialGameName.trim();
+    }
+    return gameCode;
+  }, [gameCode, games, initialGameCode, initialGameName]);
+
+  const hasGameCodeInOptions = useMemo(
+    () => !gameCode || games.some((g) => g.slug === gameCode),
+    [gameCode, games]
+  );
 
   const nodeMap = useMemo(() => {
     const map = new Map<string, KnowledgeGraphNode>();
@@ -375,32 +539,56 @@ export function KnowledgeGraphPage({
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   }, [nodes]);
 
-  const loadGraph = useCallback(async (label: string, depth: number, limit: number, signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    setLayoutRunning(false);
-    try {
-      const snapshot = await fetchKnowledgeGraph(label, depth, limit, signal);
-      setNodes(snapshot.nodes ?? []);
-      setEdges(snapshot.edges ?? []);
-      setIsTruncated(Boolean(snapshot.isTruncated));
-      setSelectedEdgeId(null);
-      setHiddenTypes(new Set());
-      if (label !== '*') {
-        const matched = (snapshot.nodes ?? []).find(
-          (item) => item.label.toLowerCase() === label.toLowerCase()
-        );
-        setSelectedNodeId(matched?.id ?? null);
-      } else {
+  const loadGraph = useCallback(
+    async (
+      label: string,
+      depth: number,
+      limit: number,
+      targetGameCode: string,
+      historical: boolean,
+      signal?: AbortSignal
+    ) => {
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      setError(null);
+      setLayoutRunning(false);
+      try {
+        const hasGraphOpts = Boolean(targetGameCode.trim() || historical);
+        const snapshot = hasGraphOpts
+          ? await fetchKnowledgeGraph(label, depth, limit, signal, {
+              gameCode: targetGameCode,
+              includeHistorical: historical
+            })
+          : await fetchKnowledgeGraph(label, depth, limit, signal);
+        if (signal?.aborted || seq !== loadSeqRef.current) return;
+        setNodes(snapshot.nodes ?? []);
+        setEdges(snapshot.edges ?? []);
+        setIsTruncated(Boolean(snapshot.isTruncated));
+        setSelectedEdgeId(null);
+        setHiddenTypes(new Set());
+        if (label !== '*') {
+          const matched = (snapshot.nodes ?? []).find(
+            (item) => item.label.toLowerCase() === label.toLowerCase()
+          );
+          setSelectedNodeId(matched?.id ?? null);
+        } else {
+          setSelectedNodeId(null);
+        }
+      } catch (err) {
+        if (signal?.aborted || (err as Error)?.name === 'AbortError' || seq !== loadSeqRef.current) return;
+        setNodes([]);
+        setEdges([]);
         setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+        setError((err as Error).message || '知识图谱加载失败');
+      } finally {
+        if (!signal?.aborted && seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return;
-      setError((err as Error).message || '知识图谱加载失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!initialLabel) return;
@@ -416,9 +604,9 @@ export function KnowledgeGraphPage({
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadGraph(activeLabel, maxDepth, maxNodes, controller.signal);
+    void loadGraph(activeLabel, maxDepth, maxNodes, gameCode, includeHistorical, controller.signal);
     return () => controller.abort();
-  }, [activeLabel, maxDepth, maxNodes, loadGraph]);
+  }, [activeLabel, maxDepth, maxNodes, gameCode, includeHistorical, graphReloadToken, loadGraph]);
 
   // Mount & update Sigma.js WebGL renderer whenever nodes/edges change.
   useEffect(() => {
@@ -500,42 +688,18 @@ export function KnowledgeGraphPage({
               labelVisibility: 'hidden'
             };
           },
-          edgeReducer: (edgeKey, data, _attrs) => {
+          edgeReducer: (edgeKey, data, attrs) => {
             const [source, target] = graph.extremities(edgeKey);
             const sourceType = graph.getNodeAttribute(source, 'entityType');
             const targetType = graph.getNodeAttribute(target, 'entityType');
-            if (hiddenTypesRef.current.has(sourceType) || hiddenTypesRef.current.has(targetType)) {
-              return { visibility: 'hidden' };
-            }
-            if (selectedEdgeIdRef.current === edgeKey) {
-              return {
-                ...data,
-                color: '#1d4ed8',
-                size: 3,
-                opacity: 1,
-                zIndex: 15,
-                labelVisibility: 'visible'
-              };
-            }
             const focusId = hoveredNodeRef.current ?? selectedNodeIdRef.current;
-            if (!focusId || !graph.hasNode(focusId)) {
-              return data;
-            }
-            if (source === focusId || target === focusId) {
-              return {
-                ...data,
-                color: '#2563eb',
-                size: 2.1,
-                opacity: 0.92,
-                zIndex: 10
-              };
-            }
-            return {
-              ...data,
-              color: '#e2e8f0',
-              opacity: 0.06,
-              zIndex: 0
-            };
+            const hasFocus = Boolean(focusId && graph.hasNode(focusId));
+            return resolveEdgeReducerAttrs(attrs, data, {
+              hidden: hiddenTypesRef.current.has(sourceType) || hiddenTypesRef.current.has(targetType),
+              isSelected: selectedEdgeIdRef.current === edgeKey,
+              hasFocus,
+              incidentToFocus: Boolean(focusId && (source === focusId || target === focusId))
+            });
           }
         });
       } catch {
@@ -684,6 +848,12 @@ export function KnowledgeGraphPage({
     return list;
   }, [selectedNode, edges, nodeMap]);
 
+  const parallelEdgesForSelected = useMemo(() => {
+    if (!selectedEdge) return [];
+    const targetPair = pairKey(selectedEdge.source, selectedEdge.target);
+    return edges.filter((e) => pairKey(e.source, e.target) === targetPair);
+  }, [selectedEdge, edges]);
+
   function focusNodeInCamera(nodeId: string) {
     setSelectedNodeId(nodeId);
     setSelectedEdgeId(null);
@@ -748,11 +918,20 @@ export function KnowledgeGraphPage({
     });
   }
 
+  function handleGameCodeChange(nextGameCode: string) {
+    setGameCode(nextGameCode);
+    setSearchInput('');
+    setActiveLabel('*');
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setHiddenTypes(new Set());
+    setMaxNodes((prev) => (prev < DEFAULT_GLOBAL_NODES ? DEFAULT_GLOBAL_NODES : prev));
+  }
+
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
     const next = searchInput.trim() || '*';
     if (next === '*') return handlePickLabel('*');
-    // If the searched entity is already in the current graph, fly camera directly to it.
     const inCurrent = nodes.find((n) => n.label.toLowerCase() === next.toLowerCase());
     if (inCurrent && sigmaRef.current) {
       focusNodeInCamera(inCurrent.id);
@@ -774,6 +953,33 @@ export function KnowledgeGraphPage({
     }
   }
 
+  function handleResetGlobalView() {
+    const alreadyGlobal = gameCode === '' && activeLabel === '*';
+    setGameCode('');
+    setSearchInput('');
+    setActiveLabel('*');
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setHiddenTypes(new Set());
+    setMaxNodes((prev) => (prev < DEFAULT_GLOBAL_NODES ? DEFAULT_GLOBAL_NODES : prev));
+    if (alreadyGlobal) {
+      handleFitView();
+    }
+  }
+
+  const emptyMessage = useMemo(() => {
+    if (gameCode && activeLabel === '*') {
+      return `游戏「${activeGameName}」暂无已索引的知识图谱，请切换其他游戏或点击「全局视图」。`;
+    }
+    if (gameCode && activeLabel !== '*') {
+      return `游戏「${activeGameName}」中未找到实体「${activeLabel}」的关联图谱，请清除搜索或点击「全局视图」。`;
+    }
+    if (activeLabel === '*') {
+      return '当前暂无已索引的知识图谱数据，请先在知识库管理中导入文档。';
+    }
+    return `未找到实体「${activeLabel}」的关联图谱，请切换其他游戏或点击「全局视图」。`;
+  }, [gameCode, activeGameName, activeLabel]);
+
   return (
     <section
       ref={stageRef}
@@ -787,20 +993,25 @@ export function KnowledgeGraphPage({
       {loading && (
         <div className="xlh-kg-overlay-status" role="status">
           <span className="xlh-kg-spinner" />
-          正在加载 LightRAG 知识图谱并执行 ForceAtlas2 布局...
+          正在加载知识图谱并执行 ForceAtlas2 布局...
         </div>
       )}
 
       {!loading && error && (
         <div className="xlh-kg-overlay-status error" role="alert">
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            className="xlh-kg-retry-btn"
+            onClick={() => setGraphReloadToken((n) => n + 1)}
+          >
+            重试
+          </button>
         </div>
       )}
 
       {!loading && !error && nodes.length === 0 && (
-        <div className="xlh-kg-overlay-status">
-          未找到实体「{activeLabel}」的关联图谱，请切换其他游戏或选择「全局视图」。
-        </div>
+        <div className="xlh-kg-overlay-status">{emptyMessage}</div>
       )}
 
       {/* Accessible Non-WebGL Fallback List (for headless/jsdom tests or unsupported GPUs) */}
@@ -831,7 +1042,31 @@ export function KnowledgeGraphPage({
       {/* Top-Left Floating Glassmorphism Control Bar */}
       <div className="xlh-kg-float-top-left">
         <form className="xlh-kg-search-bar" onSubmit={handleSearchSubmit}>
-          <GraphSearchInput value={searchInput} onChange={setSearchInput} onPick={handlePickLabel} />
+          <label className="xlh-kg-select xlh-kg-select--game">
+            <span>游戏</span>
+            <select
+              aria-label="游戏分图"
+              value={gameCode}
+              onChange={(event) => handleGameCodeChange(event.target.value)}
+            >
+              <option value="">全部游戏</option>
+              {!hasGameCodeInOptions && gameCode && (
+                <option value={gameCode}>{activeGameName}</option>
+              )}
+              {games.map((item) => (
+                <option key={item.slug} value={item.slug}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <GraphSearchInput
+            value={searchInput}
+            gameCode={gameCode}
+            onChange={setSearchInput}
+            onPick={handlePickLabel}
+          />
 
           <label className="xlh-kg-select" aria-label="跳数">
             <span>跳数</span>
@@ -853,12 +1088,32 @@ export function KnowledgeGraphPage({
             </select>
           </label>
 
+          <label className="xlh-kg-toggle">
+            <input
+              type="checkbox"
+              aria-label="包含历史关系"
+              checked={includeHistorical}
+              onChange={(event) => setIncludeHistorical(event.target.checked)}
+            />
+            <span>历史关系</span>
+          </label>
+
           <button type="submit" className="xlh-kg-submit-btn">
             定位
           </button>
-          <button type="button" className="xlh-kg-global-btn" onClick={() => handlePickLabel('*')}>
+          <button type="button" className="xlh-kg-global-btn" onClick={handleResetGlobalView}>
             全局视图
           </button>
+
+          {gamesLoadFailed && (
+            <button
+              type="button"
+              className="xlh-kg-games-error-btn"
+              onClick={() => setGamesReloadToken((n) => n + 1)}
+            >
+              游戏列表加载失败，点击重试
+            </button>
+          )}
         </form>
       </div>
 
@@ -872,7 +1127,7 @@ export function KnowledgeGraphPage({
         </div>
       )}
 
-      {/* Bottom-Left Vertical LightRAG-Style Control Dock + Collapsible Legend Popover */}
+      {/* Bottom-Left Vertical Control Dock + Collapsible Legend Popover */}
       <div className="xlh-kg-float-bottom-left">
         {showLegend && typeStats.length > 0 && (
           <div className="xlh-kg-legend-popover" aria-label="实体类型筛选">
@@ -900,6 +1155,16 @@ export function KnowledgeGraphPage({
                 );
               })}
             </div>
+            {includeHistorical && (
+              <div className="xlh-kg-legend-edge-note">
+                <span>
+                  <i style={{ backgroundColor: '#2563eb' }} /> 当前有效边
+                </span>
+                <span>
+                  <i style={{ backgroundColor: HISTORICAL_EDGE_COLOR }} /> 历史失效边
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -997,25 +1262,38 @@ export function KnowledgeGraphPage({
                 <div className="xlh-kg-neighbors">
                   <h3>关联实体（{selectedNeighbors.length}）</h3>
                   <ul>
-                    {selectedNeighbors.slice(0, 24).map(({ edge, peer }) => (
-                      <li key={`${edge.id}-${peer.id}`}>
-                        <button
-                          type="button"
-                          className="xlh-kg-neighbor-btn"
-                          onClick={() => focusNodeInCamera(peer.id)}
-                        >
-                          <span className="xlh-kg-neighbor-title">
-                            <i style={{ backgroundColor: colorForType(peer.entityType) }} />
-                            {peer.label}
-                          </span>
-                          {(edge.description || edge.keywords) && (
-                            <span className="xlh-kg-neighbor-rel">
-                              {edge.description || edge.keywords}
+                    {selectedNeighbors.slice(0, 24).map(({ edge, peer }) => {
+                      const historical = isHistoricalEdge(edge);
+                      return (
+                        <li key={`${edge.id}-${peer.id}`}>
+                          <button
+                            type="button"
+                            className={`xlh-kg-neighbor-btn${historical ? ' is-historical' : ''}`}
+                            onClick={() => focusNodeInCamera(peer.id)}
+                          >
+                            <span className="xlh-kg-neighbor-title">
+                              <i style={{ backgroundColor: colorForType(peer.entityType) }} />
+                              {peer.label}
+                              {historical && (
+                                <span className="xlh-kg-historical-badge">历史关系（已失效）</span>
+                              )}
                             </span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
+                            {(edge.description || edge.keywords) && (
+                              <span className="xlh-kg-neighbor-rel">
+                                {edge.description || edge.keywords}
+                              </span>
+                            )}
+                            {historical && (edge.validAt || edge.invalidAt) && (
+                              <span className="xlh-kg-edge-time">
+                                {edge.validAt ? `生效：${formatEdgeTimestamp(edge.validAt)}` : ''}
+                                {edge.validAt && edge.invalidAt ? ' · ' : ''}
+                                {edge.invalidAt ? `失效：${formatEdgeTimestamp(edge.invalidAt)}` : ''}
+                              </span>
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
@@ -1025,8 +1303,15 @@ export function KnowledgeGraphPage({
           {!selectedNode && selectedEdge && (
             <>
               <div className="xlh-kg-inspector-head">
-                <span className="xlh-kg-type-badge" style={{ backgroundColor: '#2563eb' }}>
-                  实体关系
+                <span
+                  className="xlh-kg-type-badge"
+                  style={{
+                    backgroundColor: isHistoricalEdge(selectedEdge)
+                      ? HISTORICAL_EDGE_SELECTED_COLOR
+                      : '#1d4ed8'
+                  }}
+                >
+                  {isHistoricalEdge(selectedEdge) ? '历史关系（已失效）' : '实体关系'}
                 </span>
                 <span className="xlh-kg-degree-tag">权重 {selectedEdge.weight || 1}</span>
               </div>
@@ -1040,6 +1325,39 @@ export function KnowledgeGraphPage({
               <p className="xlh-kg-inspector-desc">
                 {selectedEdge.description || '暂无关系描述。'}
               </p>
+              {isHistoricalEdge(selectedEdge) && (selectedEdge.validAt || selectedEdge.invalidAt) && (
+                <p className="xlh-kg-edge-time">
+                  {selectedEdge.validAt ? `生效：${formatEdgeTimestamp(selectedEdge.validAt)}` : ''}
+                  {selectedEdge.validAt && selectedEdge.invalidAt ? ' · ' : ''}
+                  {selectedEdge.invalidAt ? `失效：${formatEdgeTimestamp(selectedEdge.invalidAt)}` : ''}
+                </p>
+              )}
+              {parallelEdgesForSelected.length > 1 && (
+                <div className="xlh-kg-neighbors">
+                  <h3>同节点对全部关系（{parallelEdgesForSelected.length}）</h3>
+                  <ul>
+                    {parallelEdgesForSelected.map((pe) => {
+                      const hist = isHistoricalEdge(pe);
+                      return (
+                        <li key={pe.id} className={`xlh-kg-parallel-edge${hist ? ' is-historical' : ''}`}>
+                          <div>
+                            <strong>{pe.keywords || 'RELATES_TO'}</strong>
+                            {hist && <span className="xlh-kg-historical-badge">历史关系（已失效）</span>}
+                          </div>
+                          <span className="xlh-kg-neighbor-rel">{pe.description || '暂无关系描述。'}</span>
+                          {hist && (pe.validAt || pe.invalidAt) && (
+                            <span className="xlh-kg-edge-time">
+                              {pe.validAt ? `生效：${formatEdgeTimestamp(pe.validAt)}` : ''}
+                              {pe.validAt && pe.invalidAt ? ' · ' : ''}
+                              {pe.invalidAt ? `失效：${formatEdgeTimestamp(pe.invalidAt)}` : ''}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
               <div className="xlh-kg-inspector-actions">
                 <button
                   type="button"

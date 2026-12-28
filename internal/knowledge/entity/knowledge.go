@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -132,6 +131,8 @@ type GraphEdge struct {
 	Keywords    string
 	Description string
 	Weight      float64
+	ValidAt     string
+	InvalidAt   string
 }
 
 type GraphSnapshot struct {
@@ -199,7 +200,7 @@ func SourceKeyConflictsGame(sourceKey, wantGameCode string) bool {
 }
 
 // ParseEnvelopeMetadata extracts Title, Source-Type, and Game-Code headers from
-// a LightRAG document envelope or content_summary preview.
+// a XiaoLanHe knowledge document envelope or content_summary preview.
 func ParseEnvelopeMetadata(summary string) (title, sourceType, gameCode string) {
 	lines := strings.Split(summary, "\n")
 	maxLines := len(lines)
@@ -282,19 +283,6 @@ func NormalizeDraft(draft DocumentDraft) (DocumentDraft, string, string, error) 
 	envelope.WriteString("\n")
 	envelope.WriteString(draft.ContentText)
 	return draft, sourceKey, envelope.String(), nil
-}
-
-// NormalizeLegacyDraft validates a legacy row with the same rules as a normal
-// document, but gives the one-time importer a stable, resumable source key.
-func NormalizeLegacyDraft(id int64, draft DocumentDraft) (DocumentDraft, string, string, error) {
-	if id <= 0 {
-		return DocumentDraft{}, "", "", ErrInvalidInput
-	}
-	normalized, _, envelope, err := NormalizeDraft(draft)
-	if err != nil {
-		return DocumentDraft{}, "", "", err
-	}
-	return normalized, "xlh-legacy-" + strconv.FormatInt(id, 10) + ".txt", envelope, nil
 }
 
 func hasUnsafeHeaderRune(value string) bool {
