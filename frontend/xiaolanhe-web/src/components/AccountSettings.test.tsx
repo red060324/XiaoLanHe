@@ -97,7 +97,8 @@ describe('AccountSettings', () => {
     api.getKnowledgeTrack.mockResolvedValue({ trackId: 'track-1', documents: [{ documentId: 'doc-1', sourceKey: 'xlh-source.txt', status: 'PROCESSED', contentLength: 4, chunksCount: 1 }], totalCount: 1, statusCounts: { PROCESSED: 1 } });
     api.listKnowledgeDocuments.mockResolvedValue({ items: [{ documentId: 'doc-1', sourceKey: 'xlh-source.txt', status: 'PROCESSED', contentLength: 4, chunksCount: 1 }], page: 1, pageSize: 20, totalCount: 1, totalPages: 1 });
     render(<KnowledgeAdmin />);
-    expect(await screen.findByText('LightRAG 知识管理')).toBeInTheDocument();
+    expect(await screen.findByText('知识库管理')).toBeInTheDocument();
+    expect(screen.queryByText(/LightRAG/i)).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('知识标题'), { target: { value: 'Guide' } });
     fireEvent.change(screen.getByLabelText('知识正文'), { target: { value: 'body' } });
     fireEvent.click(screen.getByRole('button', { name: '提交并跟踪索引' }));
@@ -120,10 +121,11 @@ describe('AccountSettings', () => {
     expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
   });
 
-  it('explains when advanced LightRAG routes are disabled', async () => {
+  it('explains when advanced knowledge routes are disabled', async () => {
     api.listKnowledgeDocuments.mockRejectedValue({ status: 404 });
     render(<KnowledgeAdmin />);
-    expect(await screen.findByText('当前部署未启用高级 AI / LightRAG，知识管理功能不可用。')).toBeInTheDocument();
+    expect(await screen.findByText('当前部署未启用高级 AI / 知识库功能，知识管理功能不可用。')).toBeInTheDocument();
+    expect(screen.queryByText(/LightRAG/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText('知识标题')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });

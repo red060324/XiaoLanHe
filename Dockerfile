@@ -18,8 +18,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /xiaolanhe .
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-steam ./cmd/ingest-steam \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-community ./cmd/ingest-community \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /eval-live ./cmd/eval-live \
-    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-knowledge-wiki ./cmd/ingest-knowledge-wiki \
-    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /normalize-knowledge-graph ./cmd/normalize-knowledge-graph
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /ingest-knowledge-wiki ./cmd/ingest-knowledge-wiki
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 xiaolanhe
@@ -29,7 +28,6 @@ COPY --from=build /ingest-steam ./ingest-steam
 COPY --from=build /ingest-community ./ingest-community
 COPY --from=build /eval-live ./eval-live
 COPY --from=build /ingest-knowledge-wiki ./ingest-knowledge-wiki
-COPY --from=build /normalize-knowledge-graph ./normalize-knowledge-graph
 COPY --from=build /src/prompts ./prompts
 COPY --from=web /src/frontend/xiaolanhe-web/dist ./frontend/xiaolanhe-web/dist
 USER xiaolanhe

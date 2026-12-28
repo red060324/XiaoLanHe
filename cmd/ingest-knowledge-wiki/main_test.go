@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -31,4 +32,33 @@ func TestFilterSpecsByGamesAndReadBundleValidation(t *testing.T) {
 	if _, err := readBundle("-", strings.NewReader(`{"documents":[]}`)); err == nil {
 		t.Fatal("expected error on empty bundle documents")
 	}
+}
+
+func TestBuildKnowledgeProviderGraphitiOnly(t *testing.T) {
+	t.Run("explicit lightrag fails fast with migration guidance", func(t *testing.T) {
+		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "lightrag")
+		t.Setenv("XLH_DATABASE_URL", "")
+		_, _, err := buildKnowledgeProvider(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "no longer supported") || !strings.Contains(err.Error(), "graphiti") {
+			t.Fatalf("expected lightrag migration error, got %v", err)
+		}
+	})
+
+	t.Run("unknown provider fails fast", func(t *testing.T) {
+		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "unknown")
+		t.Setenv("XLH_DATABASE_URL", "")
+		_, _, err := buildKnowledgeProvider(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "unsupported XLH_KNOWLEDGE_PROVIDER") {
+			t.Fatalf("expected unsupported provider error, got %v", err)
+		}
+	})
+
+	t.Run("empty provider defaults to graphiti and requires database URL", func(t *testing.T) {
+		t.Setenv("XLH_KNOWLEDGE_PROVIDER", "")
+		t.Setenv("XLH_DATABASE_URL", "")
+		_, _, err := buildKnowledgeProvider(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "XLH_DATABASE_URL is required") {
+			t.Fatalf("expected Graphiti database URL error when defaulting empty provider, got %v", err)
+		}
+	})
 }

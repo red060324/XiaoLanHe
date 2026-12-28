@@ -1,19 +1,15 @@
 # Single-node 2 vCPU / 2 GiB ECS deployment for XiaoLanHe.
-# Consolidates XiaoLanHe relational data + LightRAG KV/DocStatus/Vector(pgvector)/Graph(Apache AGE)
-# into a single PostgreSQL 17 instance, alongside Redis and LightRAG.
+# Runs the 6-container Graphiti + FalkorDB stack: PostgreSQL 17 (pgvector + pg_trgm),
+# Redis 7.4, FalkorDB v4.24.1, Graphiti 1.0 FastAPI sidecar, SearXNG, and XiaoLanHe.
 #
 # Usage:
 #   cp deploy/ecs-2g.env.example deploy/ecs-2g.env
-#   # Fill in passwords and Volcengine Ark / LLM keys in deploy/ecs-2g.env
-#   docker compose --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --build
+#   # Fill in passwords, DashScope / Tavily keys, and Graphiti internal API key in deploy/ecs-2g.env
+#   docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --build
 
 services:
   postgres:
-    build:
-      context: ./postgres
-      dockerfile: Dockerfile
-      args:
-        APT_MIRROR: ${XLH_APT_MIRROR:-mirrors.cloud.aliyuncs.com}
+    image: ${XLH_POSTGRES_IMAGE:-pgvector/pgvector:pg17}
     restart: unless-stopped
     mem_limit: 420m
     environment:
@@ -33,8 +29,6 @@ services:
       - maintenance_work_mem=32MB
       - -c
       - max_connections=40
-      - -c
-      - shared_preload_libraries=age
     volumes:
       - xlh-pg-data:/var/lib/postgresql/data
     healthcheck:
@@ -69,69 +63,10 @@ services:
       timeout: 5s
       retries: 20
 
-  lightrag:
-    build:
-      context: ./lightrag
-      dockerfile: Dockerfile.ecs
-      args:
-        PIP_INDEX_URL: ${XLH_PIP_INDEX_URL:-http://mirrors.cloud.aliyuncs.com/pypi/simple/}
-        PIP_TRUSTED_HOST: ${XLH_PIP_TRUSTED_HOST:-mirrors.cloud.aliyuncs.com}
-    restart: unless-stopped
-    mem_limit: 512m
-    depends_on:
-      postgres:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:9621:9621"
-    environment:
-      HOST: 0.0.0.0
-      PORT: "9621"
-      WORKERS: "1"
-      WORKSPACE: ${XLH_LIGHTRAG_WORKSPACE:-xiaolanhe_v1}
-      WORKING_DIR: /app/data/rag_storage
-      LIGHTRAG_API_KEY: ${XLH_LIGHTRAG_API_KEY:?XLH_LIGHTRAG_API_KEY is required}
-      LIGHTRAG_KV_STORAGE: ${XLH_LIGHTRAG_KV_STORAGE:-PGKVStorage}
-      LIGHTRAG_VECTOR_STORAGE: ${XLH_LIGHTRAG_VECTOR_STORAGE:-PGVectorStorage}
-      LIGHTRAG_GRAPH_STORAGE: ${XLH_LIGHTRAG_GRAPH_STORAGE:-PGGraphStorage}
-      LIGHTRAG_DOC_STATUS_STORAGE: ${XLH_LIGHTRAG_DOC_STATUS_STORAGE:-PGDocStatusStorage}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_USER: ${XLH_POSTGRES_USER:-xlh}
-      POSTGRES_PASSWORD: ${XLH_POSTGRES_PASSWORD:?XLH_POSTGRES_PASSWORD is required}
-      POSTGRES_DATABASE: lightrag
-      LLM_BINDING: openai
-      LLM_BINDING_HOST: ${XLH_LIGHTRAG_LLM_BASE_URL:?XLH_LIGHTRAG_LLM_BASE_URL is required}
-      LLM_BINDING_API_KEY: ${XLH_LIGHTRAG_LLM_API_KEY:?XLH_LIGHTRAG_LLM_API_KEY is required}
-      LLM_MODEL: ${XLH_LIGHTRAG_LLM_MODEL:?XLH_LIGHTRAG_LLM_MODEL is required}
-      EMBEDDING_BINDING: openai
-      EMBEDDING_BINDING_HOST: ${XLH_LIGHTRAG_EMBEDDING_BASE_URL:?XLH_LIGHTRAG_EMBEDDING_BASE_URL is required}
-      EMBEDDING_BINDING_API_KEY: ${XLH_LIGHTRAG_EMBEDDING_API_KEY:?XLH_LIGHTRAG_EMBEDDING_API_KEY is required}
-      EMBEDDING_MODEL: ${XLH_LIGHTRAG_EMBEDDING_MODEL:?XLH_LIGHTRAG_EMBEDDING_MODEL is required}
-      EMBEDDING_DIM: ${XLH_LIGHTRAG_EMBEDDING_DIM:-1024}
-      EMBEDDING_SEND_DIM: ${XLH_LIGHTRAG_EMBEDDING_SEND_DIM:-false}
-      SUMMARY_LANGUAGE: ${XLH_LIGHTRAG_SUMMARY_LANGUAGE:-Simplified Chinese}
-      ENTITY_TYPE_PROMPT_FILE: entity_types_game.yaml
-      CHUNK_SIZE: ${XLH_LIGHTRAG_CHUNK_SIZE:-800}
-      CHUNK_OVERLAP_SIZE: ${XLH_LIGHTRAG_CHUNK_OVERLAP_SIZE:-80}
-      MAX_GLEANING: ${XLH_LIGHTRAG_MAX_GLEANING:-0}
-      OPENAI_LLM_EXTRA_BODY: '${XLH_LIGHTRAG_LLM_EXTRA_BODY:-{"enable_thinking":false}}'
-      RERANK_BINDING: "null"
-      MAX_ASYNC: "2"
-      MAX_PARALLEL_INSERT: "1"
-    volumes:
-      - xlh-lightrag-data:/app/data/rag_storage
-      - ./lightrag/entity_types_game.yaml:/app/prompts/entity_type/entity_types_game.yaml:ro
-    healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9621/health', timeout=3)\""]
-      interval: 10s
-      timeout: 5s
-      retries: 20
-
   falkordb:
     image: ${XLH_FALKORDB_IMAGE:-falkordb/falkordb-server:v4.24.1}
-    profiles: ["graphiti"]
     restart: unless-stopped
-    mem_limit: 200m
+    mem_limit: 320m
     environment:
       REDIS_ARGS: "--dir /var/lib/falkordb/data --appendonly yes --appendfsync everysec --save 900 1 --save 300 10"
     volumes:
@@ -143,13 +78,14 @@ services:
       retries: 20
 
   graphiti:
+    image: xlh-graphiti:local
     build:
       context: ./graphiti
       dockerfile: Dockerfile.ecs
       args:
         PIP_INDEX_URL: ${XLH_PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}
         PIP_TRUSTED_HOST: ${XLH_PIP_TRUSTED_HOST:-mirrors.aliyun.com}
-    profiles: ["graphiti"]
+        GRAPHITI_SOURCE_SHA256: ${GRAPHITI_SOURCE_SHA256:-dev}
     restart: unless-stopped
     mem_limit: 256m
     depends_on:
@@ -158,17 +94,17 @@ services:
     ports:
       - "127.0.0.1:9622:9622"
     environment:
-      XLH_GRAPHITI_API_KEY: ${XLH_GRAPHITI_API_KEY:-}
+      XLH_GRAPHITI_API_KEY: ${XLH_GRAPHITI_API_KEY:?XLH_GRAPHITI_API_KEY is required}
       FALKORDB_HOST: falkordb
       FALKORDB_PORT: "6379"
-      GRAPHITI_LLM_BASE_URL: ${XLH_GRAPHITI_LLM_BASE_URL:-${XLH_LIGHTRAG_LLM_BASE_URL:-}}
-      GRAPHITI_LLM_API_KEY: ${XLH_GRAPHITI_LLM_API_KEY:-${XLH_LIGHTRAG_LLM_API_KEY:-}}
-      GRAPHITI_LLM_MODEL: ${XLH_GRAPHITI_LLM_MODEL:-${XLH_LIGHTRAG_LLM_MODEL:-qwen3.8-flash}}
-      GRAPHITI_EMBEDDING_BASE_URL: ${XLH_GRAPHITI_EMBEDDING_BASE_URL:-${XLH_LIGHTRAG_EMBEDDING_BASE_URL:-}}
-      GRAPHITI_EMBEDDING_API_KEY: ${XLH_GRAPHITI_EMBEDDING_API_KEY:-${XLH_LIGHTRAG_EMBEDDING_API_KEY:-}}
-      GRAPHITI_EMBEDDING_MODEL: ${XLH_GRAPHITI_EMBEDDING_MODEL:-${XLH_LIGHTRAG_EMBEDDING_MODEL:-qwen3.7-text-embedding-flash}}
+      GRAPHITI_LLM_BASE_URL: ${XLH_GRAPHITI_LLM_BASE_URL:?XLH_GRAPHITI_LLM_BASE_URL is required}
+      GRAPHITI_LLM_API_KEY: ${XLH_GRAPHITI_LLM_API_KEY:?XLH_GRAPHITI_LLM_API_KEY is required}
+      GRAPHITI_LLM_MODEL: ${XLH_GRAPHITI_LLM_MODEL:-qwen3.8-flash}
+      GRAPHITI_EMBEDDING_BASE_URL: ${XLH_GRAPHITI_EMBEDDING_BASE_URL:?XLH_GRAPHITI_EMBEDDING_BASE_URL is required}
+      GRAPHITI_EMBEDDING_API_KEY: ${XLH_GRAPHITI_EMBEDDING_API_KEY:?XLH_GRAPHITI_EMBEDDING_API_KEY is required}
+      GRAPHITI_EMBEDDING_MODEL: ${XLH_GRAPHITI_EMBEDDING_MODEL:-qwen3.7-text-embedding-flash}
       GRAPHITI_EMBEDDING_DIM: ${XLH_GRAPHITI_EMBEDDING_DIM:-1024}
-      GRAPHITI_RERANK_API_KEY: ${XLH_GRAPHITI_RERANK_API_KEY:-${XLH_LIGHTRAG_LLM_API_KEY:-}}
+      GRAPHITI_RERANK_API_KEY: ${XLH_GRAPHITI_RERANK_API_KEY:?XLH_GRAPHITI_RERANK_API_KEY is required}
       GRAPHITI_RERANK_MODEL: ${XLH_GRAPHITI_RERANK_MODEL:-qwen3-rerank}
       GRAPHITI_MAX_COROUTINES: "4"
       GRAPHITI_LLM_MAX_RETRIES: "2"
@@ -205,6 +141,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      graphiti:
+        condition: service_healthy
     ports:
       - "${XLH_HTTP_BIND:-127.0.0.1}:${XLH_HTTP_PORT:-8088}:8088"
     environment:
@@ -214,24 +152,13 @@ services:
       XLH_COOKIE_SECURE: ${XLH_COOKIE_SECURE:-false}
       XLH_DATABASE_URL: postgres://${XLH_POSTGRES_USER:-xlh}:${XLH_POSTGRES_PASSWORD:?XLH_POSTGRES_PASSWORD is required}@postgres:5432/${XLH_POSTGRES_DATABASE:-xiaolanhe}?sslmode=disable
       XLH_REDIS_URL: redis://:${XLH_REDIS_PASSWORD:?XLH_REDIS_PASSWORD is required}@redis:6379/0
-      XLH_KNOWLEDGE_PROVIDER: ${XLH_KNOWLEDGE_PROVIDER:-lightrag}
+      XLH_KNOWLEDGE_PROVIDER: ${XLH_KNOWLEDGE_PROVIDER:-graphiti}
       XLH_GRAPHITI_BASE_URL: ${XLH_GRAPHITI_BASE_URL:-http://graphiti:9622}
-      XLH_GRAPHITI_API_KEY: ${XLH_GRAPHITI_API_KEY:-}
+      XLH_GRAPHITI_API_KEY: ${XLH_GRAPHITI_API_KEY:?XLH_GRAPHITI_API_KEY is required}
       XLH_GRAPHITI_ALLOW_INSECURE: ${XLH_GRAPHITI_ALLOW_INSECURE:-true}
       XLH_GRAPHITI_TIMEOUT: ${XLH_GRAPHITI_TIMEOUT:-20s}
       XLH_GRAPHITI_QUERY_TIMEOUT: ${XLH_GRAPHITI_QUERY_TIMEOUT:-15s}
       XLH_GRAPHITI_INGEST_TIMEOUT: ${XLH_GRAPHITI_INGEST_TIMEOUT:-180s}
-      XLH_LIGHTRAG_BASE_URL: http://lightrag:9621
-      XLH_LIGHTRAG_API_KEY: ${XLH_LIGHTRAG_API_KEY:?XLH_LIGHTRAG_API_KEY is required}
-      XLH_LIGHTRAG_WORKSPACE: ${XLH_LIGHTRAG_WORKSPACE:-xiaolanhe_v1}
-      XLH_LIGHTRAG_KV_STORAGE: ${XLH_LIGHTRAG_KV_STORAGE:-PGKVStorage}
-      XLH_LIGHTRAG_VECTOR_STORAGE: ${XLH_LIGHTRAG_VECTOR_STORAGE:-PGVectorStorage}
-      XLH_LIGHTRAG_GRAPH_STORAGE: ${XLH_LIGHTRAG_GRAPH_STORAGE:-PGGraphStorage}
-      XLH_LIGHTRAG_DOC_STATUS_STORAGE: ${XLH_LIGHTRAG_DOC_STATUS_STORAGE:-PGDocStatusStorage}
-      XLH_LIGHTRAG_EXPECTED_WORKERS: "1"
-      XLH_LIGHTRAG_FENCE_MODE: none
-      XLH_LIGHTRAG_QUERY_TIMEOUT: ${XLH_LIGHTRAG_QUERY_TIMEOUT:-15s}
-      XLH_LIGHTRAG_TIMEOUT: ${XLH_LIGHTRAG_TIMEOUT:-20s}
       XLH_AI_BASE_URL: ${XLH_AI_BASE_URL:?XLH_AI_BASE_URL is required}
       XLH_AI_API_KEY: ${XLH_AI_API_KEY:?XLH_AI_API_KEY is required}
       XLH_AI_CHAT_MODEL: ${XLH_AI_CHAT_MODEL:?XLH_AI_CHAT_MODEL is required}
@@ -257,5 +184,4 @@ services:
 volumes:
   xlh-pg-data:
   xlh-redis-data:
-  xlh-lightrag-data:
   xlh-falkordb-data:

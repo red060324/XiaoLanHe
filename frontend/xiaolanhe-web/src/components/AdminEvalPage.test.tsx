@@ -263,4 +263,14 @@ describe('AdminEvalPage 效果评测工作台', () => {
     expect(await screen.findByLabelText('批次对比结果')).toBeInTheDocument();
     expect(screen.getByText('improved')).toBeInTheDocument();
   });
+
+  it('uses Graphiti-aligned 知识检索模式 copy without LightRAG labels when kb_recall probe is mounted', async () => {
+    render(<AdminEvalPage />);
+    fireEvent.click(screen.getByRole('tab', { name: '按需实测与用例集' }));
+    const typeSelect = await screen.findByLabelText('评测维度');
+    fireEvent.change(typeSelect, { target: { value: 'kb_recall' } });
+
+    expect(await screen.findByLabelText('知识检索模式')).toBeInTheDocument();
+    expect(screen.queryByText(/LightRAG/i)).not.toBeInTheDocument();
+  });
 });

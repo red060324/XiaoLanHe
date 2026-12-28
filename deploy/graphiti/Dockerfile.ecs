@@ -13,6 +13,9 @@ RUN pip install --no-cache-dir \
 
 COPY config.py auth.py schema.py adapters.py engine.py app.py /app/
 
+ARG GRAPHITI_SOURCE_SHA256=dev
+LABEL xlh.graphiti.source_sha256="${GRAPHITI_SOURCE_SHA256}"
+
 ENV HOST=0.0.0.0 \
     PORT=9622 \
     WORKERS=1 \

@@ -26,8 +26,10 @@ func TestLoad(t *testing.T) {
 	t.Setenv("XLH_DATABASE_ALLOW_INSECURE", "true")
 	t.Setenv("XLH_REDIS_URL", "redis://:password@localhost:6379/0")
 	t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
-	t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
-	setLightRAGFenceEnv(t)
+	t.Setenv("XLH_GRAPHITI_API_KEY", "test-graphiti-key-at-least-32-chars")
+	t.Setenv("XLH_KNOWLEDGE_PROVIDER", "")
+	t.Setenv("XLH_LIGHTRAG_API_KEY", "")
+	t.Setenv("XLH_LIGHTRAG_BASE_URL", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -120,110 +122,97 @@ func TestLoad(t *testing.T) {
 	})
 }
 func TestLoadAdvancedAI(t *testing.T) {
+	t.Setenv("XLH_ENV", "prod")
 	t.Setenv("XLH_ADVANCED_AI_ENABLED", "true")
-	t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://lightrag:9621/")
-	t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "true")
-	t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
-	setLightRAGFenceEnv(t)
+	t.Setenv("XLH_KNOWLEDGE_PROVIDER", "")
+	t.Setenv("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622/")
+	t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "true")
+	t.Setenv("XLH_GRAPHITI_API_KEY", "test-graphiti-key-at-least-32-chars")
 	cfg, err := loadAdvancedAI()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Enabled || cfg.LightRAG.BaseURL != "http://lightrag:9621" || !cfg.LightRAG.AllowInsecure || cfg.LightRAG.Workspace != "xiaolanhe_v1" || cfg.LightRAG.CoreVersion != "1.5.7" || cfg.LightRAG.APIVersion != "0344" || cfg.LightRAG.FencePath != "/rebuild-fence" || cfg.LightRAG.FenceGeneration != "test-generation" || cfg.LightRAG.FenceContractSHA256 != "sha256:"+strings.Repeat("a", 64) || cfg.LightRAG.Timeout != 15*time.Second || cfg.LightRAG.QueryTimeout != 6*time.Second || cfg.OverallTimeout != 30*time.Second || cfg.MaxModelCalls != 6 || cfg.MaxToolCalls != 8 || cfg.MaxDelegations != 3 || cfg.CopilotMaxIterations != 4 || cfg.PlanningTimeout != 15*time.Second || cfg.PlanningMaxIterations != 4 || cfg.PlanningMaxToolCalls != 4 || cfg.SummaryTimeout != 10*time.Second || cfg.SummaryThreshold != 8_000 || cfg.SummaryCap != 2_000 || cfg.RecentWindow != 10 || cfg.SummaryPromptVersion != "summary-v1" {
+	if !cfg.Enabled || cfg.ActiveKnowledgeProvider() != "graphiti" || cfg.Graphiti.BaseURL != "http://graphiti:9622" || !cfg.Graphiti.AllowInsecure || cfg.Graphiti.Timeout != 20*time.Second || cfg.Graphiti.QueryTimeout != 6*time.Second || cfg.Graphiti.IngestTimeout != 180*time.Second || cfg.ActiveKnowledgeTimeout() != 20*time.Second || cfg.ActiveKnowledgeQueryTimeout() != 6*time.Second || cfg.OverallTimeout != 30*time.Second || cfg.MaxModelCalls != 6 || cfg.MaxToolCalls != 8 || cfg.MaxDelegations != 3 || cfg.CopilotMaxIterations != 4 || cfg.PlanningTimeout != 15*time.Second || cfg.PlanningMaxIterations != 4 || cfg.PlanningMaxToolCalls != 4 || cfg.SummaryTimeout != 10*time.Second || cfg.SummaryThreshold != 8_000 || cfg.SummaryCap != 2_000 || cfg.RecentWindow != 10 || cfg.SummaryPromptVersion != "summary-v1" {
 		t.Fatalf("config=%+v", cfg)
 	}
-	t.Run("defaults to HTTPS", func(t *testing.T) {
-		t.Setenv("XLH_LIGHTRAG_BASE_URL", "")
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "")
+	t.Run("defaults to HTTPS in prod when URL and AllowInsecure are blank", func(t *testing.T) {
+		t.Setenv("XLH_ENV", "prod")
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "")
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "")
 		value, err := loadAdvancedAI()
-		if err != nil || value.LightRAG.BaseURL != "https://127.0.0.1:9621" || value.LightRAG.AllowInsecure {
+		if err != nil || value.Graphiti.BaseURL != "https://127.0.0.1:9622" || value.Graphiti.AllowInsecure {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})
 	t.Run("rejects HTTP without explicit opt-in", func(t *testing.T) {
-		t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://lightrag:9621")
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "false")
-		if _, err := loadAdvancedAI(); err == nil || err.Error() != "XLH_LIGHTRAG_BASE_URL must use https unless XLH_LIGHTRAG_ALLOW_INSECURE=true" {
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622")
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "false")
+		if _, err := loadAdvancedAI(); err == nil || err.Error() != "XLH_GRAPHITI_BASE_URL must use https unless XLH_GRAPHITI_ALLOW_INSECURE=true" {
 			t.Fatalf("err=%v", err)
 		}
 	})
 	t.Run("accepts HTTP with explicit opt-in", func(t *testing.T) {
-		t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://controlled-lightrag:9621")
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "true")
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://controlled-graphiti:9622")
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "true")
 		value, err := loadAdvancedAI()
-		if err != nil || value.LightRAG.BaseURL != "http://controlled-lightrag:9621" || !value.LightRAG.AllowInsecure {
+		if err != nil || value.Graphiti.BaseURL != "http://controlled-graphiti:9622" || !value.Graphiti.AllowInsecure {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})
 	t.Run("accepts HTTPS without insecure opt-in", func(t *testing.T) {
-		t.Setenv("XLH_LIGHTRAG_BASE_URL", "https://lightrag.example.com/")
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "false")
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "https://graphiti.example.com/")
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "false")
 		value, err := loadAdvancedAI()
-		if err != nil || value.LightRAG.BaseURL != "https://lightrag.example.com" || value.LightRAG.AllowInsecure {
+		if err != nil || value.Graphiti.BaseURL != "https://graphiti.example.com" || value.Graphiti.AllowInsecure {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})
 	t.Run("rejects invalid insecure opt-in", func(t *testing.T) {
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "sometimes")
-		if _, err := loadAdvancedAI(); err == nil || err.Error() != "XLH_LIGHTRAG_ALLOW_INSECURE must be true or false" {
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "sometimes")
+		if _, err := loadAdvancedAI(); err == nil || err.Error() != "XLH_GRAPHITI_ALLOW_INSECURE must be true or false" {
 			t.Fatalf("err=%v", err)
-		}
-	})
-	t.Run("defaults to PostgreSQL LightRAG contract without requiring fence files", func(t *testing.T) {
-		t.Setenv("XLH_LIGHTRAG_FENCE_MODE", "")
-		t.Setenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR", "")
-		t.Setenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION", "")
-		t.Setenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256", "")
-		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
-		t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://lightrag:9621")
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "true")
-		value, err := loadAdvancedAI()
-		if err != nil {
-			t.Fatalf("unexpected err: %v", err)
-		}
-		if value.LightRAG.FenceMode != "none" || value.LightRAG.KVStorage != "PGKVStorage" || value.LightRAG.VectorStorage != "PGVectorStorage" || value.LightRAG.GraphStorage != "PGGraphStorage" || value.LightRAG.DocStatusStorage != "PGDocStatusStorage" {
-			t.Fatalf("unexpected PG LightRAG defaults: %+v", value.LightRAG)
 		}
 	})
 	t.Run("always enables unified assistant config", func(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
-		t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
-		setLightRAGFenceEnv(t)
-		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.LightRAG.BaseURL != "http://lightrag:9621" || value.LightRAG.Timeout != 15*time.Second || value.LightRAG.QueryTimeout != 6*time.Second || value.MaxModelCalls != 6 {
+		t.Setenv("XLH_GRAPHITI_API_KEY", "test-graphiti-key-at-least-32-chars")
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622")
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "true")
+		if value, err := loadAdvancedAI(); err != nil || !value.Enabled || value.Graphiti.BaseURL != "http://graphiti:9622" || value.Graphiti.Timeout != 20*time.Second || value.Graphiti.QueryTimeout != 6*time.Second || value.MaxModelCalls != 6 {
 			t.Fatalf("value=%+v err=%v", value, err)
 		}
 	})
 	t.Run("disabled still rejects HTTP without explicit opt-in", func(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
-		t.Setenv("XLH_LIGHTRAG_BASE_URL", "http://lightrag:9621")
-		t.Setenv("XLH_LIGHTRAG_ALLOW_INSECURE", "false")
-		if _, err := loadAdvancedAI(); err == nil || err.Error() != "XLH_LIGHTRAG_BASE_URL must use https unless XLH_LIGHTRAG_ALLOW_INSECURE=true" {
+		t.Setenv("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622")
+		t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "false")
+		if _, err := loadAdvancedAI(); err == nil || err.Error() != "XLH_GRAPHITI_BASE_URL must use https unless XLH_GRAPHITI_ALLOW_INSECURE=true" {
 			t.Fatalf("err=%v", err)
 		}
 	})
-	t.Run("disabled rejects missing LightRAG key", func(t *testing.T) {
+	t.Run("disabled rejects missing Graphiti key", func(t *testing.T) {
 		t.Setenv("XLH_ADVANCED_AI_ENABLED", "false")
-		t.Setenv("XLH_LIGHTRAG_API_KEY", "")
+		t.Setenv("XLH_GRAPHITI_API_KEY", "")
 		if _, err := loadAdvancedAI(); err == nil {
-			t.Fatal("expected missing LightRAG key to fail")
+			t.Fatal("expected missing Graphiti key to fail")
 		}
 	})
 	for name, values := range map[string]map[string]string{
-		"missing key":           {"XLH_LIGHTRAG_API_KEY": ""},
-		"short key":             {"XLH_LIGHTRAG_API_KEY": "secret"},
-		"unsafe URL":            {"XLH_LIGHTRAG_API_KEY": "test-lightrag-key-at-least-32-chars", "XLH_LIGHTRAG_BASE_URL": "http://user:pass@lightrag:9621"},
-		"bad workspace":         {"XLH_LIGHTRAG_API_KEY": "test-lightrag-key-at-least-32-chars", "XLH_LIGHTRAG_BASE_URL": "http://lightrag:9621", "XLH_LIGHTRAG_WORKSPACE": "bad-workspace"},
-		"missing fence path":    {"XLH_LIGHTRAG_REBUILD_FENCE_DIR": ""},
-		"relative fence path":   {"XLH_LIGHTRAG_REBUILD_FENCE_DIR": "relative"},
-		"missing generation":    {"XLH_LIGHTRAG_DEPLOYMENT_GENERATION": ""},
-		"bad generation":        {"XLH_LIGHTRAG_DEPLOYMENT_GENERATION": "bad generation"},
-		"missing contract hash": {"XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256": ""},
-		"bad contract hash":     {"XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256": "sha256:BAD"},
-		"excessive calls":       {"XLH_LIGHTRAG_API_KEY": "test-lightrag-key-at-least-32-chars", "XLH_LIGHTRAG_BASE_URL": "http://lightrag:9621", "XLH_LIGHTRAG_WORKSPACE": "xiaolanhe_v1", "XLH_ASSISTANT_MAX_MODEL_CALLS": "25"},
+		"missing key":                  {"XLH_GRAPHITI_API_KEY": ""},
+		"short key":                    {"XLH_GRAPHITI_API_KEY": "secret"},
+		"unsafe URL":                   {"XLH_GRAPHITI_API_KEY": "test-graphiti-key-at-least-32-chars", "XLH_GRAPHITI_BASE_URL": "http://user:pass@graphiti:9622"},
+		"explicit lightrag rejected":   {"XLH_KNOWLEDGE_PROVIDER": "lightrag"},
+		"unknown provider rejected":    {"XLH_KNOWLEDGE_PROVIDER": "milvus"},
+		"graphiti timeout exceeds cap": {"XLH_GRAPHITI_TIMEOUT": "31s", "XLH_ASSISTANT_TOTAL_TIMEOUT": "30s"},
+		"graphiti query exceeds cap":   {"XLH_GRAPHITI_QUERY_TIMEOUT": "31s", "XLH_ASSISTANT_TOTAL_TIMEOUT": "30s"},
+		"excessive calls":              {"XLH_GRAPHITI_API_KEY": "test-graphiti-key-at-least-32-chars", "XLH_GRAPHITI_BASE_URL": "http://graphiti:9622", "XLH_ASSISTANT_MAX_MODEL_CALLS": "25"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XLH_ADVANCED_AI_ENABLED", "true")
-			setLightRAGFenceEnv(t)
+			t.Setenv("XLH_KNOWLEDGE_PROVIDER", "")
+			t.Setenv("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622")
+			t.Setenv("XLH_GRAPHITI_ALLOW_INSECURE", "true")
+			t.Setenv("XLH_GRAPHITI_API_KEY", "test-graphiti-key-at-least-32-chars")
 			for key, value := range values {
 				t.Setenv(key, value)
 			}
@@ -236,8 +225,7 @@ func TestLoadAdvancedAI(t *testing.T) {
 
 func TestLoadMetricsToken(t *testing.T) {
 	t.Setenv("XLH_ADVANCED_AI_ENABLED", "true")
-	t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
-	setLightRAGFenceEnv(t)
+	t.Setenv("XLH_GRAPHITI_API_KEY", "test-graphiti-key-at-least-32-chars")
 	t.Setenv("XLH_METRICS_TOKEN", "metrics-secret-at-least-thirty-two-chars")
 	if cfg, err := loadWithTestPrompts(t); err != nil || cfg.MetricsToken == "" {
 		t.Fatalf("config=%+v err=%v", cfg, err)
@@ -275,17 +263,8 @@ func loadWithTestPrompts(t *testing.T) (Config, error) {
 	t.Setenv("XLH_DATABASE_ALLOW_INSECURE", "true")
 	t.Setenv("XLH_REDIS_URL", "redis://:password@localhost:6379/0")
 	t.Setenv("XLH_REDIS_ALLOW_INSECURE", "true")
-	t.Setenv("XLH_LIGHTRAG_API_KEY", "test-lightrag-key-at-least-32-chars")
-	setLightRAGFenceEnv(t)
+	t.Setenv("XLH_GRAPHITI_API_KEY", "test-graphiti-key-at-least-32-chars")
 	return Load()
-}
-
-func setLightRAGFenceEnv(t *testing.T) {
-	t.Helper()
-	t.Setenv("XLH_LIGHTRAG_FENCE_MODE", "strict")
-	t.Setenv("XLH_LIGHTRAG_REBUILD_FENCE_DIR", "/rebuild-fence")
-	t.Setenv("XLH_LIGHTRAG_DEPLOYMENT_GENERATION", "test-generation")
-	t.Setenv("XLH_LIGHTRAG_REBUILD_CONTRACT_SHA256", "sha256:"+strings.Repeat("a", 64))
 }
 
 func TestLoadDatabase(t *testing.T) {

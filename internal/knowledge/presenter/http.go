@@ -97,6 +97,8 @@ type GraphEdgeResponse struct {
 	Keywords    string  `json:"keywords"`
 	Description string  `json:"description"`
 	Weight      float64 `json:"weight"`
+	ValidAt     string  `json:"validAt,omitempty"`
+	InvalidAt   string  `json:"invalidAt,omitempty"`
 }
 type GraphResponse struct {
 	Label       string              `json:"label"`
@@ -150,6 +152,8 @@ func PresentGraph(value entity.GraphSnapshot) GraphResponse {
 			Keywords:    e.Keywords,
 			Description: e.Description,
 			Weight:      e.Weight,
+			ValidAt:     e.ValidAt,
+			InvalidAt:   e.InvalidAt,
 		}
 	}
 	return GraphResponse{

@@ -9,12 +9,15 @@ import {
   createCommunityPost,
   createKnowledgeDocument,
   createOrder,
+  fetchKnowledgeGraph,
+  fetchKnowledgeGraphLabels,
   getFlashSaleRequest,
   getAdminFlashSale,
   getAssistantProfile,
   getKnowledgeTrack,
   getMe,
   watchAdminDenials,
+  listAllGames,
   listCommunityPosts,
   listAdminFlashSales,
   listCouponClaims,
@@ -163,6 +166,47 @@ describe('assistant profile and LightRAG admin API', () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ items: [], page: 1, pageSize: 20, totalCount: 0, totalPages: 0 }), { status: 200 }));
     await listKnowledgeDocuments(2);
     expect(fetchMock).toHaveBeenLastCalledWith('/api/admin/knowledge/documents?page=2&pageSize=20&sortField=updatedAt&sortDirection=desc', expect.objectContaining({ credentials: 'include' }));
+  });
+
+  it('paginates listAllGames beyond 20 items, deduplicates, and stops on repeated cursors', async () => {
+    const page1 = Array.from({ length: 20 }, (_, i) => ({ id: String(i + 1), slug: `game-${i + 1}`, name: `Game ${i + 1}` }));
+    const page2 = [
+      { id: '20', slug: 'game-20', name: 'Game 20 Duplicate' },
+      ...Array.from({ length: 5 }, (_, i) => ({ id: String(i + 21), slug: `game-${i + 21}`, name: `Game ${i + 21}` }))
+    ];
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: page1, nextCursor: 'cur-2' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: page2, nextCursor: 'cur-2' }), { status: 200 }));
+
+    const all = await listAllGames();
+    expect(all).toHaveLength(25);
+    expect(all[24]?.slug).toBe('game-25');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/games?limit=50', expect.objectContaining({ credentials: 'include' }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/games?limit=50&cursor=cur-2', expect.objectContaining({ credentials: 'include' }));
+  });
+
+  it('passes optional gameCode and includeHistorical to knowledge graph endpoints', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ items: ['催化剂'], totalCount: 1 }), { status: 200 }));
+    await fetchKnowledgeGraphLabels('催化', 24, undefined, 'slay-the-spire');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/knowledge/graph/labels?q=%E5%82%AC%E5%8C%96&limit=24&gameCode=slay-the-spire',
+      expect.objectContaining({ credentials: 'include' })
+    );
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ label: '*', nodes: [], edges: [], isTruncated: false }), { status: 200 }));
+    await fetchKnowledgeGraph('*', 2, 150, undefined, { gameCode: 'slay-the-spire', includeHistorical: false });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/knowledge/graph?label=*&maxDepth=2&maxNodes=150&gameCode=slay-the-spire',
+      expect.objectContaining({ credentials: 'include' })
+    );
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ label: '*', nodes: [], edges: [], isTruncated: false }), { status: 200 }));
+    await fetchKnowledgeGraph('*', 2, 150, undefined, { gameCode: 'slay-the-spire', includeHistorical: true });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/knowledge/graph?label=*&maxDepth=2&maxNodes=150&gameCode=slay-the-spire&includeHistorical=true',
+      expect.objectContaining({ credentials: 'include' })
+    );
   });
 });
 

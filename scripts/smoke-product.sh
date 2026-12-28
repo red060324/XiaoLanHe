@@ -124,7 +124,7 @@ if [[ "$require_v45" == "true" ]]; then
         break
         ;;
       FAILED)
-        echo "LightRAG smoke document failed to process" >&2
+        echo "Graphiti smoke document failed to process" >&2
         cat "$body_file" >&2
         exit 1
         ;;
@@ -132,13 +132,13 @@ if [[ "$require_v45" == "true" ]]; then
     sleep 1
   done
   if [[ -z "$knowledge_document_id" ]]; then
-    echo "LightRAG smoke document did not reach PROCESSED" >&2
+    echo "Graphiti smoke document did not reach PROCESSED" >&2
     exit 1
   fi
 
   request 200 GET "/api/knowledge/search?query=$knowledge_marker&mode=mix&limit=5"
   json_value --arg marker "$knowledge_marker" --arg source "$knowledge_source_key" '
-    .query == $marker and .provider == "lightrag" and .mode == "mix" and
+    .query == $marker and .provider == "graphiti" and .mode == "mix" and
     (.items | type == "array" and length > 0) and
     (.items | any(.sourceKey == $source and .evidenceId != "" and .kind != "" and (.text | contains($marker))))
   ' >/dev/null
@@ -267,7 +267,7 @@ PY
   json_value '.error.code == "stock_exhausted"' >/dev/null
 
   request 202 DELETE "/api/admin/knowledge/documents/$knowledge_document_id" --cookie "$admin_cookies" --header "Origin: $base_url"
-  json_value --arg id "$knowledge_document_id" '.documentId == $id and .status == "deletion_started"' >/dev/null
+  json_value --arg id "$knowledge_document_id" '.documentId == $id and (.status == "deleted" or .status == "deletion_started")' >/dev/null
 
   stub_stats_final="$(curl --fail --silent --show-error "$XLH_SMOKE_OPENAI_STUB_STATS_URL")"
   jq -e --argjson after_chat "$stub_stats_after_chat" '
@@ -286,7 +286,7 @@ json_value '.error.code == "unauthenticated"' >/dev/null
 request 200 GET /
 
 if [[ "$require_v45" == "true" ]]; then
-  echo "product smoke passed: account, catalog, community, commerce, LightRAG knowledge, baseline chat, Redis Lua, RocketMQ and MySQL flash sale"
+  echo "product smoke passed: account, catalog, community, commerce, Graphiti knowledge, baseline chat, Redis Lua, RocketMQ and PostgreSQL flash sale"
 else
   echo "product smoke passed: account, admin catalog, community, coupon, order, payment, entitlement, logout"
 fi

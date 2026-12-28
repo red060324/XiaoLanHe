@@ -225,7 +225,8 @@ describe('AdminObservabilityPage 系统观测三件套', () => {
     expect(screen.getByText('HTTP 请求')).toBeTruthy();
     expect(screen.getByText('PostgreSQL 连接池')).toBeTruthy();
     expect(screen.getByText('Redis 连接池')).toBeTruthy();
-    expect(screen.getAllByText('LightRAG').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('知识库 (Graphiti)').length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/LightRAG/i)).not.toBeInTheDocument();
     expect(screen.getByText('助手与模型')).toBeTruthy();
     expect(screen.getByText('Go 运行态与缓冲')).toBeTruthy();
     expect(screen.getByText(/日志 12\/300（淘汰 4）/)).toBeTruthy();

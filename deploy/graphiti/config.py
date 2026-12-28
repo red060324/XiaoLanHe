@@ -35,16 +35,16 @@ class SidecarConfig:
             raise ValueError(
                 f"XLH_GRAPHITI_API_KEY is required and must be at least {MIN_API_KEY_LEN} characters"
             )
-        llm_base_url = (src.get("GRAPHITI_LLM_BASE_URL") or src.get("XLH_LIGHTRAG_LLM_BASE_URL") or "").strip()
-        llm_api_key = (src.get("GRAPHITI_LLM_API_KEY") or src.get("XLH_LIGHTRAG_LLM_API_KEY") or "").strip()
-        llm_model = (src.get("GRAPHITI_LLM_MODEL") or src.get("XLH_LIGHTRAG_LLM_MODEL") or "qwen3.8-flash").strip()
+        llm_base_url = (src.get("GRAPHITI_LLM_BASE_URL") or "").strip()
+        if not llm_base_url:
+            raise ValueError("GRAPHITI_LLM_BASE_URL is required")
+        llm_api_key = (src.get("GRAPHITI_LLM_API_KEY") or "").strip()
+        if not llm_api_key:
+            raise ValueError("GRAPHITI_LLM_API_KEY is required")
+        llm_model = (src.get("GRAPHITI_LLM_MODEL") or "qwen3.8-flash").strip()
         emb_base_url = (src.get("GRAPHITI_EMBEDDING_BASE_URL") or llm_base_url).strip()
         emb_api_key = (src.get("GRAPHITI_EMBEDDING_API_KEY") or llm_api_key).strip()
-        emb_model = (
-            src.get("GRAPHITI_EMBEDDING_MODEL")
-            or src.get("XLH_LIGHTRAG_EMBEDDING_MODEL")
-            or "qwen3.7-text-embedding-flash"
-        ).strip()
+        emb_model = (src.get("GRAPHITI_EMBEDDING_MODEL") or "qwen3.7-text-embedding-flash").strip()
         emb_dim = int(src.get("GRAPHITI_EMBEDDING_DIM") or "1024")
         rerank_api_key = (src.get("GRAPHITI_RERANK_API_KEY") or llm_api_key).strip()
         rerank_model = (src.get("GRAPHITI_RERANK_MODEL") or "qwen3-rerank").strip()

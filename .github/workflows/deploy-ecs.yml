@@ -121,13 +121,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Sync docker-compose.ecs-2g.yml to ECS staging directory
+      - name: Sync ECS Compose and Graphiti sidecar to staging directory
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.ECS_HOST }}
           username: ${{ secrets.ECS_USER }}
           key: ${{ secrets.ECS_SSH_KEY }}
-          source: "deploy/docker-compose.ecs-2g.yml"
+          source: "deploy/docker-compose.ecs-2g.yml,deploy/graphiti/Dockerfile.ecs,deploy/graphiti/requirements.txt,deploy/graphiti/*.py"
           target: "/tmp/xlh-compose-sync-${{ github.run_id }}-${{ github.run_attempt }}"
           strip_components: 1
 
@@ -163,30 +163,118 @@ jobs:
             fi
             deploy_dir="${XLH_DEPLOY_DIR:-/opt/xiaolanhe}"
             staged_compose="${COMPOSE_STAGE_DIR}/docker-compose.ecs-2g.yml"
+            staged_graphiti="${COMPOSE_STAGE_DIR}/graphiti"
             next_compose="${deploy_dir}/deploy/.docker-compose.ecs-2g.yml.next"
-            trap 'rm -rf "$COMPOSE_STAGE_DIR" "$next_compose"' EXIT
+            next_graphiti="${deploy_dir}/deploy/.graphiti.next"
+            prev_graphiti="${deploy_dir}/deploy/.graphiti.prev"
+            trap 'rm -rf "$COMPOSE_STAGE_DIR" "$next_compose" "$next_graphiti" "$prev_graphiti"' EXIT
+
+            compose() {
+              docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml "$@"
+            }
+
             echo "$ACR_PASSWORD" | docker login --username="$ACR_USERNAME" --password-stdin "$ACR_VPC_REGISTRY"
             cd "$deploy_dir"
             if [ ! -f "$staged_compose" ]; then
               echo "ERROR: staged compose file missing: ${staged_compose}" >&2
               exit 1
             fi
-            cp "$staged_compose" deploy/.docker-compose.ecs-2g.yml.next
+            graphiti_files=(Dockerfile.ecs adapters.py app.py auth.py config.py engine.py requirements.txt schema.py)
+            for f in "${graphiti_files[@]}"; do
+              if [ ! -f "${staged_graphiti}/${f}" ]; then
+                echo "ERROR: staged graphiti file missing: ${staged_graphiti}/${f}" >&2
+                exit 1
+              fi
+            done
+            rm -rf "$next_graphiti" "$prev_graphiti"
+            mkdir -p "$next_graphiti"
+            for f in "${graphiti_files[@]}"; do
+              cp "${staged_graphiti}/${f}" "${next_graphiti}/${f}"
+            done
+            cp "$staged_compose" "$next_compose"
             if ! docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/.docker-compose.ecs-2g.yml.next config --quiet; then
-              echo "ERROR: staged docker-compose.ecs-2g.yml failed config validation; existing compose left untouched" >&2
+              echo "ERROR: staged docker-compose.ecs-2g.yml failed config validation; existing compose and graphiti left untouched" >&2
               exit 1
             fi
-            mv -f deploy/.docker-compose.ecs-2g.yml.next deploy/docker-compose.ecs-2g.yml
-            echo "synced deploy/docker-compose.ecs-2g.yml"
-            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml pull xiaolanhe
+            mv -f "$next_compose" deploy/docker-compose.ecs-2g.yml
+            if [ -d deploy/graphiti ]; then
+              mv deploy/graphiti "$prev_graphiti"
+            fi
+            mv "$next_graphiti" deploy/graphiti
+            rm -rf "$prev_graphiti" deploy/._graphiti deploy/graphiti/._*
+            echo "synced deploy/docker-compose.ecs-2g.yml and deploy/graphiti"
+
+            want_graphiti_sha="$( (cd deploy/graphiti && LC_ALL=C sha256sum Dockerfile.ecs adapters.py app.py auth.py config.py engine.py requirements.txt schema.py) | sha256sum | awk '{print $1}' )"
+            if [[ ! "$want_graphiti_sha" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "ERROR: failed to compute want_graphiti_sha" >&2
+              exit 1
+            fi
+
+            graphiti_cid="$(compose ps --status running -q graphiti || true)"
+            if [ -z "$graphiti_cid" ]; then
+              graphiti_cid="$(compose ps -a -q graphiti || true)"
+            fi
+            old_graphiti_img=""
+            if [ -n "$graphiti_cid" ]; then
+              old_graphiti_img="$(docker inspect --format '{{.Image}}' "$graphiti_cid" 2>/dev/null || true)"
+            fi
+            local_graphiti_sha="$(docker image inspect --format '{{index .Config.Labels "xlh.graphiti.source_sha256"}}' xlh-graphiti:local 2>/dev/null || true)"
+            if [ -z "$old_graphiti_img" ]; then
+              old_graphiti_img="$(docker image inspect --format '{{.Id}}' xlh-graphiti:local 2>/dev/null || true)"
+            fi
+
+            if [ "$local_graphiti_sha" != "$want_graphiti_sha" ]; then
+              if [ -n "$old_graphiti_img" ]; then
+                docker tag "$old_graphiti_img" xlh-graphiti:rollback
+              fi
+              echo "building xlh-graphiti:local (source_sha256=${want_graphiti_sha})"
+              GRAPHITI_SOURCE_SHA256="$want_graphiti_sha" compose build --build-arg "GRAPHITI_SOURCE_SHA256=${want_graphiti_sha}" graphiti
+            fi
+
+            compose up -d --no-build --no-deps graphiti
+            graphiti_healthy=0
+            for i in $(seq 1 "${XLH_GRAPHITI_HEALTH_ATTEMPTS:-45}"); do
+              if curl -fsS http://127.0.0.1:9622/health >/dev/null 2>&1; then
+                cur_gid="$(compose ps --status running -q graphiti || true)"
+                cur_gsha=""
+                if [ -n "$cur_gid" ]; then
+                  cur_gsha="$(docker inspect --format '{{index .Config.Labels "xlh.graphiti.source_sha256"}}' "$cur_gid" 2>/dev/null || true)"
+                fi
+                if [ -n "$cur_gid" ] && [ "$cur_gsha" = "$want_graphiti_sha" ]; then
+                  graphiti_healthy=1
+                  break
+                fi
+              fi
+              sleep "${XLH_HEALTH_INTERVAL:-1}"
+            done
+            if [ "$graphiti_healthy" -ne 1 ]; then
+              echo "ERROR: graphiti failed health or source_sha256 verification (want=${want_graphiti_sha})" >&2
+              compose logs --tail 50 graphiti || true
+              if [ -n "$old_graphiti_img" ]; then
+                echo "rolling back xlh-graphiti:local to ${old_graphiti_img}" >&2
+                docker tag "$old_graphiti_img" xlh-graphiti:local || true
+                compose up -d --no-build --no-deps graphiti || true
+                for i in $(seq 1 "${XLH_GRAPHITI_ROLLBACK_ATTEMPTS:-20}"); do
+                  if curl -fsS http://127.0.0.1:9622/health >/dev/null 2>&1; then
+                    echo "graphiti rollback recovered on ${old_graphiti_img}" >&2
+                    break
+                  fi
+                  sleep "${XLH_HEALTH_INTERVAL:-1}"
+                done
+              fi
+              exit 1
+            fi
+            echo "graphiti is healthy (${want_graphiti_sha})!"
+
+            compose pull xiaolanhe
             expected="$(docker image inspect --format '{{.Id}}' "$XLH_APP_IMAGE")"
             test -n "$expected"
             docker tag "$XLH_APP_IMAGE" "${ACR_VPC_REGISTRY}/${ACR_REPO}:latest" || true
-            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml up -d --no-build --no-deps xiaolanhe
+            compose up -d --no-build --no-deps xiaolanhe
             healthy=0
             for i in $(seq 1 "${XLH_HEALTH_ATTEMPTS:-20}"); do
-              if curl -fsS http://127.0.0.1:8088/healthz >/dev/null 2>&1; then
-                container="$(docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml ps --status running -q xiaolanhe || true)"
+              if curl -fsS http://127.0.0.1:8088/healthz >/dev/null 2>&1 && curl -fsS http://127.0.0.1:8088/readyz >/dev/null 2>&1; then
+                container="$(compose ps --status running -q xiaolanhe || true)"
                 if [ -n "$container" ] && [ "$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)" = "$expected" ]; then
                   healthy=1
                   break
@@ -195,12 +283,12 @@ jobs:
               sleep "${XLH_HEALTH_INTERVAL:-1}"
             done
             if [ "$healthy" -ne 1 ]; then
-              echo "ERROR: xiaolanhe failed health or image verification (expected=${expected})" >&2
-              docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml logs --tail 50 xiaolanhe || true
+              echo "ERROR: xiaolanhe failed health, readiness, or image verification (expected=${expected})" >&2
+              compose logs --tail 50 xiaolanhe || true
               exit 1
             fi
-            echo "xiaolanhe is healthy (${expected})!"
-            docker compose -p deploy --env-file deploy/ecs-2g.env -f deploy/docker-compose.ecs-2g.yml port xiaolanhe 8088 || true
+            echo "xiaolanhe is healthy and ready (${expected})!"
+            compose port xiaolanhe 8088 || true
             while IFS= read -r img; do
               if [ -n "$img" ]; then
                 docker rmi "$img" >/dev/null 2>&1 || true

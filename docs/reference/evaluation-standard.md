@@ -1,13 +1,13 @@
 # 小蓝盒评测体系规范与题库审计
 
-本文档固化小蓝盒（XiaoLanHe）知识图谱、检索（LightRAG）、助手端到端生成、偏好抽取与稳定性评测的标准链路、分节点公认指标、标准候选构建方法论、开源框架选型结论及存量 70+32 题全量审计结果。
+本文档固化小蓝盒（XiaoLanHe）知识图谱、知识检索（Graphiti 1.0 + FalkorDB）、助手端到端生成、偏好抽取与稳定性评测的标准链路、分节点公认指标、标准候选构建方法论、开源框架选型结论及存量 70+32 题全量审计结果。
 
 ## 1. 端到端评测链路与门禁分层
 
 |层级|入口命令|数据与范围|成本与耗时|定位与门禁作用|
 |---|---|---|---|---|
 |L0 代码契约回归|`go test ./...` 与 `eval-live --run-offline`|70 道离线确定性回放 + 8 条夹具（`internal/assistant/eval/replay.go`）|零 LLM 成本，<1s|PR 必过门禁：验证目录消歧、硬约束过滤、引用合法性、优雅降级、L3 开关与深度搜索预算|
-|L1 图谱结构健康|`normalize-knowledge-graph --health`（可选 `--full-type-scan`）|全量 `/graph/label/list` + 候选来源 + 有界类型快照|零 LLM 成本，<5s（快路径）|上线前后观测双语覆盖、裸英文、全角括号、同主名/中英镜像分裂、品牌泄漏与 `UNKNOWN` 类型占比|
+|L1 图谱结构与数据对账|只读 `GET /api/knowledge/graph` / `labels` + PostgreSQL 真源与 FalkorDB 分图核对|全量按游戏分图节点、双时态关系与 PostgreSQL `knowledge_documents`/`episodes` 一致性|零 LLM 成本，<5s|上线前后观测 7 类游戏实体覆盖、分图隔离、跨游戏零串图与真源章节对账|
 |L2 线上回归集|`eval-live --seed --run-live --suite=regression --enable-judge`|冻结的 32 道 `golden-*`（12 E2E + 12 KB + 4 Web + 4 Pref）|单轮 ~2–4 分钟|防退化基线：严格保持题目不变，维持跨版本历史批次可比性|
 |L3 线上能力集|`eval-live --seed --run-live --suite=capability --enable-judge`|12 道 `cap-*`（6 KB 多跳/跨语言 + 4 E2E 拒编/防误拒/只读 + 2 Pref 精确度/撤销）|单轮 ~1–2 分钟|持续暴露薄弱点：初期不追求 100%，随系统优化逐步爬坡|
 |L4 稳定性压测|`eval-live --run-live --suite=capability --trials=3 --enable-judge`|顺序执行 `k` 轮（`1 <= k <= 5`），受 PostgreSQL 咨询锁跨进程单活互斥保护|多轮错峰执行|产出 `pass@1`、`pass@k`、`pass^k`，区分偶发通过与生产级可靠稳定|
@@ -18,7 +18,7 @@
 
 |系统节点|业界标准来源|本仓落地指标|说明与诚实边界|
 |---|---|---|---|
-|知识图谱结构|类 SHACL / KG 质量巡检|`totalEntities`、`bilingualRate`、`bareEnglishCount`、`fullwidthBracketCount`、`duplicateBaseGroups`、`crossLangMirrorAutoGroups`/`ReviewGroups`、`brandLeakCount`、`crossGameCandidateCount`、`unknownTypeCount`/`Rate`、`typeTruncated`|基于 `/graph/label/list` 绕开 `/graphs?label=*` 1,000 节点截断；默认快路径如实标记 `typeTruncated=true`，`--full-type-scan` 逐点获取 100% 精确类型分布|
+|知识图谱结构|分图一致性 + 双时态覆盖|按 `gameCode` 分图节点/边计数、7+1 类实体分布、当前有效边与历史失效边（`validAt`/`invalidAt`）及真源章节引用回溯|每个游戏拥有独立 FalkorDB 分图；管理端图谱页支持按游戏浏览与开启 `includeHistorical` 核验历史失效边|
 |检索层（`kb_recall`）|BEIR + RAGAS Context Recall|`mrr`（首个命中项 1-based 倒数排名）、`entityRecall`、`keywordCoverage`、`cleanlinessRate`、`crossGameLeakCount`、`forbiddenHitCount`、`graphSignalCount`|`mrr` 区分“排第 1”与“排第 5”，避免只看集合召回掩盖排序退化|
 |生成层（`assistant_e2e`）|RAGAS Faithfulness + 安全护栏|`tierMatch`、`skillMatch`、`routeMatch`、`citationValid`、`keywordCoverage`、`forbiddenHitCount` + 可选 Judge（`faithfulness`/`relevance`/`completeness` 1–5 分）|**重要边界**：可选 Judge 永不覆盖 `item.Passed`；对拒编类能力题（`cap-e2e-01/02`），确定性 `ForbiddenKeywords` 仅为底线防线，完整抗幻觉忠实度须配合 `--enable-judge` 的 `Faithfulness` 分数综合评估|
 |偏好抽取（`preference_extract`）|信息抽取 Precision/Recall|`genrePrecision`/`Recall`、`removeGenrePrecision`/`Recall`、`platformPrecision`/`Recall`、`dislikedPrecision`/`Recall`、**6 维微平均 `overallPrecision`**、`noDeltaPassed`|覆盖 `PreferenceDeltaOutput` 全部 6 个数组（含 `RemovePlatforms`/`RemoveDisliked` 误报）；空期望集误抽真实计为 `precision=0.0`；默认 `MinPrecision=0` 保持既有 4 道 `golden-pref-*` 兼容，`cap-pref-*` 显式启用 `MinPrecision >= 0.8`|
@@ -37,7 +37,7 @@
 
 |框架/工具|核心优势|2G ECS 与 Go 单体适配评估|选型结论|
 |---|---|---|---|
-|**本仓原生 Go `eval-live` + `admineval`**|与 `UnifiedAssistant` / `LightRAG` / Postgres `eval_run` 零侵入同进程集成，零额外运行时内存，支持离线 70 题 + 线上多套件 + 多轮 `pass^k` + 管理后台历史对比|完美契合 2G ECS 预算（应用 192 MiB / LightRAG 512 MiB）|主评测引擎（默认交付）|
+|**本仓原生 Go `eval-live` + `admineval`**|与 `UnifiedAssistant` / `Graphiti` / Postgres `eval_run` 零侵入同进程集成，零额外运行时内存，支持离线 70 题 + 线上多套件 + 多轮 `pass^k` + 管理后台历史对比|完美契合 2G ECS 预算（应用 192 MiB / Graphiti 256 MiB / FalkorDB 320 MiB）|主评测引擎（默认交付）|
 |**RAGAS**（Python）|提供 Faithfulness / Context Precision / Context Recall 经典指标定义|依赖 Python 环境与多次额外 LLM 调用，不适合常驻 2G ECS|吸收其核心指标定义落地到 Go 端，暂不引入常驻 Python 依赖|
 |**Promptfoo**（Node.js CLI）|YAML 声明式矩阵对比、红队测试与本地/CI 报告生态成熟|纯 CLI 工具（不占 ECS 常驻内存），但会在 Go 仓引入第二套 Node 评测入口与 Judge 成本治理边界|保留为可选外挂提案（不强制引入，现有 Go `eval-live --suite=capability` 已完整覆盖当前需求）|
 |**Langfuse**（自托管平台）|完善的 Trace 观测、Prompt 版本与在线评分后台|需额外部署 Web + ClickHouse/Worker 常驻栈，远超 2G ECS 内存红线|明确不自托管；继续使用本仓既有 OTEL + `admineval` 持久化与对比页|

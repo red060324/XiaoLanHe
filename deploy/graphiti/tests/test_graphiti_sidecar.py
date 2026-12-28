@@ -200,8 +200,45 @@ class TestGraphitiSidecar(unittest.TestCase):
             SidecarConfig.from_env({"XLH_GRAPHITI_API_KEY": ""})
         with self.assertRaises(ValueError):
             SidecarConfig.from_env({"XLH_GRAPHITI_API_KEY": "too-short"})
-        cfg = SidecarConfig.from_env({"XLH_GRAPHITI_API_KEY": secret})
+        # Legacy XLH_LIGHTRAG_LLM_* vars must NOT satisfy Graphiti LLM requirements
+        with self.assertRaises(ValueError):
+            SidecarConfig.from_env(
+                {
+                    "XLH_GRAPHITI_API_KEY": secret,
+                    "XLH_LIGHTRAG_LLM_BASE_URL": "https://legacy.example/v1",
+                    "XLH_LIGHTRAG_LLM_API_KEY": "legacy-key",
+                    "XLH_LIGHTRAG_EMBEDDING_MODEL": "legacy-embed",
+                }
+            )
+        # Missing GRAPHITI_LLM_BASE_URL or GRAPHITI_LLM_API_KEY must fail fast independently
+        with self.assertRaises(ValueError):
+            SidecarConfig.from_env(
+                {
+                    "XLH_GRAPHITI_API_KEY": secret,
+                    "GRAPHITI_LLM_BASE_URL": "",
+                    "GRAPHITI_LLM_API_KEY": "dashscope-key",
+                }
+            )
+        with self.assertRaises(ValueError):
+            SidecarConfig.from_env(
+                {
+                    "XLH_GRAPHITI_API_KEY": secret,
+                    "GRAPHITI_LLM_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "GRAPHITI_LLM_API_KEY": "",
+                }
+            )
+        cfg = SidecarConfig.from_env(
+            {
+                "XLH_GRAPHITI_API_KEY": secret,
+                "GRAPHITI_LLM_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "GRAPHITI_LLM_API_KEY": "dashscope-key",
+                "XLH_LIGHTRAG_EMBEDDING_MODEL": "legacy-should-be-ignored",
+            }
+        )
         self.assertEqual(cfg.api_key, secret)
+        self.assertEqual(cfg.llm_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(cfg.llm_api_key, "dashscope-key")
+        self.assertEqual(cfg.embedding_model, "qwen3.7-text-embedding-flash")
 
         # Sub-case 1: 1st attempt echoes JSON Schema, 2nd succeeds -> recovers cleanly
         seen_kwargs = []

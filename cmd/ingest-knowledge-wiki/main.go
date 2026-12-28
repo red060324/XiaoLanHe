@@ -15,7 +15,6 @@ import (
 
 	"github.com/red060324/XiaoLanHe/internal/config"
 	knowledgefactory "github.com/red060324/XiaoLanHe/internal/knowledge/providerfactory"
-	knowledgelightrag "github.com/red060324/XiaoLanHe/internal/knowledge/repository/lightrag"
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	"github.com/red060324/XiaoLanHe/internal/knowledge/wiki"
 	"github.com/red060324/XiaoLanHe/internal/storage"
@@ -23,14 +22,14 @@ import (
 
 func main() {
 	var (
-		exportPath  = flag.String("export", "", "export cleaned 8-game MediaWiki corpus to JSON file path (or '-' for stdout)")
-		importPath  = flag.String("import", "", "import JSON corpus bundle from file path (or '-' for stdin) via official LightRAG HTTP API")
+		exportPath  = flag.String("export", "", "export cleaned MediaWiki corpus to JSON file path (or '-' for stdout)")
+		importPath  = flag.String("import", "", "import JSON corpus bundle from file path (or '-' for stdin) into Graphiti + PostgreSQL")
 		gamesCSV    = flag.String("games", "", "optional comma-separated gameCodes to filter default wiki specs during --export")
 		translateZH = flag.Bool("translate-zh", false, "translate & normalize exported English wiki prose into Simplified Chinese using OpenAI-compatible chat model")
 		pruneLegacy = flag.Bool("prune-legacy", false, "before importing, delete legacy opaque-hash Steam boilerplate/announcement documents (never deletes xlh-g-* or admin game-less guides)")
-		dryRun      = flag.Bool("dry-run", false, "preview --prune-legacy / --import actions without mutating LightRAG")
-		docTimeout  = flag.Duration("doc-timeout", 180*time.Second, "per-document LightRAG track indexing timeout")
-		docDelay    = flag.Duration("delay", 1*time.Second, "polite delay between serial LightRAG documents")
+		dryRun      = flag.Bool("dry-run", false, "preview --prune-legacy / --import actions without mutating the knowledge store")
+		docTimeout  = flag.Duration("doc-timeout", 180*time.Second, "per-document track indexing timeout")
+		docDelay    = flag.Duration("delay", 1*time.Second, "polite delay between serial documents")
 		exportDelay = flag.Duration("export-delay", 400*time.Millisecond, "polite delay between MediaWiki API calls during --export")
 	)
 	flag.Parse()
@@ -172,17 +171,16 @@ func readBundle(path string, stdin io.Reader) (wiki.Bundle, error) {
 }
 
 func buildKnowledgeProvider(ctx context.Context) (knowledgeuc.Provider, func(), error) {
-	providerName := strings.ToLower(strings.TrimSpace(envOr("XLH_KNOWLEDGE_PROVIDER", "lightrag")))
+	providerName := strings.ToLower(strings.TrimSpace(envOr("XLH_KNOWLEDGE_PROVIDER", "graphiti")))
 	if providerName == "lightrag" {
-		client, err := buildLightRAGClient()
-		return client, func() {}, err
+		return nil, func() {}, errors.New("XLH_KNOWLEDGE_PROVIDER=lightrag is no longer supported; migrate to graphiti")
 	}
 	if providerName != "graphiti" {
-		return nil, func() {}, fmt.Errorf("unsupported XLH_KNOWLEDGE_PROVIDER %q", providerName)
+		return nil, func() {}, fmt.Errorf("unsupported XLH_KNOWLEDGE_PROVIDER %q (must be graphiti)", providerName)
 	}
 	dbURL := strings.TrimSpace(os.Getenv("XLH_DATABASE_URL"))
 	if dbURL == "" {
-		return nil, func() {}, errors.New("XLH_DATABASE_URL is required when XLH_KNOWLEDGE_PROVIDER=graphiti")
+		return nil, func() {}, errors.New("XLH_DATABASE_URL is required for Graphiti knowledge provider")
 	}
 	dbCfg, err := config.LoadDatabaseConfig()
 	if err != nil {
@@ -196,6 +194,15 @@ func buildKnowledgeProvider(ctx context.Context) (knowledgeuc.Provider, func(), 
 		stores.Close()
 		return nil, func() {}, fmt.Errorf("migrate PostgreSQL storage: %w", err)
 	}
+	allowInsecure := true
+	if raw := strings.TrimSpace(os.Getenv("XLH_GRAPHITI_ALLOW_INSECURE")); raw != "" {
+		parsed, pErr := strconv.ParseBool(raw)
+		if pErr != nil {
+			stores.Close()
+			return nil, func() {}, errors.New("XLH_GRAPHITI_ALLOW_INSECURE must be true or false")
+		}
+		allowInsecure = parsed
+	}
 	ingestTimeout := 180 * time.Second
 	if raw := strings.TrimSpace(os.Getenv("XLH_GRAPHITI_INGEST_TIMEOUT")); raw != "" {
 		if d, dErr := time.ParseDuration(raw); dErr == nil && d > 0 {
@@ -207,7 +214,7 @@ func buildKnowledgeProvider(ctx context.Context) (knowledgeuc.Provider, func(), 
 		Graphiti: config.GraphitiConfig{
 			BaseURL:       envOr("XLH_GRAPHITI_BASE_URL", "http://graphiti:9622"),
 			APIKey:        strings.TrimSpace(os.Getenv("XLH_GRAPHITI_API_KEY")),
-			AllowInsecure: true,
+			AllowInsecure: allowInsecure,
 			Timeout:       30 * time.Second,
 			QueryTimeout:  15 * time.Second,
 			IngestTimeout: ingestTimeout,
@@ -227,42 +234,6 @@ func buildKnowledgeProvider(ctx context.Context) (knowledgeuc.Provider, func(), 
 		stores.Close()
 	}
 	return built.Provider, cleanup, nil
-}
-
-func buildLightRAGClient() (*knowledgelightrag.Client, error) {
-	baseURL := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_BASE_URL"))
-	if baseURL == "" {
-		baseURL = "http://lightrag:9621"
-	}
-	apiKey := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_API_KEY"))
-	workspace := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_WORKSPACE"))
-	if workspace == "" {
-		workspace = "xiaolanhe_v1"
-	}
-	workingDir := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_WORKING_DIR"))
-	if workingDir == "" {
-		workingDir = "/app/data/rag_storage"
-	}
-	expectedWorkers := 1
-	if rawW := strings.TrimSpace(os.Getenv("XLH_LIGHTRAG_EXPECTED_WORKERS")); rawW != "" {
-		if parsed, err := strconv.Atoi(rawW); err == nil && parsed >= 0 {
-			expectedWorkers = parsed
-		}
-	}
-	return knowledgelightrag.NewClient(knowledgelightrag.Config{
-		BaseURL:          baseURL,
-		APIKey:           apiKey,
-		Workspace:        workspace,
-		WorkingDirectory: workingDir,
-		KVStorage:        envOr("XLH_LIGHTRAG_KV_STORAGE", "PGKVStorage"),
-		VectorStorage:    envOr("XLH_LIGHTRAG_VECTOR_STORAGE", "PGVectorStorage"),
-		GraphStorage:     envOr("XLH_LIGHTRAG_GRAPH_STORAGE", "PGGraphStorage"),
-		DocStatusStorage: envOr("XLH_LIGHTRAG_DOC_STATUS_STORAGE", "PGDocStatusStorage"),
-		ExpectedWorkers:  expectedWorkers,
-		FenceMode:        envOr("XLH_LIGHTRAG_FENCE_MODE", "none"),
-		AllowInsecure:    true,
-		Timeout:          30 * time.Second,
-	})
 }
 
 func envOr(key, fallback string) string {

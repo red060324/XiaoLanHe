@@ -93,4 +93,5 @@ type TruthStore interface {
 	SearchEpisodesByTokens(ctx context.Context, gameCode string, tokens []string, rawTerms []string, limit int) ([]TruthEpisodeCandidate, error)
 	ResolveEpisodeSources(ctx context.Context, episodeUUIDs []string) (map[string]TruthEpisodeSource, error)
 	ListActiveGroupIDs(ctx context.Context) ([]string, error)
+	CountDocumentsByStatus(ctx context.Context) (map[string]int, error)
 }

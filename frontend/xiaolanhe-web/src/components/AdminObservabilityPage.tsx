@@ -22,7 +22,7 @@ type ObsTab = 'overview' | 'logs' | 'traces';
 const DEP_LABELS: Record<string, string> = {
   postgres: 'PostgreSQL',
   redis: 'Redis',
-  lightrag: 'LightRAG',
+  lightrag: '知识库 (Graphiti)',
   rocketmq: 'RocketMQ',
 };
 
@@ -492,7 +492,7 @@ export default function AdminObservabilityPage() {
                     </span>
                   </article>
                   <article className="xlh-obs-kpi">
-                    <span className="xlh-obs-kpi-label">LightRAG</span>
+                    <span className="xlh-obs-kpi-label">知识库 (Graphiti)</span>
                     <strong>{overview.lightrag.queriesTotal} 次检索</strong>
                     <span className="xlh-obs-kpi-hint">
                       请求 {overview.lightrag.totalRequests}（错 {overview.lightrag.errorRequests}）· 检索 P95 {formatMs(overview.lightrag.queryP95Ms)}

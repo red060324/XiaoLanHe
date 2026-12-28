@@ -597,9 +597,9 @@ export default function AdminEvalPage() {
               {probeType === 'kb_recall' && (
                 <div className="xlh-eval-inline">
                   <label className="xlh-eval-field">
-                    <span>LightRAG 模式</span>
+                    <span>知识检索模式</span>
                     <select
-                      aria-label="LightRAG 模式"
+                      aria-label="知识检索模式"
                       className="xlh-eval-select"
                       value={probeKBMode}
                       onChange={(e) => setProbeKBMode(e.target.value)}
