@@ -2,6 +2,8 @@ package steam
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -26,39 +29,51 @@ const (
 )
 
 var (
-	reCardTitle    = regexp.MustCompile(`(?is)<div class="title">(.*?)</div>`)
-	reCardHours    = regexp.MustCompile(`(?is)<div class="hours">(.*?)</div>`)
-	reDatePosted   = regexp.MustCompile(`(?is)<div class="date_posted">(.*?)</div>`)
-	reCompBanner   = regexp.MustCompile(`(?is)<div class="received_compensation">.*?</div>`)
-	reEarlyAccess  = regexp.MustCompile(`(?is)<div class="early_access_review">.*?</div>`)
-	reSteamHours   = regexp.MustCompile(`(\d+(?:\.\d+)?)`)
-	reASCIIArtJunk = regexp.MustCompile(`[⠀-⣿░▒▓█▄▀■□◆◇●○★☆▲△▼▽]{6,}`)
+	reCardTitle         = regexp.MustCompile(`(?is)<div class="title">(.*?)</div>`)
+	reCardHours         = regexp.MustCompile(`(?is)<div class="hours">(.*?)</div>`)
+	reDatePosted        = regexp.MustCompile(`(?is)<div class="date_posted">(.*?)</div>`)
+	reCompBanner        = regexp.MustCompile(`(?is)<div class="received_compensation">.*?</div>`)
+	reEarlyAccess       = regexp.MustCompile(`(?is)<div class="early_access_review">.*?</div>`)
+	reModalContentURL   = regexp.MustCompile(`(?i)data-modal-content-url=["']([^"']+)["']`)
+	reSteamReviewLink   = regexp.MustCompile(`(?i)https://steamcommunity\.com/(profiles|id)/([^/"'<>\s?#]+)/recommended/(\d+)/?`)
+	reSteamHours        = regexp.MustCompile(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`)
+	reASCIIArtJunk      = regexp.MustCompile(`[⠀-⣿░▒▓█▄▀■□◆◇●○★☆▲△▼▽]{6,}`)
+	reReviewChineseDate = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
+	reReviewISODate     = regexp.MustCompile(`\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b`)
+	reReviewEnglishDate = regexp.MustCompile(`(?i)\b(?:(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+(\d{4}))\b`)
 )
 
 // SteamReview represents a cleaned top-rated Simplified Chinese review parsed
 // from Steam Community's public reviews page.
 type SteamReview struct {
-	Recommended   bool
-	PlaytimeHours string
-	DatePosted    string
-	Body          string
+	Recommended       bool
+	PlaytimeHours     string
+	DatePosted        string
+	SourceURL         string
+	SourcePublishedAt string
+	Body              string
 }
 
 // CommunityPostSeed is the portable JSON format produced by --export and
 // consumed by --import in cmd/ingest-community.
 type CommunityPostSeed struct {
-	GameSlug        string   `json:"gameSlug"`
-	GameName        string   `json:"gameName"`
-	AppID           int      `json:"appId"`
-	Title           string   `json:"title"`
-	Content         string   `json:"content"`
-	Topics          []string `json:"topics"`
-	AuthorHandle    string   `json:"authorHandle"`
-	OfficialChannel string   `json:"officialChannel,omitempty"`
-	SourceKind      string   `json:"sourceKind"` // "review" | "news"
-	SourceRef       string   `json:"sourceRef"`
-	PlaytimeHours   string   `json:"playtimeHours,omitempty"`
-	Recommended     *bool    `json:"recommended,omitempty"`
+	GameSlug          string   `json:"gameSlug"`
+	GameName          string   `json:"gameName"`
+	AppID             int      `json:"appId"`
+	Title             string   `json:"title"`
+	Summary           string   `json:"summary,omitempty"`
+	Content           string   `json:"content"`
+	Topics            []string `json:"topics"`
+	AuthorHandle      string   `json:"authorHandle"`
+	OfficialChannel   string   `json:"officialChannel,omitempty"`
+	SourceKind        string   `json:"sourceKind"` // "review" | "news"
+	SourceRef         string   `json:"sourceRef"`
+	ContentOrigin     string   `json:"contentOrigin,omitempty"`
+	SourceName        string   `json:"sourceName,omitempty"`
+	SourceURL         string   `json:"sourceUrl,omitempty"`
+	SourcePublishedAt string   `json:"sourcePublishedAt,omitempty"`
+	PlaytimeHours     string   `json:"playtimeHours,omitempty"`
+	Recommended       *bool    `json:"recommended,omitempty"`
 }
 
 // CommunityExportBundle wraps exported Steam community seeds with metadata.
@@ -129,13 +144,15 @@ func ParseSteamCommunityReviewsHTML(rawHTML string, maxCount int) []SteamReview 
 		hours := ""
 		if m := reCardHours.FindStringSubmatch(headerPart); len(m) == 2 {
 			if hm := reSteamHours.FindStringSubmatch(m[1]); len(hm) == 2 {
-				hours = hm[1]
+				hours = strings.ReplaceAll(hm[1], ",", "")
 			}
 		}
 		datePosted := ""
 		if m := reDatePosted.FindStringSubmatch(textPart); len(m) == 2 {
 			datePosted = SanitizeSingleLine(CleanMarkup(m[1]), 48)
 		}
+		sourcePublishedAt := parseStrictReviewDate(datePosted)
+		sourceURL := extractReviewSourceURL(card)
 
 		cleaned := reDatePosted.ReplaceAllString(textPart, "")
 		cleaned = reCompBanner.ReplaceAllString(cleaned, "")
@@ -152,13 +169,104 @@ func ParseSteamCommunityReviewsHTML(rawHTML string, maxCount int) []SteamReview 
 		}
 		seen[dedupKey] = true
 		out = append(out, SteamReview{
-			Recommended:   recommended,
-			PlaytimeHours: hours,
-			DatePosted:    datePosted,
-			Body:          cleaned,
+			Recommended:       recommended,
+			PlaytimeHours:     hours,
+			DatePosted:        datePosted,
+			SourceURL:         sourceURL,
+			SourcePublishedAt: sourcePublishedAt,
+			Body:              cleaned,
 		})
 	}
 	return out
+}
+
+func extractReviewSourceURL(card string) string {
+	if m := reModalContentURL.FindStringSubmatch(card); len(m) == 2 {
+		if safe := validateHTTPSURL(html.UnescapeString(m[1])); safe != "" {
+			return safe
+		}
+	}
+	if match := reSteamReviewLink.FindString(card); match != "" {
+		if safe := validateHTTPSURL(html.UnescapeString(match)); safe != "" {
+			return safe
+		}
+	}
+	return ""
+}
+
+func validateHTTPSURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 2048 || strings.Contains(trimmed, "\\") {
+		return ""
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return ""
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return ""
+	}
+	return trimmed
+}
+
+// parseStrictReviewDate extracts YYYY-MM-DD ONLY when an explicit 4-digit year is present.
+func parseStrictReviewDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if m := reReviewChineseDate.FindStringSubmatch(s); len(m) == 4 {
+		return formatValidatedDate(m[1], m[2], m[3])
+	}
+	if m := reReviewISODate.FindStringSubmatch(s); len(m) == 4 {
+		return formatValidatedDate(m[1], m[2], m[3])
+	}
+	if m := reReviewEnglishDate.FindString(s); m != "" {
+		cleaned := strings.ReplaceAll(m, ",", "")
+		for _, layout := range []string{"Jan 2 2006", "January 2 2006", "2 Jan 2006", "2 January 2006"} {
+			if t, err := time.Parse(layout, cleaned); err == nil {
+				return t.Format(time.DateOnly)
+			}
+		}
+	}
+	return ""
+}
+
+func formatValidatedDate(yStr, mStr, dStr string) string {
+	year, errY := strconv.Atoi(yStr)
+	month, errM := strconv.Atoi(mStr)
+	day, errD := strconv.Atoi(dStr)
+	if errY != nil || errM != nil || errD != nil || year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 {
+		return ""
+	}
+	candidate := fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+	if _, err := time.Parse(time.DateOnly, candidate); err != nil {
+		return ""
+	}
+	return candidate
+}
+
+// buildReviewSourceRef constructs a deterministic, position-independent key
+// from the validated Steam review permalink, or falls back to a stable SHA-256
+// digest of appID + source date + normalized leading body runes.
+func buildReviewSourceRef(appID int, rev SteamReview) string {
+	if rev.SourceURL != "" {
+		if m := reSteamReviewLink.FindStringSubmatch(rev.SourceURL); len(m) == 4 {
+			kind := strings.ToLower(m[1])
+			ident := strings.ToLower(strings.TrimSpace(m[2]))
+			if ident != "" {
+				ref := fmt.Sprintf("steam:review:%d:%s:%s", appID, kind, ident)
+				if utf8.RuneCountInString(ref) <= 160 {
+					return ref
+				}
+			}
+		}
+	}
+	normBody := strings.ToLower(strings.TrimSpace(reSpaceRun.ReplaceAllString(TruncateRunes(rev.Body, 200), " ")))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%s|%s", appID, rev.SourcePublishedAt, normBody)))
+	return fmt.Sprintf("steam:review:%d:hash:%s", appID, hex.EncodeToString(sum[:8]))
 }
 
 func isMeaningfulReview(text string) bool {
@@ -176,6 +284,36 @@ func isMeaningfulReview(text string) bool {
 		}
 	}
 	return meaningful >= 30
+}
+
+func formatBracketedGameName(displayName string) string {
+	trimmed := strings.TrimSpace(displayName)
+	if strings.HasPrefix(trimmed, "《") && strings.HasSuffix(trimmed, "》") {
+		return trimmed
+	}
+	return "《" + trimmed + "》"
+}
+
+func truncateAtParagraphBoundary(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return strings.TrimSpace(s)
+	}
+	runes := []rune(s)
+	prefix := string(runes[:maxRunes])
+
+	if idx := strings.LastIndex(prefix, "\n\n"); idx > 0 && utf8.RuneCountInString(prefix[:idx]) >= maxRunes/2 {
+		return strings.TrimSpace(prefix[:idx])
+	}
+	if idx := strings.LastIndex(prefix, "\n"); idx > 0 && utf8.RuneCountInString(prefix[:idx]) >= (maxRunes*6)/10 {
+		return strings.TrimSpace(prefix[:idx])
+	}
+	for i := len(runes[:maxRunes]) - 1; i >= (maxRunes*7)/10; i-- {
+		switch runes[i] {
+		case ' ', '\t', '。', '！', '？', '；':
+			return strings.TrimSpace(string(runes[:i+1]))
+		}
+	}
+	return strings.TrimSpace(prefix)
 }
 
 // FetchCommunityBundle gathers top Chinese player reviews and official Steam
@@ -196,6 +334,7 @@ func (c *Client) FetchCommunityBundle(
 			displayName = entry.Slug
 		}
 	}
+	bracketedGame := formatBracketedGameName(displayName)
 	slug := normalizeSlug(entry.Slug)
 	var seeds []CommunityPostSeed
 
@@ -211,7 +350,7 @@ func (c *Client) FetchCommunityBundle(
 					verdict = "不推荐"
 				}
 				snippet := reviewHeadlineSnippet(rev.Body, 42)
-				title := fmt.Sprintf("《%s》玩家评测（%s", displayName, verdict)
+				title := fmt.Sprintf("%s玩家评测（%s", bracketedGame, verdict)
 				if rev.PlaytimeHours != "" {
 					title += fmt.Sprintf(" · %sh", rev.PlaytimeHours)
 				}
@@ -232,23 +371,24 @@ func (c *Client) FetchCommunityBundle(
 
 				body := TruncateRunes(strings.TrimSpace(content.String()), 9800)
 				handle := demoReviewerHandles[(entry.AppID+idx)%len(demoReviewerHandles)]
-				topics := []string{"游戏评测", "日常分享"}
-				if rev.Recommended && utf8.RuneCountInString(rev.Body) >= 180 {
-					topics = []string{"游戏评测", "攻略心得"}
-				}
+				topics := []string{"游戏评测"}
 				seed := CommunityPostSeed{
-					GameSlug:        slug,
-					GameName:        displayName,
-					AppID:           entry.AppID,
-					Title:           title,
-					Content:         body,
-					Topics:          topics,
-					AuthorHandle:    handle,
-					OfficialChannel: "Steam",
-					SourceKind:      "review",
-					SourceRef:       fmt.Sprintf("steam:review:%d:%d", entry.AppID, idx+1),
-					PlaytimeHours:   rev.PlaytimeHours,
-					Recommended:     &rec,
+					GameSlug:          slug,
+					GameName:          displayName,
+					AppID:             entry.AppID,
+					Title:             title,
+					Content:           body,
+					Topics:            topics,
+					AuthorHandle:      handle,
+					OfficialChannel:   "Steam",
+					SourceKind:        "review",
+					SourceRef:         buildReviewSourceRef(entry.AppID, rev),
+					ContentOrigin:     string(communityentity.OriginRepost),
+					SourceName:        "Steam 玩家原评",
+					SourceURL:         rev.SourceURL,
+					SourcePublishedAt: rev.SourcePublishedAt,
+					PlaytimeHours:     rev.PlaytimeHours,
+					Recommended:       &rec,
 				}
 				if validateSeedDraft(seed) {
 					seeds = append(seeds, seed)
@@ -268,30 +408,36 @@ func (c *Client) FetchCommunityBundle(
 				if rawTitle == "" || utf8.RuneCountInString(cleaned) < 50 {
 					continue
 				}
-				title := SanitizeSingleLine(fmt.Sprintf("《%s》官方公告：%s", displayName, rawTitle), maxPostTitle)
-				sourceURL := strings.TrimSpace(item.URL)
-				if _, uErr := url.ParseRequestURI(sourceURL); uErr != nil || (!strings.HasPrefix(sourceURL, "http://") && !strings.HasPrefix(sourceURL, "https://")) {
+				title := SanitizeSingleLine(fmt.Sprintf("%s游戏方公告：%s", bracketedGame, rawTitle), maxPostTitle)
+				sourceURL := validateHTTPSURL(item.URL)
+				if sourceURL == "" {
 					sourceURL = fmt.Sprintf("https://store.steampowered.com/news/app/%d", entry.AppID)
 				}
+				pubDate := ""
 				var content strings.Builder
 				if item.Date > 0 {
-					content.WriteString(fmt.Sprintf("**发布日期**：%s\n\n", time.Unix(item.Date, 0).UTC().Format("2006-01-02")))
+					pubDate = time.Unix(item.Date, 0).UTC().Format(time.DateOnly)
+					content.WriteString(fmt.Sprintf("**发布日期**：%s\n\n", pubDate))
 				}
-				content.WriteString(TruncateRunes(cleaned, maxNewsBodyRune))
-				content.WriteString(fmt.Sprintf("\n\n---\n> 来源：Steam 官方公告（%s）", sourceURL))
+				content.WriteString(truncateAtParagraphBoundary(cleaned, maxNewsBodyRune))
+				content.WriteString(fmt.Sprintf("\n\n---\n> 来源：Steam 游戏方公告（%s）", sourceURL))
 
-				topics := []string{"游戏资讯", "版本更新"}
+				topics := []string{"游戏资讯"}
 				seed := CommunityPostSeed{
-					GameSlug:        slug,
-					GameName:        displayName,
-					AppID:           entry.AppID,
-					Title:           title,
-					Content:         TruncateRunes(strings.TrimSpace(content.String()), 9800),
-					Topics:          topics,
-					AuthorHandle:    "demo_steam_news",
-					OfficialChannel: "PC 游戏",
-					SourceKind:      "news",
-					SourceRef:       fmt.Sprintf("steam:news:%d:%s", entry.AppID, strings.TrimSpace(item.GID)),
+					GameSlug:          slug,
+					GameName:          displayName,
+					AppID:             entry.AppID,
+					Title:             title,
+					Content:           TruncateRunes(strings.TrimSpace(content.String()), 9800),
+					Topics:            topics,
+					AuthorHandle:      "demo_steam_news",
+					OfficialChannel:   "PC 游戏",
+					SourceKind:        "news",
+					SourceRef:         fmt.Sprintf("steam:news:%d:%s", entry.AppID, strings.TrimSpace(item.GID)),
+					ContentOrigin:     string(communityentity.OriginOfficialNotice),
+					SourceName:        "Steam 游戏方公告",
+					SourceURL:         sourceURL,
+					SourcePublishedAt: pubDate,
 				}
 				if validateSeedDraft(seed) {
 					seeds = append(seeds, seed)
@@ -315,7 +461,7 @@ type rawNewsItem struct {
 }
 
 func (c *Client) fetchRawNews(ctx context.Context, appID, maxNews int) ([]rawNewsItem, error) {
-	endpoint := fmt.Sprintf("%s/ISteamNews/GetNewsForApp/v2/?appid=%d&count=%d&maxlength=6000&feeds=steam_community_announcements", c.apiBaseURL, appID, maxNews+3)
+	endpoint := fmt.Sprintf("%s/ISteamNews/GetNewsForApp/v2/?appid=%d&count=%d&maxlength=0&feeds=steam_community_announcements", c.apiBaseURL, appID, maxNews+3)
 	body, err := c.getJSON(ctx, endpoint)
 	if err != nil {
 		return nil, err

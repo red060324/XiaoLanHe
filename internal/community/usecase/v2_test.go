@@ -137,11 +137,11 @@ func (f *v2FakeStore) ListUserRecentEvents(context.Context, int64, int) ([]UserE
 func (f *v2FakeStore) RecallSemanticPosts(context.Context, int64, []float32, PostFilter, int) ([]SemanticCandidate, error) {
 	return []SemanticCandidate{{Post: f.posts[1], Similarity: 0.9}}, nil
 }
-func (f *v2FakeStore) RecallAffinityPosts(context.Context, int64, []int64, []string, PostFilter, int) ([]entity.Post, error) {
-	return []entity.Post{f.posts[1]}, nil
+func (f *v2FakeStore) RecallAffinityPosts(context.Context, int64, []int64, []string, PostFilter, int) ([]RecallCandidate, error) {
+	return []RecallCandidate{{Post: f.posts[1]}}, nil
 }
-func (f *v2FakeStore) RecallExplorePosts(context.Context, int64, PostFilter, int) ([]entity.Post, error) {
-	return []entity.Post{f.posts[2], f.posts[1]}, nil
+func (f *v2FakeStore) RecallExplorePosts(context.Context, int64, PostFilter, int) ([]RecallCandidate, error) {
+	return []RecallCandidate{{Post: f.posts[2]}, {Post: f.posts[1]}}, nil
 }
 
 type noopCatalog struct{}

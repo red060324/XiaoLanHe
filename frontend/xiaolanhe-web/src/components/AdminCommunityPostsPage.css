@@ -1,0 +1,417 @@
+.xlh-ap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.xlh-ap-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: #ffffff;
+  border: 1px solid #e4ecf7;
+  border-radius: 12px;
+}
+
+.xlh-ap-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xlh-ap-tab {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid #dbe4f0;
+  background: #ffffff;
+  color: #334155;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.xlh-ap-tab.is-active {
+  background: #1677ff;
+  border-color: #1677ff;
+  color: #ffffff;
+}
+
+.xlh-ap-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.xlh-ap-search {
+  display: flex;
+  flex: 1 1 240px;
+  min-width: 0;
+  gap: 8px;
+}
+
+.xlh-ap-input,
+.xlh-ap-select,
+.xlh-ap-textarea {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font: inherit;
+  font-size: 13.5px;
+  min-width: 0;
+}
+
+.xlh-ap-search .xlh-ap-input {
+  flex: 1;
+}
+
+.xlh-ap-textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.xlh-ap-btn {
+  padding: 7px 13px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.xlh-ap-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.xlh-ap-btn.is-primary {
+  background: #1677ff;
+  border-color: #1677ff;
+  color: #ffffff;
+}
+
+.xlh-ap-btn.is-publish {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.xlh-ap-btn.is-hide {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.xlh-ap-alert {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.xlh-ap-alert.is-ok {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.xlh-ap-alert.is-err {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
+.xlh-ap-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.xlh-ap-layout.has-editor {
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 440px);
+}
+
+.xlh-ap-list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.xlh-ap-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.xlh-ap-row {
+  padding: 14px 16px;
+  background: #ffffff;
+  border: 1px solid #e4ecf7;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.xlh-ap-row.is-selected {
+  border-color: #1677ff;
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.12);
+}
+
+.xlh-ap-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.xlh-ap-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.xlh-ap-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.xlh-ap-badge.is-status-published {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.xlh-ap-badge.is-status-hidden {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.xlh-ap-badge.is-origin-original {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.xlh-ap-badge.is-origin-repost {
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.xlh-ap-badge.is-origin-official_notice {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.xlh-ap-channel {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.xlh-ap-row-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+
+.xlh-ap-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.xlh-ap-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xlh-ap-topic {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+}
+
+.xlh-ap-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.xlh-ap-load-more {
+  align-self: center;
+  padding: 8px 20px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.xlh-ap-empty,
+.xlh-ap-error-box {
+  padding: 24px 16px;
+  background: #ffffff;
+  border: 1px solid #e4ecf7;
+  border-radius: 12px;
+  text-align: center;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.xlh-ap-empty p,
+.xlh-ap-error-box p {
+  margin: 0;
+}
+
+.xlh-ap-editor-pane {
+  background: #ffffff;
+  border: 1px solid #dbe4f0;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.xlh-ap-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e4ecf7;
+}
+
+.xlh-ap-editor-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.xlh-ap-readonly {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.xlh-ap-readonly-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: #475569;
+}
+
+.xlh-ap-readonly-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xlh-ap-readonly-body-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.xlh-ap-readonly-content {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.xlh-ap-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.xlh-ap-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: #334155;
+  font-weight: 500;
+}
+
+.xlh-ap-field-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.xlh-ap-field-row small {
+  color: #64748b;
+  font-weight: 400;
+}
+
+.xlh-ap-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+@media (max-width: 900px) {
+  .xlh-ap-layout.has-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .xlh-ap-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .xlh-ap-search {
+    width: 100%;
+    flex: none;
+  }
+}

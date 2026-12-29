@@ -30,16 +30,23 @@ func TestEmbeddedPostgresMigrationsPresentAndNonEmpty(t *testing.T) {
 		t.Fatal("expected at least one embedded PostgreSQL migration")
 	}
 	sort.Strings(names)
-	idx006, idx007 := -1, -1
+	idx006, idx007, idx008, idx009 := -1, -1, -1, -1
 	for i, name := range names {
 		switch name {
 		case "006_admin_eval.sql":
 			idx006 = i
 		case "007_knowledge_graphiti_store.sql":
 			idx007 = i
+		case "008_ai_quota.sql":
+			idx008 = i
+		case "009_community_governance.sql":
+			idx009 = i
 		}
 	}
 	if idx006 < 0 || idx007 < 0 || idx007 <= idx006 {
 		t.Fatalf("expected 007_knowledge_graphiti_store.sql sorted strictly after 006_admin_eval.sql, got order=%v", names)
+	}
+	if idx008 < 0 || idx009 < 0 || idx009 <= idx008 {
+		t.Fatalf("expected 009_community_governance.sql sorted strictly after 008_ai_quota.sql, got order=%v", names)
 	}
 }

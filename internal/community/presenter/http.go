@@ -28,6 +28,36 @@ func (r PostRequest) Draft() (entity.PostDraft, error) {
 	return entity.PostDraft{GameID: gameID, GameSpecified: r.GameID != nil, ChannelKeys: r.ChannelKeys, Title: r.Title, Content: r.Content, Topics: r.Topics}, nil
 }
 
+// AdminPostUpdateRequest strictly accepts only U6-approved governance fields.
+// Paired with httpx.DecodeJSON (DisallowUnknownFields), requests attempting to
+// supply content, channelKeys, isPinned, isFeatured, reviewNote, or sourceRef
+// are deterministically rejected with HTTP 400.
+type AdminPostUpdateRequest struct {
+	Title             string   `json:"title"`
+	Summary           string   `json:"summary"`
+	Topics            []string `json:"topics"`
+	ContentOrigin     string   `json:"contentOrigin"`
+	SourceName        string   `json:"sourceName"`
+	SourceURL         string   `json:"sourceUrl"`
+	SourcePublishedAt *string  `json:"sourcePublishedAt"`
+	Status            string   `json:"status"`
+}
+
+func (r AdminPostUpdateRequest) Update() entity.AdminPostUpdate {
+	return entity.AdminPostUpdate{
+		Title:   r.Title,
+		Summary: r.Summary,
+		Topics:  r.Topics,
+		Attribution: entity.PostAttribution{
+			ContentOrigin:     entity.ContentOrigin(r.ContentOrigin),
+			SourceName:        r.SourceName,
+			SourceURL:         r.SourceURL,
+			SourcePublishedAt: r.SourcePublishedAt,
+		},
+		Status: entity.Status(r.Status),
+	}
+}
+
 type CommentRequest struct {
 	Content          string `json:"content"`
 	RootID           string `json:"rootId,omitempty"`
@@ -61,25 +91,30 @@ type GameResponse struct {
 }
 
 type PostResponse struct {
-	Channels         []entity.Channel `json:"channels"`
-	ID               string           `json:"id"`
-	Title            string           `json:"title"`
-	Content          string           `json:"content"`
-	Topics           []string         `json:"topics"`
-	Status           string           `json:"status"`
-	Author           AuthorResponse   `json:"author"`
-	Game             *GameResponse    `json:"game,omitempty"`
-	ViewCount        int64            `json:"viewCount"`
-	CommentCount     int64            `json:"commentCount"`
-	BookmarkCount    int64            `json:"bookmarkCount"`
-	ViewerBookmarked bool             `json:"viewerBookmarked"`
-	IsPinned         bool             `json:"isPinned"`
-	IsFeatured       bool             `json:"isFeatured"`
-	HotScore         float64          `json:"hotScore"`
-	ReactionCounts   map[string]int64 `json:"reactionCounts"`
-	ViewerReactions  []string         `json:"viewerReactions"`
-	CreatedAt        string           `json:"createdAt"`
-	UpdatedAt        string           `json:"updatedAt"`
+	Channels          []entity.Channel `json:"channels"`
+	ID                string           `json:"id"`
+	Title             string           `json:"title"`
+	Summary           string           `json:"summary,omitempty"`
+	Content           string           `json:"content"`
+	Topics            []string         `json:"topics"`
+	ContentOrigin     string           `json:"contentOrigin"`
+	SourceName        string           `json:"sourceName,omitempty"`
+	SourceURL         string           `json:"sourceUrl,omitempty"`
+	SourcePublishedAt string           `json:"sourcePublishedAt,omitempty"`
+	Status            string           `json:"status"`
+	Author            AuthorResponse   `json:"author"`
+	Game              *GameResponse    `json:"game,omitempty"`
+	ViewCount         int64            `json:"viewCount"`
+	CommentCount      int64            `json:"commentCount"`
+	BookmarkCount     int64            `json:"bookmarkCount"`
+	ViewerBookmarked  bool             `json:"viewerBookmarked"`
+	IsPinned          bool             `json:"isPinned"`
+	IsFeatured        bool             `json:"isFeatured"`
+	HotScore          float64          `json:"hotScore"`
+	ReactionCounts    map[string]int64 `json:"reactionCounts"`
+	ViewerReactions   []string         `json:"viewerReactions"`
+	CreatedAt         string           `json:"createdAt"`
+	UpdatedAt         string           `json:"updatedAt"`
 }
 
 type CommentResponse struct {
@@ -105,12 +140,36 @@ type ReactionResponse struct {
 func PresentPost(post entity.Post) PostResponse {
 	topics := make([]string, len(post.Topics))
 	copy(topics, post.Topics)
-	result := PostResponse{Channels: append([]entity.Channel{}, post.Channels...),
-		ID: strconv.FormatInt(post.ID, 10), Title: post.Title, Content: post.Content, Topics: topics,
-		Status: string(post.Status), Author: presentAuthor(post.Author),
-		ViewCount: post.ViewCount, CommentCount: post.CommentCount, BookmarkCount: post.BookmarkCount,
-		ViewerBookmarked: post.ViewerBookmarked, IsPinned: post.IsPinned, IsFeatured: post.IsFeatured,
-		HotScore: post.HotScore, CreatedAt: formatTime(post.CreatedAt), UpdatedAt: formatTime(post.UpdatedAt),
+	origin := post.ContentOrigin
+	if origin == "" {
+		origin = entity.OriginOriginal
+	}
+	sourcePubAt := ""
+	if post.SourcePublishedAt != nil {
+		sourcePubAt = *post.SourcePublishedAt
+	}
+	result := PostResponse{
+		Channels:          append([]entity.Channel{}, post.Channels...),
+		ID:                strconv.FormatInt(post.ID, 10),
+		Title:             post.Title,
+		Summary:           post.Summary,
+		Content:           post.Content,
+		Topics:            topics,
+		ContentOrigin:     string(origin),
+		SourceName:        post.SourceName,
+		SourceURL:         post.SourceURL,
+		SourcePublishedAt: sourcePubAt,
+		Status:            string(post.Status),
+		Author:            presentAuthor(post.Author),
+		ViewCount:         post.ViewCount,
+		CommentCount:      post.CommentCount,
+		BookmarkCount:     post.BookmarkCount,
+		ViewerBookmarked:  post.ViewerBookmarked,
+		IsPinned:          post.IsPinned,
+		IsFeatured:        post.IsFeatured,
+		HotScore:          post.HotScore,
+		CreatedAt:         formatTime(post.CreatedAt),
+		UpdatedAt:         formatTime(post.UpdatedAt),
 	}
 	if post.Game != nil {
 		result.Game = &GameResponse{ID: strconv.FormatInt(post.Game.ID, 10), Slug: post.Game.Slug, Name: post.Game.Name}

@@ -7,6 +7,7 @@ const KnowledgeAdmin = lazy(() => import('./KnowledgeAdmin'));
 const KnowledgeGraphPage = lazy(() => import('./KnowledgeGraphPage'));
 const AdminObservabilityPage = lazy(() => import('./AdminObservabilityPage'));
 const AdminEvalPage = lazy(() => import('./AdminEvalPage'));
+const AdminCommunityPostsPage = lazy(() => import('./AdminCommunityPostsPage'));
 
 type Props = AdminRoute & { onAskAssistant: (prompt: string) => void };
 
@@ -51,6 +52,7 @@ export default function AdminTools({ page, game, onAskAssistant }: Props) {
   return (
     <Suspense fallback={<p role="status">正在加载…</p>}>
       {(page === 'channels' || page === 'topics') && <CommunityAdmin section={page} />}
+      {page === 'posts' && <AdminCommunityPostsPage />}
       {page === 'knowledge' && <KnowledgeAdmin />}
       {page === 'graph' && <GameGraph key={game} game={game} onAskAssistant={onAskAssistant} />}
       {page === 'observability' && <AdminObservabilityPage />}

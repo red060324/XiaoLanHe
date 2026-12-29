@@ -17,6 +17,7 @@ const ICONS: Record<NavPage | 'menu' | 'close' | 'exit' | 'signout' | 'arrow', s
   home: 'M3 10.5 12 3l9 7.5M5.5 9.5V20h13V9.5M9.5 20v-6h5v6',
   channels: 'M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z',
   topics: 'M9 4 7 20M17 4l-2 16M4 9.5h16M3.5 14.5h16',
+  posts: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 9h8M8 13h8M8 17h5',
   knowledge:
     'M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 0 5 22V4.5ZM5 18.5A2.5 2.5 0 0 1 7.5 16H19M9.5 7h5.5M9.5 11h4',
   graph:

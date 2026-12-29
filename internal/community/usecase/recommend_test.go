@@ -76,3 +76,33 @@ func TestRankAndRerankSeenDownrankAndSlidingWindowDiversity(t *testing.T) {
 		t.Fatalf("expected seen post 6 downranked last, got %d", ranked[5].ID)
 	}
 }
+
+func TestRankAndRerankPrimarySearchTierOverridesHotAndDiversity(t *testing.T) {
+	cfg := entity.DefaultRecommendConfig()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	stardew1 := entity.Post{ID: 10, Author: entity.Author{ID: 1}, Game: &entity.Game{ID: 25}, Title: "Stardew 1", CreatedAt: now.Add(-48 * time.Hour)}
+	stardew2 := entity.Post{ID: 11, Author: entity.Author{ID: 1}, Game: &entity.Game{ID: 25}, Title: "Stardew 2", CreatedAt: now.Add(-72 * time.Hour)}
+	helldivers := entity.Post{
+		ID: 55, Author: entity.Author{ID: 99}, Game: &entity.Game{ID: 21},
+		Title: "Helldivers 2", IsFeatured: true, CommentCount: 50, ViewCount: 2000,
+		CreatedAt: now.Add(-1 * time.Hour),
+	}
+	pinned := entity.Post{ID: 1, Author: entity.Author{ID: 5}, Title: "Pinned Notice", IsPinned: true, CreatedAt: now.Add(-100 * time.Hour)}
+
+	ranked := RankAndRerank([]rankedCandidate{
+		{post: helldivers, similarity: 0.99, affinity: 1.0, primaryMatch: false},
+		{post: stardew1, similarity: 0.10, affinity: 0.0, primaryMatch: true},
+		{post: stardew2, similarity: 0.05, affinity: 0.0, primaryMatch: true},
+		{post: pinned, similarity: 0.0, affinity: 0.0, primaryMatch: false},
+	}, nil, now, cfg)
+
+	if len(ranked) != 4 {
+		t.Fatalf("expected 4 ranked posts, got %d", len(ranked))
+	}
+	// Pinned remains first, followed by ALL primary matches (even from the same game/author),
+	// with the high-hotness featured body-mention strictly last.
+	if ranked[0].ID != 1 || ranked[1].ID != 10 || ranked[2].ID != 11 || ranked[3].ID != 55 {
+		t.Fatalf("expected order [1, 10, 11, 55], got [%d, %d, %d, %d]", ranked[0].ID, ranked[1].ID, ranked[2].ID, ranked[3].ID)
+	}
+}

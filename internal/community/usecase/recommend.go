@@ -36,18 +36,26 @@ type UserEventRecord struct {
 	Embedding []float32
 }
 
-// SemanticCandidate pairs a recalled post with its cosine similarity [0, 1].
+// SemanticCandidate pairs a recalled post with its cosine similarity [0, 1]
+// and whether it matched the primary search tier (title/game/slug/alias).
 type SemanticCandidate struct {
-	Post       entity.Post
-	Similarity float64
+	Post         entity.Post
+	Similarity   float64
+	PrimaryMatch bool
+}
+
+// RecallCandidate pairs a recalled post with its primary search tier flag.
+type RecallCandidate struct {
+	Post         entity.Post
+	PrimaryMatch bool
 }
 
 // RecommendStore is an optional Store extension providing multi-channel recall queries.
 type RecommendStore interface {
 	ListUserRecentEvents(ctx context.Context, userID int64, limit int) ([]UserEventRecord, error)
 	RecallSemanticPosts(ctx context.Context, viewerID int64, vector []float32, filter PostFilter, limit int) ([]SemanticCandidate, error)
-	RecallAffinityPosts(ctx context.Context, viewerID int64, gameIDs []int64, topics []string, filter PostFilter, limit int) ([]entity.Post, error)
-	RecallExplorePosts(ctx context.Context, viewerID int64, filter PostFilter, limit int) ([]entity.Post, error)
+	RecallAffinityPosts(ctx context.Context, viewerID int64, gameIDs []int64, topics []string, filter PostFilter, limit int) ([]RecallCandidate, error)
+	RecallExplorePosts(ctx context.Context, viewerID int64, filter PostFilter, limit int) ([]RecallCandidate, error)
 }
 
 // RecommendCache is an optional Redis-backed cache for profiles, 24h seen sets, and 6h view dedup.
@@ -125,15 +133,18 @@ func BuildUserProfile(events []UserEventRecord, now time.Time, cfg entity.Recomm
 }
 
 type rankedCandidate struct {
-	post       entity.Post
-	similarity float64
-	affinity   float64
-	hotScore   float64
-	finalScore float64
+	post         entity.Post
+	similarity   float64
+	affinity     float64
+	hotScore     float64
+	finalScore   float64
+	primaryMatch bool
 }
 
 // RankAndRerank normalizes candidate scores, applies linear fusion + 24h seen downrank,
 // and executes sliding-window diversity reranking (max 1 per game_id or author_id in window).
+// When primary search matches are present, non-pinned candidates are strictly tiered as
+// primary -> secondary and reranked independently so incidental body mentions cannot cut ahead.
 func RankAndRerank(
 	candidates []rankedCandidate,
 	seen map[int64]bool,
@@ -164,7 +175,8 @@ func RankAndRerank(
 	}
 
 	var pinned []rankedCandidate
-	var regular []rankedCandidate
+	var primary []rankedCandidate
+	var secondary []rankedCandidate
 
 	for i := range candidates {
 		c := candidates[i]
@@ -188,10 +200,13 @@ func RankAndRerank(
 		}
 		c.finalScore = score
 
-		if c.post.IsPinned {
+		switch {
+		case c.post.IsPinned:
 			pinned = append(pinned, c)
-		} else {
-			regular = append(regular, c)
+		case c.primaryMatch:
+			primary = append(primary, c)
+		default:
+			secondary = append(secondary, c)
 		}
 	}
 
@@ -208,7 +223,8 @@ func RankAndRerank(
 	}
 
 	sortCandidates(pinned)
-	sortCandidates(regular)
+	sortCandidates(primary)
+	sortCandidates(secondary)
 
 	result := make([]entity.Post, 0, len(candidates))
 	for _, p := range pinned {
@@ -216,40 +232,47 @@ func RankAndRerank(
 	}
 
 	window := cfg.DiversityWindow
-	if window <= 1 {
-		for _, r := range regular {
-			result = append(result, r.post)
+	appendTier := func(tier []rankedCandidate) {
+		if len(tier) == 0 {
+			return
 		}
-		return result
-	}
-
-	used := make([]bool, len(regular))
-	emitted := make([]entity.Post, 0, len(regular))
-	for step := 0; step < len(regular); step++ {
-		pickedIdx := -1
-		fallbackIdx := -1
-		for i, cand := range regular {
-			if used[i] {
-				continue
+		if window <= 1 {
+			for _, r := range tier {
+				result = append(result, r.post)
 			}
-			if fallbackIdx == -1 {
-				fallbackIdx = i
+			return
+		}
+		used := make([]bool, len(tier))
+		emitted := make([]entity.Post, 0, len(tier))
+		for step := 0; step < len(tier); step++ {
+			pickedIdx := -1
+			fallbackIdx := -1
+			for i, cand := range tier {
+				if used[i] {
+					continue
+				}
+				if fallbackIdx == -1 {
+					fallbackIdx = i
+				}
+				if !conflictsWithWindow(emitted, cand.post, window-1) {
+					pickedIdx = i
+					break
+				}
 			}
-			if !conflictsWithWindow(emitted, cand.post, window-1) {
-				pickedIdx = i
+			if pickedIdx == -1 {
+				pickedIdx = fallbackIdx
+			}
+			if pickedIdx == -1 {
 				break
 			}
+			used[pickedIdx] = true
+			emitted = append(emitted, tier[pickedIdx].post)
 		}
-		if pickedIdx == -1 {
-			pickedIdx = fallbackIdx
-		}
-		if pickedIdx == -1 {
-			break
-		}
-		used[pickedIdx] = true
-		emitted = append(emitted, regular[pickedIdx].post)
+		result = append(result, emitted...)
 	}
-	result = append(result, emitted...)
+
+	appendTier(primary)
+	appendTier(secondary)
 	return result
 }
 
@@ -320,16 +343,19 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	}
 
 	candidateMap := make(map[int64]*rankedCandidate, chLimit*3)
-	upsert := func(post entity.Post, sim float64) {
+	upsert := func(post entity.Post, sim float64, primaryMatch bool) {
 		c, exists := candidateMap[post.ID]
 		if !exists {
 			aff := computeAffinity(post, gameSet, topicSet)
-			c = &rankedCandidate{post: post, similarity: sim, affinity: aff}
+			c = &rankedCandidate{post: post, similarity: sim, affinity: aff, primaryMatch: primaryMatch}
 			candidateMap[post.ID] = c
 			return
 		}
 		if sim > c.similarity {
 			c.similarity = sim
+		}
+		if primaryMatch {
+			c.primaryMatch = true
 		}
 	}
 
@@ -337,7 +363,7 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	if len(profile.Vector) > 0 {
 		if semItems, semErr := rs.RecallSemanticPosts(ctx, in.ViewerID, profile.Vector, filter, chLimit); semErr == nil {
 			for _, item := range semItems {
-				upsert(item.Post, item.Similarity)
+				upsert(item.Post, item.Similarity, item.PrimaryMatch)
 			}
 		}
 	}
@@ -345,8 +371,8 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	// Channel 2: Explicit game + topic affinity recall
 	if in.ViewerID > 0 || len(profile.GameIDs) > 0 || len(profile.Topics) > 0 {
 		if affItems, affErr := rs.RecallAffinityPosts(ctx, in.ViewerID, profile.GameIDs, profile.Topics, filter, chLimit); affErr == nil {
-			for _, p := range affItems {
-				upsert(p, 0)
+			for _, item := range affItems {
+				upsert(item.Post, 0, item.PrimaryMatch)
 			}
 		}
 	}
@@ -356,8 +382,8 @@ func (s *Service) recommendPosts(ctx context.Context, in ListPostsInput, limit i
 	if expErr != nil && len(candidateMap) == 0 {
 		return PostPage{}, expErr
 	}
-	for _, p := range exploreItems {
-		upsert(p, 0)
+	for _, item := range exploreItems {
+		upsert(item.Post, 0, item.PrimaryMatch)
 	}
 
 	candidates := make([]rankedCandidate, 0, len(candidateMap))

@@ -115,3 +115,86 @@ func TestFetchGameBundleMapsCatalogAndNormalizedKnowledgeDrafts(t *testing.T) {
 		t.Fatalf("expected patch version v1.0.12, got %q", bundle.Knowledge[1].PatchVersion)
 	}
 }
+
+func TestCleanMarkupSharedPathsRegression(t *testing.T) {
+	// Path 1 & 2: ShortDescription, AboutTheGame, parseRequirements, and Path 3: fetchPatchNoteDrafts + NormalizeDraft.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/appdetails", func(w http.ResponseWriter, r *http.Request) {
+		payload := map[string]any{
+			"457140": map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"type":                "game",
+					"name":                "缺氧",
+					"steam_appid":         457140,
+					"is_free":             false,
+					"short_description":   "按[T]查看气体分层，用[W][A][S][D]移动视角管理殖民地。",
+					"about_the_game":      "<p>在地下小行星建造基地。</p><p>阅读 [code of conduct] 并按[P]暂停规划管道。</p>",
+					"supported_languages": "简体中文<strong>*</strong>, 英语",
+					"header_image":        "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/457140/header.jpg",
+					"developers":          []string{"Klei Entertainment"},
+					"publishers":          []string{"Klei Entertainment"},
+					"pc_requirements":     map[string]string{"minimum": "<strong>最低配置:</strong><br><ul><li>内存: 4 GB RAM</li><li>快捷键提示: [T]</li></ul>"},
+					"mac_requirements":    []any{},
+					"platforms":           map[string]bool{"windows": true, "mac": true, "linux": true},
+					"price_overview":      map[string]any{"currency": "CNY", "initial": 5800, "final": 5800},
+					"genres":              []map[string]string{{"description": "模拟"}},
+					"categories":          []map[string]string{{"description": "单人"}},
+					"release_date":        map[string]any{"coming_soon": false, "date": "2019 年 7 月 30 日"},
+				},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	})
+	mux.HandleFunc("/ISteamNews/GetNewsForApp/v2/", func(w http.ResponseWriter, r *http.Request) {
+		body := `[p]本次更新优化了复制人寻路，并修复了温度覆盖层卡顿。[/p]` +
+			`[expand type=details]详细条目：` + strings.Repeat("修复了高压气库气体交换异常并提升热导计算精度，按[T]可即时核对温度分布。", 4) + `[/expand]` +
+			`[img]{STEAM_CLAN_IMAGE}/457140/banner.png[/img][url="https://forums.kleientertainment.com/"]官方论坛[/url]`
+		payload := map[string]any{
+			"appnews": map[string]any{
+				"appid": 457140,
+				"newsitems": []map[string]any{{
+					"gid":      "5001",
+					"title":    "Update v2.4.1 Patch Notes",
+					"url":      "https://store.steampowered.com/news/app/457140/view/5001",
+					"feedname": "steam_community_announcements",
+					"contents": body,
+					"date":     1734000000,
+				}},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	client := NewClient(ClientConfig{StoreBaseURL: srv.URL, APIBaseURL: srv.URL})
+	bundle, err := client.FetchGameBundle(context.Background(), RosterEntry{AppID: 457140, Slug: "oxygen-not-included"}, true, 1)
+	if err != nil {
+		t.Fatalf("FetchGameBundle: %v", err)
+	}
+	if !strings.Contains(bundle.Game.Summary, "[T]") || !strings.Contains(bundle.Game.Summary, "[W][A][S][D]") {
+		t.Fatalf("ShortDescription lost key prompts: %q", bundle.Game.Summary)
+	}
+	if !strings.Contains(bundle.Game.Description, "[code of conduct]") || !strings.Contains(bundle.Game.Description, "[P]") {
+		t.Fatalf("AboutTheGame lost natural brackets: %q", bundle.Game.Description)
+	}
+	if len(bundle.Knowledge) != 2 {
+		t.Fatalf("expected 2 knowledge drafts, got %d", len(bundle.Knowledge))
+	}
+	guide := bundle.Knowledge[0].ContentText
+	if !strings.Contains(guide, "内存: 4 GB RAM") || !strings.Contains(guide, "[T]") {
+		t.Fatalf("parseRequirements content broken:\n%s", guide)
+	}
+	patch := bundle.Knowledge[1].ContentText
+	if !strings.Contains(patch, "详细条目：") || !strings.Contains(patch, "[T]") ||
+		!strings.Contains(patch, "官方论坛 (https://forums.kleientertainment.com/)") ||
+		strings.Contains(patch, "STEAM_CLAN_IMAGE") || strings.Contains(patch, "[expand") {
+		t.Fatalf("fetchPatchNoteDrafts content broken:\n%s", patch)
+	}
+	for _, draft := range bundle.Knowledge {
+		if _, _, _, err := knowledgeentity.NormalizeDraft(draft); err != nil {
+			t.Fatalf("NormalizeDraft failed: %v", err)
+		}
+	}
+}

@@ -212,3 +212,188 @@ func TestPostNotFoundCodes(t *testing.T) {
 		}
 	}
 }
+
+type adminHTTPStore struct {
+	*httpStore
+	adminPosts  []entity.Post
+	updateCalls int
+	updateErr   error
+	repliesErr  error
+	lastFilter  community.AdminPostFilter
+	lastUpdate  entity.AdminPostUpdate
+}
+
+func (s *adminHTTPStore) Channels(context.Context, community.ChannelFilter) ([]entity.Channel, error) {
+	return []entity.Channel{}, nil
+}
+func (s *adminHTTPStore) Topics(context.Context, string, string, int) ([]entity.Topic, error) {
+	return []entity.Topic{}, nil
+}
+func (s *adminHTTPStore) Follow(context.Context, int64, string, bool) error { return nil }
+func (s *adminHTTPStore) SaveChannel(_ context.Context, _ int64, c entity.Channel) (entity.Channel, error) {
+	return c, nil
+}
+func (s *adminHTTPStore) SetPresets(context.Context, []string) error { return nil }
+func (s *adminHTTPStore) SetBookmark(context.Context, int64, int64, bool) (entity.BookmarkResult, error) {
+	return entity.BookmarkResult{}, nil
+}
+func (s *adminHTTPStore) SetPostFlags(context.Context, int64, entity.PostFlags) (entity.Post, error) {
+	return s.post, nil
+}
+func (s *adminHTTPStore) IncrementView(context.Context, int64, int64) error { return nil }
+func (s *adminHTTPStore) CreateReply(context.Context, int64, int64, int64, int64, int64, string) (entity.Comment, error) {
+	return entity.Comment{}, nil
+}
+func (s *adminHTTPStore) ListReplies(context.Context, int64, int64, community.Cursor, int) ([]entity.Comment, error) {
+	return nil, s.repliesErr
+}
+func (s *adminHTTPStore) AdminListPosts(_ context.Context, filter community.AdminPostFilter) ([]entity.Post, error) {
+	s.lastFilter = filter
+	return s.adminPosts, nil
+}
+func (s *adminHTTPStore) AdminUpdatePost(_ context.Context, id int64, update entity.AdminPostUpdate) (entity.Post, error) {
+	s.updateCalls++
+	s.lastUpdate = update
+	if s.updateErr != nil {
+		return entity.Post{}, s.updateErr
+	}
+	if id != s.post.ID {
+		return entity.Post{}, community.ErrNotFound
+	}
+	updated := s.post
+	updated.Title = update.Title
+	updated.Summary = update.Summary
+	updated.Topics = update.Topics
+	updated.ContentOrigin = update.Attribution.ContentOrigin
+	updated.SourceName = update.Attribution.SourceName
+	updated.SourceURL = update.Attribution.SourceURL
+	updated.SourcePublishedAt = update.Attribution.SourcePublishedAt
+	updated.Status = update.Status
+	s.post = updated
+	return updated, nil
+}
+
+func TestAdminCommunityGovernanceHTTP(t *testing.T) {
+	created := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	store := &adminHTTPStore{
+		httpStore: &httpStore{
+			post: entity.Post{
+				ID:            9,
+				Author:        entity.Author{ID: 7, Username: "demo_player_k", DisplayName: "老K游戏笔记"},
+				Title:         "旧标题",
+				Content:       "不可在后台改写的完整正文",
+				Status:        entity.StatusHidden,
+				ContentOrigin: entity.OriginOriginal,
+				IsPinned:      true,
+				IsFeatured:    true,
+				Reactions:     entity.ReactionSummary{Counts: map[entity.ReactionType]int64{}},
+				CreatedAt:     created,
+				UpdatedAt:     created,
+			},
+		},
+		repliesErr: community.ErrNotFound,
+	}
+	store.adminPosts = []entity.Post{store.post}
+
+	router := server.Default()
+	NewHTTP(community.NewService(store, httpCatalog{}), httpAuthenticator{}, "https://play.example").Register(router)
+
+	perform := func(method, path, who, origin, payload string) *ut.ResponseRecorder {
+		headers := []ut.Header{}
+		if who != "" {
+			headers = append(headers, ut.Header{Key: "Cookie", Value: httpauth.CookieName + "=" + who})
+		}
+		if origin != "" {
+			headers = append(headers, ut.Header{Key: "Origin", Value: origin})
+		}
+		var body *ut.Body
+		if payload != "" {
+			body = &ut.Body{Body: bytes.NewBufferString(payload), Len: -1}
+		}
+		return ut.PerformRequest(router.Engine, method, path, body, headers...)
+	}
+
+	assertNoStore := func(t *testing.T, resp *ut.ResponseRecorder, wantCode int, label string) {
+		t.Helper()
+		if resp.Code != wantCode {
+			t.Fatalf("%s: got status %d want %d body=%s", label, resp.Code, wantCode, resp.Body.String())
+		}
+		if cc := resp.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("%s: expected Cache-Control: no-store, got %q", label, cc)
+		}
+	}
+
+	// Auth, Origin, and Cache-Control: no-store across all admin routes and channels?view=manage.
+	assertNoStore(t, perform("GET", "/api/admin/community/posts", "", "", ""), 401, "guest admin list")
+	assertNoStore(t, perform("GET", "/api/admin/community/posts", "user", "", ""), 403, "user admin list")
+	assertNoStore(t, perform("GET", "/api/admin/community/posts/9", "", "", ""), 401, "guest admin get")
+	assertNoStore(t, perform("GET", "/api/admin/community/posts/9", "user", "", ""), 403, "user admin get")
+	assertNoStore(t, perform("PUT", "/api/admin/community/posts/9", "", "https://play.example", `{}`), 401, "guest admin update")
+	assertNoStore(t, perform("PUT", "/api/admin/community/posts/9", "user", "https://play.example", `{}`), 403, "user admin update")
+	assertNoStore(t, perform("PUT", "/api/admin/community/posts/9", "admin", "https://evil.example", `{}`), 403, "cross-origin admin update")
+	assertNoStore(t, perform("POST", "/api/admin/community/channels", "user", "https://play.example", `{"name":"测试"}`), 403, "user save channel")
+	assertNoStore(t, perform("PUT", "/api/admin/community/posts/9/flags", "user", "https://play.example", `{"isPinned":true}`), 403, "user post flags")
+	assertNoStore(t, perform("PUT", "/api/admin/community/comments/1/status", "user", "https://play.example", `{"status":"hidden"}`), 403, "user comment status")
+	assertNoStore(t, perform("GET", "/api/community/channels?view=manage", "", "", ""), 403, "guest manage channels")
+	assertNoStore(t, perform("GET", "/api/community/channels?view=manage", "user", "", ""), 403, "user manage channels")
+	assertNoStore(t, perform("GET", "/api/community/channels?view=manage", "admin", "", ""), 200, "admin manage channels")
+
+	// Admin list & get succeed with no-store and never serialize sourceRef or reviewNote.
+	listResp := perform("GET", "/api/admin/community/posts?status=hidden&q=%239", "admin", "", "")
+	assertNoStore(t, listResp, 200, "admin list")
+	if store.lastFilter.ExactID != 9 || store.lastFilter.Status != entity.StatusHidden {
+		t.Fatalf("unexpected filter: %+v", store.lastFilter)
+	}
+	if strings.Contains(listResp.Body.String(), "sourceRef") || strings.Contains(listResp.Body.String(), "reviewNote") {
+		t.Fatalf("response leaked internal fields: %s", listResp.Body.String())
+	}
+	getResp := perform("GET", "/api/admin/community/posts/9", "admin", "", "")
+	assertNoStore(t, getResp, 200, "admin get")
+	if !strings.Contains(getResp.Body.String(), "不可在后台改写的完整正文") {
+		t.Fatalf("admin get missing full read-only body: %s", getResp.Body.String())
+	}
+
+	// Reject disallowed unknown fields and invalid values with zero store writes.
+	badPayloads := []string{
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published","content":"hack"}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published","channelKeys":["game:1"]}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published","isPinned":false}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published","isFeatured":false}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published","reviewNote":"note"}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published","sourceRef":"ref"}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"repost","sourceName":"Steam","sourceUrl":"http://steamcommunity.com/app/1","status":"published"}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"repost","sourceName":"Steam","sourceUrl":"javascript:alert(1)","status":"published"}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"original","sourceName":"Steam","sourceUrl":"","status":"published"}`,
+		`{"title":"新标题","summary":"","topics":[],"contentOrigin":"repost","sourceName":"Steam","sourceUrl":"","sourcePublishedAt":"2024-99-99","status":"published"}`,
+		`{"title":"新标题","summary":"` + strings.Repeat("摘", 301) + `","topics":[],"contentOrigin":"original","sourceName":"","sourceUrl":"","status":"published"}`,
+	}
+	for i, payload := range badPayloads {
+		resp := perform("PUT", "/api/admin/community/posts/9", "admin", "https://play.example", payload)
+		assertNoStore(t, resp, 400, "bad payload")
+		if store.updateCalls != 0 {
+			t.Fatalf("bad payload #%d mutated store", i)
+		}
+	}
+
+	// Valid repost omitting optional sourceUrl and sourcePublishedAt succeeds and preserves untouched fields.
+	okPayload := `{"title":"精选拟题","summary":"清晰摘要","topics":["游戏评测"],"contentOrigin":"repost","sourceName":"Steam 玩家原评","sourceUrl":"","status":"published"}`
+	okResp := perform("PUT", "/api/admin/community/posts/9", "admin", "https://play.example", okPayload)
+	assertNoStore(t, okResp, 200, "valid admin update")
+	if store.post.Author.ID != 7 || !store.post.CreatedAt.Equal(created) || store.post.Content != "不可在后台改写的完整正文" || !store.post.IsPinned || !store.post.IsFeatured {
+		t.Fatalf("untouched fields mutated: %+v", store.post)
+	}
+	if strings.Contains(okResp.Body.String(), "sourceRef") || strings.Contains(okResp.Body.String(), "reviewNote") {
+		t.Fatalf("update response leaked internal fields: %s", okResp.Body.String())
+	}
+
+	// Missing / deleted post returns 404; deadline exceeded returns 504.
+	assertNoStore(t, perform("PUT", "/api/admin/community/posts/999", "admin", "https://play.example", okPayload), 404, "missing post")
+	store.updateErr = context.DeadlineExceeded
+	assertNoStore(t, perform("PUT", "/api/admin/community/posts/9", "admin", "https://play.example", okPayload), 504, "deadline exceeded")
+
+	// ListReplies on hidden post or hidden root returns HTTP 404.
+	repliesResp := perform("GET", "/api/community/posts/9/comments?rootId=10", "", "", "")
+	if repliesResp.Code != 404 {
+		t.Fatalf("expected 404 for hidden post L2 replies, got %d body=%s", repliesResp.Code, repliesResp.Body.String())
+	}
+}

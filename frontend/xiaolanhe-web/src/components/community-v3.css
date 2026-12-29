@@ -92,8 +92,14 @@
   gap: 5px;
   max-width: 100%;
   overflow-wrap: anywhere;
+  white-space: normal;
   border: 0;
   cursor: pointer;
+}
+.community-detail h1,
+.community-detail .community-content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .v3-pill .v3-icon,
 .v3-tools .v3-icon {
@@ -336,10 +342,8 @@
 }
 .v3-grid .xlh-author-name,
 .v3-grid .xlh-post-date {
-  white-space: nowrap;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .v3-grid .xlh-post-metrics {
   margin-left: auto;

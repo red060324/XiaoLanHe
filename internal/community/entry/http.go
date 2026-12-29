@@ -34,6 +34,13 @@ func NewHTTP(service *community.Service, authenticator httpauth.Authenticator, p
 	return &HTTP{service: service, auth: authenticator, origin: publicOrigin}
 }
 
+func noStoreMiddleware() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		c.Header("Cache-Control", "no-store")
+		c.Next(ctx)
+	}
+}
+
 func (h *HTTP) Register(router *server.Hertz) {
 	public := router.Group("/api/community", httpauth.Optional(h.auth))
 	public.GET("/channels", h.channels)
@@ -57,13 +64,18 @@ func (h *HTTP) Register(router *server.Hertz) {
 	write.PUT("/posts/:id/bookmark", h.addBookmark)
 	write.DELETE("/posts/:id/bookmark", h.removeBookmark)
 
-	admin := router.Group("/api/admin/community", httpauth.RequireOrigin(h.origin), httpauth.RequireRole(h.auth, auth.RoleAdmin))
-	admin.POST("/channels", h.saveChannel)
-	admin.PUT("/channels/:id", h.saveChannel)
-	admin.PUT("/topic-presets", h.setPresets)
-	admin.PUT("/posts/:id/status", h.moderatePost)
-	admin.PUT("/posts/:id/flags", h.setPostFlags)
-	admin.PUT("/comments/:id/status", h.moderateComment)
+	adminRead := router.Group("/api/admin/community", noStoreMiddleware(), httpauth.RequireRole(h.auth, auth.RoleAdmin))
+	adminRead.GET("/posts", h.adminListPosts)
+	adminRead.GET("/posts/:id", h.adminGetPost)
+
+	adminWrite := router.Group("/api/admin/community", noStoreMiddleware(), httpauth.RequireOrigin(h.origin), httpauth.RequireRole(h.auth, auth.RoleAdmin))
+	adminWrite.POST("/channels", h.saveChannel)
+	adminWrite.PUT("/channels/:id", h.saveChannel)
+	adminWrite.PUT("/topic-presets", h.setPresets)
+	adminWrite.PUT("/posts/:id", h.adminUpdatePost)
+	adminWrite.PUT("/posts/:id/status", h.moderatePost)
+	adminWrite.PUT("/posts/:id/flags", h.setPostFlags)
+	adminWrite.PUT("/comments/:id/status", h.moderateComment)
 }
 
 func (h *HTTP) listPosts(ctx context.Context, c *app.RequestContext) {
@@ -96,6 +108,63 @@ func (h *HTTP) listPosts(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	c.JSON(consts.StatusOK, communitypresenter.PresentPosts(page))
+}
+
+func (h *HTTP) adminListPosts(ctx context.Context, c *app.RequestContext) {
+	limit, err := communitypresenter.Limit(string(c.Query("limit")))
+	if err != nil {
+		h.writeError(ctx, c, "admin_list_posts", 0, err)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	page, err := h.service.AdminListPosts(ctx, principal, community.AdminListPostsInput{
+		Status:        string(c.Query("status")),
+		ContentOrigin: string(c.Query("origin")),
+		ChannelKey:    string(c.Query("channelKey")),
+		Query:         string(c.Query("q")),
+		Cursor:        string(c.Query("cursor")),
+		Limit:         limit,
+	})
+	if err != nil {
+		h.writeError(ctx, c, "admin_list_posts", 0, err)
+		return
+	}
+	c.JSON(consts.StatusOK, communitypresenter.PresentPosts(page))
+}
+
+func (h *HTTP) adminGetPost(ctx context.Context, c *app.RequestContext) {
+	id, err := communitypresenter.RequiredID(c.Param("id"))
+	if err != nil {
+		h.writeError(ctx, c, "admin_get_post", 0, err)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	post, err := h.service.AdminGetPost(ctx, principal, id)
+	if err != nil {
+		h.writeError(ctx, c, "admin_get_post", id, err)
+		return
+	}
+	c.JSON(consts.StatusOK, map[string]any{"post": communitypresenter.PresentPost(post)})
+}
+
+func (h *HTTP) adminUpdatePost(ctx context.Context, c *app.RequestContext) {
+	id, err := communitypresenter.RequiredID(c.Param("id"))
+	if err != nil {
+		h.writeError(ctx, c, "admin_update_post", 0, err)
+		return
+	}
+	var request communitypresenter.AdminPostUpdateRequest
+	if err := httpx.DecodeJSON(c.Request.Body(), maxCommunityBody, &request); err != nil {
+		h.writeError(ctx, c, "admin_update_post", id, community.ErrInvalidInput)
+		return
+	}
+	principal, _ := httpauth.Principal(c)
+	post, err := h.service.AdminUpdatePost(ctx, principal, id, request.Update())
+	if err != nil {
+		h.writeError(ctx, c, "admin_update_post", id, err)
+		return
+	}
+	c.JSON(consts.StatusOK, map[string]any{"post": communitypresenter.PresentPost(post)})
 }
 
 func (h *HTTP) getPost(ctx context.Context, c *app.RequestContext) {
@@ -412,13 +481,17 @@ func (h *HTTP) writeError(ctx context.Context, c *app.RequestContext, operation 
 }
 
 func (h *HTTP) channels(ctx context.Context, c *app.RequestContext) {
+	view := c.Query("view")
+	if strings.EqualFold(strings.TrimSpace(view), "manage") {
+		c.Header("Cache-Control", "no-store")
+	}
 	p, _ := httpauth.Principal(c)
 	limit, err := communitypresenter.Limit(c.Query("limit"))
 	if err != nil {
 		h.writeError(ctx, c, "channels", 0, err)
 		return
 	}
-	page, err := h.service.Channels(ctx, p, c.Query("view"), c.Query("query"), c.Query("cursor"), limit)
+	page, err := h.service.Channels(ctx, p, view, c.Query("query"), c.Query("cursor"), limit)
 	if err != nil {
 		h.writeError(ctx, c, "channels", 0, err)
 		return
