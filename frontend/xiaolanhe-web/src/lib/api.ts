@@ -336,20 +336,41 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return response;
 }
 
+type AdmissionReason = 'minute' | 'day' | 'concurrency' | 'capacity';
+
+export class ChatAdmissionError extends APIError {
+  constructor(status: number, code: string, readonly reason?: AdmissionReason, readonly retryAfter?: number) {
+    let message = '暂时无法提问，请稍后重试';
+    if (retryAfter !== undefined) {
+      if (status === 503) message = '服务暂时不可用，请稍后重试';
+      else if (reason === 'minute') message = `提问太快，请在 ${retryAfter} 秒后重试`;
+      else if (reason === 'day') message = '今天的提问次数已用完，北京时间零点恢复';
+      else if (reason === 'concurrency') message = '正在处理其他请求，请稍后再试';
+      else if (reason === 'capacity') message = `服务繁忙，请在 ${retryAfter} 秒后重试`;
+    }
+    super(status, message, code);
+  }
+}
+
 async function responseError(response: Response, fallback: string): Promise<APIError> {
   const text = await response.text();
   try {
     const body = JSON.parse(text);
-    const { message, code } = body?.error ?? {};
+    const { message, code, fields } = body?.error ?? {};
+    if ((response.status === 429 && code === 'ai_rate_limited') ||
+        (response.status === 503 && code === 'ai_quota_unavailable')) {
+      const raw = response.headers.get('Retry-After') ?? '';
+      const delay = /^\d+$/.test(raw) ? Number(raw) : 0;
+      const reason = fields?.reason;
+      return new ChatAdmissionError(response.status, code,
+        ['minute', 'day', 'concurrency', 'capacity'].includes(reason) ? reason : undefined,
+        delay >= 1 && delay <= 86400 ? delay : undefined);
+    }
     return new APIError(response.status, typeof message === 'string' ? message : fallback,
       typeof code === 'string' ? code : undefined);
   } catch {
     return new APIError(response.status, text || fallback);
   }
-}
-
-async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
-  return (await responseError(response, fallback)).message;
 }
 
 export async function getMe(): Promise<User | null> {
@@ -863,7 +884,7 @@ export async function sendChatMessage(payload: ChatMessageRequest): Promise<Chat
   });
 
   if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, `Request failed with status ${response.status}`));
+    throw await responseError(response, `Request failed with status ${response.status}`);
   }
 
   return response.json() as Promise<ChatMessageResponse>;
@@ -887,7 +908,7 @@ export async function streamChatMessage(
   });
 
   if (!response.ok) {
-    throw new Error(await responseErrorMessage(response, `Stream request failed with status ${response.status}`));
+    throw await responseError(response, `Stream request failed with status ${response.status}`);
   }
   if (!response.body) {
     throw new Error('assistant stream returned no content');
@@ -1097,8 +1118,67 @@ export type AdminObservabilityRouteStat = {
   p95LatencyMs: number;
 };
 
+export type UsageTokens = {
+  input: string;
+  cached: string;
+  output: string;
+  reasoning: string;
+  total: string;
+};
+
+export type UsageSummary = {
+  attempts: number;
+  inFlight: number;
+  finished: number;
+  failed: number;
+  validUsage: number;
+  estimatedCalls: number;
+  missingUsage: number;
+  missingPrice: number;
+  tokens: UsageTokens | null;
+  pricedTokens: UsageTokens | null;
+  costNanoCny: string | null;
+  overflow: boolean;
+};
+
+type AdmissionGroup = {
+  allowed: number;
+  minute: number;
+  day: number;
+  concurrency: number;
+  capacity: number;
+  unavailable: number;
+};
+
+export type AIUsage = {
+  since: string;
+  priceBasis: {
+    version: string;
+    asOf: string;
+    model: string;
+    region: string;
+    inputNanoCny: number;
+    cachedNanoCny: number;
+    outputNanoCny: number;
+    answerSupported: boolean;
+    structuredSupported: boolean;
+  };
+  total: UsageSummary;
+  sources: Record<'chat' | 'title' | 'live_eval' | 'other', UsageSummary>;
+  replySavings: {
+    hits: number;
+    estimatedHits: number;
+    unknownHits: number;
+    pricedTokens: UsageTokens | null;
+    savedNanoCny: string | null;
+    overflow: boolean;
+  };
+  admission: { enabled: boolean } & Record<'chat' | 'title' | 'search', AdmissionGroup>;
+};
+
 export type AdminObservabilityOverview = {
   generatedAt: string;
+  aiUsage?: AIUsage;
   dependencies: AdminObservabilityDependency[];
   http: {
     totalRequests: number;
@@ -1128,6 +1208,10 @@ export type AdminObservabilityOverview = {
     timeouts: number;
   };
   lightrag: {
+    searchCacheHit?: number;
+    searchCacheMiss?: number;
+    searchCacheBypass?: number;
+    searchCacheError?: number;
     totalRequests: number;
     errorRequests: number;
     queriesTotal: number;
@@ -1138,6 +1222,10 @@ export type AdminObservabilityOverview = {
     documents: Record<string, number>;
   };
   assistant: {
+    replyCacheHit?: number;
+    replyCacheMiss?: number;
+    replyCacheBypass?: number;
+    replyCacheError?: number;
     totalRuns: number;
     errorRuns: number;
     ttftP50Ms: number;

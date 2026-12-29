@@ -19,7 +19,9 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/assistant/skill"
 	catalogentity "github.com/red060324/XiaoLanHe/internal/catalog/entity"
 	catalog "github.com/red060324/XiaoLanHe/internal/catalog/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
@@ -218,7 +220,11 @@ func (a *UnifiedAssistant) writeReplyCache(ctx context.Context, plan replyCacheP
 	if !plan.eligible || a.replyCache == nil || !a.replyCacheCfg.Enabled || plan.key == "" || plan.ttl <= 0 {
 		return
 	}
-	encoded, ok := encodeReplyCachePayload(text, model, plan.route, plan.tier, citations, a.replyCacheCfg.MaxPayloadBytes)
+	original, write := plan.collector.ForCache()
+	if !write {
+		return
+	}
+	encoded, ok := encodeReplyCachePayload(text, model, plan.route, plan.tier, citations, a.replyCacheCfg.MaxPayloadBytes, original)
 	if !ok {
 		return
 	}
@@ -566,7 +572,9 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 						}
 					} else if hit {
 						if payload, ok := decodeReplyCachePayload(raw); ok {
-							RecordCacheOperationWithMetrics(runCtx, a.metrics, "assistant_reply", "hit")
+							if !IsTelemetrySuppressed(runCtx) {
+								resolveMetricsRegistry(a.metrics).RecordReplyHit(payload.original())
+							}
 							return preparedRun{
 								runCtx:    runCtx,
 								cancel:    cancel,
@@ -587,6 +595,12 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 				}
 			}
 		}
+	}
+
+	var collector *aiusage.Collector
+	if preFlightCacheKey != "" {
+		collector = &aiusage.Collector{}
+		runCtx = telemetry.WithReplyCollector(runCtx, collector)
 	}
 
 	// Tier 4: Explicit bounded multi-round Deep Search loop.
@@ -747,11 +761,12 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 		var plan replyCachePlan
 		if preFlightCacheKey != "" && len(normReasons) == 0 && decision.SkillID != "guardrail_refusal" {
 			plan = replyCachePlan{
-				key:      preFlightCacheKey,
-				eligible: true,
-				ttl:      a.replyCacheCfg.TTL,
-				route:    string(request.Route),
-				tier:     string(decision.Tier),
+				collector: collector,
+				key:       preFlightCacheKey,
+				eligible:  true,
+				ttl:       a.replyCacheCfg.TTL,
+				route:     string(request.Route),
+				tier:      string(decision.Tier),
 			}
 		}
 		return preparedRun{
@@ -1148,11 +1163,12 @@ func (a *UnifiedAssistant) prepare(parent context.Context, input legacy.Assistan
 			ttl = a.replyCacheCfg.WebTTL
 		}
 		plan = replyCachePlan{
-			key:      preFlightCacheKey,
-			eligible: true,
-			ttl:      ttl,
-			route:    string(request.Route),
-			tier:     string(decision.Tier),
+			collector: collector,
+			key:       preFlightCacheKey,
+			eligible:  true,
+			ttl:       ttl,
+			route:     string(request.Route),
+			tier:      string(decision.Tier),
 		}
 	}
 

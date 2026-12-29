@@ -51,9 +51,16 @@ Start with these modules only when their product behavior exists:
 - `order`: carts, orders, payment state, coupon redemption
 - `knowledge`: Graphiti + PostgreSQL truth-store ingestion, hybrid retrieval, temporal graph exploration, evidence and citations
 - `assistant`: conversation lifecycle, nodes, Agent runtime and read-only tools
+- `aiquota`: admission for public chat, title and search handlers, with bounded in-flight slots and pseudonymous daily counters in PostgreSQL
 - `adminops`: PostgreSQL-backed admin operations overview and assistant degradation metrics
-- `adminobs`: in-process bounded observability snapshots, redacted logs, and local trace waterfall queries
+- `adminobs`: in-process bounded observability snapshots, AI usage and cache estimates, redacted logs, and local trace waterfall queries
 - `admineval`: admin-only evaluation workbench (offline deterministic replay, online badcase pool & promotion, bounded live 3-in-1 diagnostics, optional LLM-as-a-Judge, PostgreSQL persistence and run diffing)
+
+The public HTTP handlers share one `aiquota` service. Internal retrieval and
+evaluation calls do not re-enter it. Model adapters record numeric usage in
+`internal/platform/metrics` using value types from `internal/platform/aiusage`.
+The assistant may attach validated usage totals to a cached reply. Only the
+administrator overview exposes aggregate price estimates.
 
 Do not split a module into a service until it needs independent scaling,
 isolation, availability, or ownership.

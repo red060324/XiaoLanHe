@@ -122,6 +122,7 @@ type BufferSummaryDTO struct {
 }
 
 type OverviewResponse struct {
+	AIUsage      *AIUsageDTO           `json:"aiUsage,omitempty"`
 	GeneratedAt  string                `json:"generatedAt"`
 	Dependencies []DependencyHealthDTO `json:"dependencies"`
 	HTTP         HTTPSummaryDTO        `json:"http"`
@@ -228,6 +229,7 @@ func PresentOverview(in entity.Overview) OverviewResponse {
 		docs = map[string]int{}
 	}
 	return OverviewResponse{
+		AIUsage:      presentUsage(in.AIUsage),
 		GeneratedAt:  in.GeneratedAt.UTC().Format(time.RFC3339),
 		Dependencies: deps,
 		HTTP: HTTPSummaryDTO{

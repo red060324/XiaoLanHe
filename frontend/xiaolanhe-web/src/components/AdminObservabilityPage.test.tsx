@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatNanoCny } from './AIUsagePanel';
 import AdminGate from './AdminGate';
 import AdminObservabilityPage from './AdminObservabilityPage';
 import AdminWorkspace from './AdminWorkspace';
@@ -194,6 +195,112 @@ describe('AdminObservabilityPage 系统观测三件套', () => {
     vi.unstubAllGlobals();
   });
 
+  function pricedOverview(cached: string, nano: string): AdminObservabilityOverview {
+    const pricedTokens = { input: '1000', cached, output: '100', reasoning: '40', total: '1100' };
+    const total = {
+      attempts: 3, finished: 2, failed: 1, inFlight: 1, validUsage: 2, estimatedCalls: 1, missingPrice: 0, missingUsage: 0,
+      tokens: { ...pricedTokens, input: '2000', cached: '500', output: '200', reasoning: '80', total: '2200' },
+      pricedTokens, costNanoCny: nano, overflow: false
+    };
+    const empty = {
+      attempts: 0, finished: 0, failed: 0, inFlight: 0, validUsage: 0, estimatedCalls: 0, missingPrice: 0, missingUsage: 0,
+      tokens: null, pricedTokens: null, costNanoCny: null, overflow: false
+    };
+    const group = { allowed: 0, minute: 0, day: 0, concurrency: 0, capacity: 0, unavailable: 0 };
+    return {
+      ...sampleOverview,
+      assistant: { ...sampleOverview.assistant, replyCacheHit: 2, replyCacheMiss: 3, replyCacheBypass: 7, replyCacheError: 4 },
+      lightrag: { ...sampleOverview.lightrag, searchCacheHit: 3, searchCacheMiss: 1, searchCacheBypass: 0, searchCacheError: 0 },
+      aiUsage: {
+        since: '2026-12-29T00:00:00Z', total,
+        priceBasis: { version: 'v1', asOf: '2026-12-29', model: 'qwen3.8-flash', region: '北京',
+          inputNanoCny: 800, cachedNanoCny: 100, outputNanoCny: 2700, answerSupported: true, structuredSupported: false },
+        sources: { chat: total, title: empty, other: empty, live_eval: empty },
+        replySavings: { hits: 2, estimatedHits: 1, unknownHits: 1, savedNanoCny: '930000',
+          pricedTokens: { ...pricedTokens, cached: '200' }, overflow: false },
+        admission: { enabled: true, chat: { ...group, allowed: 3, minute: 7 }, title: group, search: group }
+      }
+    };
+  }
+
+  it('按整数格式化人民币金额，区分小额、零和未知', () => {
+    expect(formatNanoCny(null)).toBe('—');
+    expect(formatNanoCny('NaN')).toBe('—');
+    expect(formatNanoCny('0')).toBe('¥0.000000');
+    expect(formatNanoCny('100')).toBe('< ¥0.000001');
+    expect(formatNanoCny('1500')).toBe('¥0.000002');
+    expect(formatNanoCny('18446744073709551615')).toBe('¥18446744073.709552');
+  });
+
+  it('分开已估与全部用量、两层命中和节省，刷新后可复算未舍入金额', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(pricedOverview('0', '1070000')))
+      .mockResolvedValueOnce(jsonResponse(pricedOverview('500', '720000')));
+    render(<AdminObservabilityPage />);
+    const block = await screen.findByRole('region', { name: 'AI 用量与预估费用' });
+    expect(block).toHaveTextContent('本次启动以来');
+    expect(block).toHaveTextContent('¥0.001070');
+    expect(block).toHaveTextContent('¥0.000930');
+    expect(block).toHaveTextContent('40%');
+    expect(block).toHaveTextContent('75%');
+    expect(block).toHaveTextContent('2 / 5');
+    expect(block).toHaveTextContent('3 / 4');
+    expect(block).toHaveTextContent('1 / 2');
+    expect(block).toHaveTextContent('2026-12-29');
+    expect(block).toHaveTextContent('未定价');
+    const toggle = within(block).getByText('计价明细');
+    fireEvent.click(toggle);
+    const details = toggle.closest('details')!;
+    expect(details).toHaveAttribute('open');
+    expect(details).toHaveTextContent('1070000');
+    expect(details).toHaveTextContent('930000');
+    expect(details).toHaveTextContent('2700');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(block).toHaveTextContent('¥0.000720'));
+    expect(details).toHaveTextContent('720000');
+    expect(details).toHaveTextContent('500');
+    expect(details).not.toHaveTextContent('1070000');
+  });
+
+  it('旧版保留计数，零分母、无价格和溢出均不虚报，失败清空并支持重试', async () => {
+    const unavailable = pricedOverview('0', '1070000');
+    const usage = unavailable.aiUsage!;
+    usage.total.overflow = true;
+    usage.admission.enabled = false;
+    usage.replySavings = { estimatedHits: 0, hits: 0, unknownHits: 0, pricedTokens: null, savedNanoCny: null, overflow: false };
+    unavailable.assistant.replyCacheHit = unavailable.assistant.replyCacheMiss = 0;
+    fetchMock.mockResolvedValueOnce(jsonResponse(sampleOverview))
+      .mockResolvedValueOnce(jsonResponse(unavailable))
+      .mockResolvedValueOnce(jsonResponse({ error: { message: 'unavailable' } }, 503))
+      .mockResolvedValueOnce(jsonResponse(pricedOverview('0', '1070000')));
+    render(<AdminObservabilityPage />);
+    const block = await screen.findByRole('region', { name: 'AI 用量与预估费用' });
+    expect(block).toHaveTextContent('暂不可用');
+    expect(block).toHaveTextContent('14');
+    expect(block).toHaveTextContent('1800');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(block).toHaveTextContent('未启用'));
+    expect(block).toHaveTextContent('—');
+    expect(block).not.toHaveTextContent('¥0.000000');
+    expect(block).not.toHaveTextContent('NaN');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
+    expect(block).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'AI 用量与预估费用' })).toHaveTextContent('¥0.001070'));
+  });
+
+  it('切换身份后旧请求晚到不会重建旧费用', async () => {
+    let late!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { late = resolve; }))
+      .mockResolvedValueOnce(jsonResponse(sampleOverview));
+    const { rerender } = render(<AdminObservabilityPage key="first" />);
+    rerender(<AdminObservabilityPage key="second" />);
+    const block = await screen.findByRole('region', { name: 'AI 用量与预估费用' });
+    await act(async () => late(jsonResponse(pricedOverview('0', '1070000'))));
+    expect(block).toHaveTextContent('暂不可用');
+    expect(block).not.toHaveTextContent('¥0.001070');
+  });
+
   it('非观测子页不触发任何 /api/admin/observability/* 请求', () => {
     render(
       <AdminWorkspace
@@ -218,8 +325,8 @@ describe('AdminObservabilityPage 系统观测三件套', () => {
 
     render(<AdminObservabilityPage />);
 
-    expect(await screen.findByText('进程内实时缓冲 · 重启清空 · 已集中脱敏')).toBeTruthy();
-    expect(screen.getByText('外部 OTLP：未开启')).toBeTruthy();
+    expect(await screen.findByText('外部 OTLP：未开启')).toBeTruthy();
+    expect(screen.getByText('进程内实时缓冲 · 重启清空 · 已集中脱敏')).toBeTruthy();
     expect(screen.getByText('PostgreSQL')).toBeTruthy();
     expect(screen.getByText('错误分类：deadline')).toBeTruthy();
     expect(screen.getByText('HTTP 请求')).toBeTruthy();

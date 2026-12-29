@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { ChatAdmissionError } from './lib/api';
 
 const api = vi.hoisted(() => ({
   listChannels:vi.fn().mockResolvedValue({items:[]}),
@@ -69,7 +70,7 @@ const api = vi.hoisted(() => ({
   })
 }));
 
-vi.mock('./lib/api', () => api);
+vi.mock('./lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('./lib/api')>(), ...api }));
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -289,6 +290,80 @@ describe('App', () => {
     await waitFor(() => expect(signal.aborted).toBe(true));
     await waitFor(() => expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
+  });
+
+
+  it.each(['在侧边助手提问', '向游戏助手提问'])('restores rejected question, retries once, preserves history in %s', async (name) => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: name.startsWith('在') ? '打开游戏助手' : '游戏助手' }));
+    const field = screen.getByRole('textbox', { name });
+    api.streamChatMessage.mockRejectedValueOnce(new ChatAdmissionError(429, 'ai_rate_limited', 'minute', 4));
+    fireEvent.change(field, { target: { value: '  保存进度  ' } });
+    const send = screen.getByRole('button', { name: '发送' });
+    send.focus();
+    fireEvent.click(send);
+    expect(await screen.findByRole('alert')).toHaveTextContent('提问太快，请在 4 秒后重试');
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue('  保存进度  ');
+    expect(screen.queryByText('生成失败，请重试。')).toBeNull();
+    expect(api.streamChatMessage).toHaveBeenCalledOnce();
+    expect(api.generateChatTitle).not.toHaveBeenCalled();
+    api.streamChatMessage.mockImplementationOnce(async (_, onChunk) => {
+      onChunk('已成功回答');
+      return { conversationId: 'existing' };
+    });
+    api.generateChatTitle.mockRejectedValueOnce(new ChatAdmissionError(429, 'ai_rate_limited', 'day', 70));
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(api.generateChatTitle).toHaveBeenCalledOnce());
+    expect(api.streamChatMessage).toHaveBeenCalledTimes(2);
+    expect(api.streamChatMessage.mock.calls[1][0]).toEqual(api.streamChatMessage.mock.calls[0][0]);
+    expect(screen.queryByRole('alert')).toBeNull();
+    api.streamChatMessage.mockRejectedValueOnce(new ChatAdmissionError(503, 'ai_quota_unavailable', undefined, 1));
+    fireEvent.change(field, { target: { value: '让我追问' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('服务暂时不可用');
+    expect(field).toHaveValue('让我追问');
+    expect(api.streamChatMessage.mock.calls[2][0]).toMatchObject({ sessionId: 'existing' });
+    expect(await screen.findByText('已成功回答')).toBeVisible();
+    expect(screen.queryByText('让我追问', { selector: 'p' })).toBeNull();
+    expect(api.generateChatTitle).toHaveBeenCalledOnce();
+  });
+
+  it('keeps typed text and a manual rename when admission fails, ignores stale failures', async () => {
+    renderAssistant();
+    const field = screen.getByLabelText('向游戏助手提问');
+    const refused = new ChatAdmissionError(429, 'ai_rate_limited', 'concurrency', 1);
+    let reject!: (error: Error) => void;
+    const pending = () => new Promise((_, fail) => { reject = fail; });
+    api.streamChatMessage.mockImplementationOnce(pending);
+    fireEvent.change(field, { target: { value: '保存进度' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: /重命名 保存进度/ }));
+    const name = screen.getByRole('textbox', { name: '重命名对话' });
+    fireEvent.change(name, { target: { value: '我的新标题' } });
+    fireEvent.submit(name.closest('form')!);
+    fireEvent.change(field, { target: { value: '新输入' } });
+    await act(async () => reject(refused));
+    expect(screen.getByText('我的新标题')).toBeVisible();
+    expect(field).toHaveValue('新输入');
+    api.streamChatMessage.mockImplementationOnce(pending);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: '新建对话' }));
+    fireEvent.change(field, { target: { value: '新会话' } });
+    await act(async () => reject(refused));
+    expect(field).toHaveValue('新会话');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('prefers an unsent draft when a drawer suggestion is refused', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '打开游戏助手' }));
+    const field = screen.getByLabelText('在侧边助手提问');
+    fireEvent.change(field, { target: { value: '已有的文字' } });
+    api.streamChatMessage.mockRejectedValueOnce(new ChatAdmissionError(429, 'ai_rate_limited', 'capacity', 7));
+    fireEvent.click(screen.getByRole('button', { name: /Apex/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('服务繁忙，请在 7 秒后重试');
+    expect(field).toHaveValue('已有的文字');
   });
 
   it('shows a failure message when the stream fails before replying', async () => {

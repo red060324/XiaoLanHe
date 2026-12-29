@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, lazy, Suspense, useEffect, useRef } from 'react';
+import { FormEvent, KeyboardEvent, type Ref, lazy, Suspense, useEffect, useRef } from 'react';
 import type { ChatFeedbackRating, ChatFeedbackReason } from '../lib/api';
 import type { ConversationRecord } from '../lib/conversationStore';
 import { IconClose, IconMaximize, IconPlus, IconSparkles } from './ui/primitives';
@@ -15,6 +15,7 @@ type Props = {
   open: boolean;
   conversation: ConversationRecord | undefined;
   input: string;
+  inputRef: Ref<HTMLTextAreaElement>;
   deepSearch: boolean;
   loading: boolean;
   error: string | null;
@@ -33,6 +34,7 @@ type Props = {
 export default function AssistantDrawer({
   open,
   conversation,
+  inputRef,
   input,
   deepSearch,
   loading,
@@ -49,7 +51,6 @@ export default function AssistantDrawer({
   onFeedback
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messages = conversation?.messages ?? [];
   const lastContent = messages[messages.length - 1]?.content ?? '';
 

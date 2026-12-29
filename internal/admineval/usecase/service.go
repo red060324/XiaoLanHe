@@ -15,6 +15,7 @@ import (
 
 	"github.com/red060324/XiaoLanHe/internal/admineval/entity"
 	knowledgeentity "github.com/red060324/XiaoLanHe/internal/knowledge/entity"
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
@@ -384,6 +385,7 @@ type LiveRunRequest struct {
 }
 
 func (s *Service) RunLive(ctx context.Context, actorID int64, req LiveRunRequest) (entity.EvalRun, error) {
+	ctx = telemetry.WithAISource(ctx, aiusage.LiveEval)
 	if s == nil || s.store == nil {
 		return entity.EvalRun{}, entity.ErrUnavailable
 	}

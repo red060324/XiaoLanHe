@@ -16,6 +16,7 @@ import {
   type AdminObservabilityTraceStatus,
 } from '../lib/api';
 import './AdminObservabilityPage.css';
+import AIUsagePanel from './AIUsagePanel';
 
 type ObsTab = 'overview' | 'logs' | 'traces';
 
@@ -160,6 +161,7 @@ export default function AdminObservabilityPage() {
       })
       .catch((err: unknown) => {
         if (seq !== overviewSeqRef.current || controller.signal.aborted || isAbortError(err)) return;
+        setOverview(null);
         setOverviewError(err instanceof Error && err.message ? err.message : '技术指标加载失败，请重试');
         setOverviewLoading(false);
       });
@@ -462,6 +464,8 @@ export default function AdminObservabilityPage() {
                   ))}
                 </div>
               </div>
+
+              <AIUsagePanel overview={overview} since={formatBeijingTime(overview.aiUsage?.since ?? '')} />
 
               <div className="xlh-obs-block">
                 <div className="xlh-obs-block-head">

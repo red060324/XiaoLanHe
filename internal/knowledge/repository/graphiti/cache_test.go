@@ -344,7 +344,15 @@ func TestGraphitiSingleflightLeaderCancelWaiterCancelAndConcurrentBypass(t *test
 			results[idx] = outcome{r, e}
 		}()
 	}
-	time.Sleep(40 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for reg.Snapshot().LightRAG.SearchCacheMiss < 5 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s := reg.Snapshot(); s.LightRAG.SearchCacheMiss != 5 || s.AIUsage.Total.Attempts != 0 || sidecarCalls.Load() != 1 {
+		close(releaseCh)
+		wg.Wait()
+		t.Fatalf("five misses must share one sidecar request and incur no chat attempts: %+v", s.LightRAG)
+	}
 
 	// Concurrent BypassCache=true MUST penetrate active singleflight and trigger sidecar call #2 without writing cache.
 	bypassRes, bypassErr := client.Search(context.Background(), entity.SearchInput{Query: "并发单飞问题", GameCode: "demo", Limit: 5, BypassCache: true})
