@@ -10,7 +10,7 @@
 |E4|T4|DONE|3|AC4、AC5 保留 V1 缓存键，限制失败写入，回复与知识检索分开统计。见 V9–V11。|
 |E5|T5|DONE|3|AC2、AC5 扩展管理员概览和现有聊天入口。见 V12–V14。|
 |E6|T6|DONE|3|AC6 三篇原稿在隔离环境逐篇校验。见 V15、V16，真实试发另批。|
-|E7|T7|IN_PROGRESS|0|已完成配置、命令装配和镜像回退，正在核对全仓验证及 PR 差异。|
+|E7|T7|DONE|3|AC7 装配、隔离回退、全仓和远端检查通过，见 V17–V19。生产验证另列 T8。|
 |E8|T8|TODO|0|生产需另批|
 |E9|T9|TODO|0|运营试发观察需另批|
 |E10|V1|PASS|7|`TestClientAddress`、`TestIdentityWindowAndLimits`、`TestQuotaRejectionBeforeSideEffects` 及 7 组 TCP 对端用例。轮换身份、会话和请求号，失效凭证按游客处理。认证异常不预扣，重复或列表式转发头退回对端。|
@@ -31,7 +31,7 @@
 |E25|V16|PASS|5|五组脱敏反馈夹具核对去重、排除运营、零反馈、未观测、缺页。四个停发条件全部阻断。|
 |E26|V17|PASS|3|隔离 Compose 配置和新旧镜像完成 007 到 008、重复启动、关闭及旧版回退，三种非法配置安全失败。|
 |E27|V18|PASS|14|专项 14 包 45 个顶层、含子项 88 项和另 15 项真实中间件测试零跳过。`make eval`、`make verify`、`make ci`、`make pr-check`、前端和镜像构建通过。内存、开销和异常复跑见下。|
-|E28|V19|IN_PROGRESS|0|已核对 63 个路径和基线 `610a5ae`。最终评审摘要未变，等待 GitHub Actions 及远端差异确认。|
+|E28|V19|PASS|1|[PR #41](https://github.com/red060324/XiaoLanHe/pull/41) 的功能提交 `a13364f5` 通过 [GitHub Actions 52454939780](https://github.com/red060324/XiaoLanHe/actions/runs/52454939780)，63 个文件与本地逐项匹配，尚未合并。|
 |E29|V20|TODO|0|生产需另批|
 |E30|V21|TODO|0|生产需另批|
 |E31|V22|TODO|0|运营试发观察需另批|
@@ -114,10 +114,16 @@
 |存储与契约|[AC1](plan.md#ac1-公网使用规则)、[AC2](plan.md#ac2-准入时序与可恢复失败) 和 [AC5](plan.md#ac5-管理端展示) 描述新增表、429/503 和可选概览对象。无额外数据库服务或新接口|
 |架构与只读边界|`ARCHITECTURE.md` 补充业务模块。保持现有工具、模型及超时预算，未新增下单、改帖或付费工具，未扩充知识库|
 |隔离及敏感数据|本机应用、假服务、PG 和两个 Redis 实例、升级回退容器已停止。专用 Colima 实例及数据已删除，Docker 默认上下文保持不变。测试密钥、截图、账号及数据库内容不入仓|
-|验收范围|T1–T6、V1–V18 已通过，T7 待 PR 检查和最终核对，T8、T9 另批|
+|验收范围|T1–T7 全部完成，V1–V19 全部通过，可提交合并审批。T8 和 T9 另批|
 |未运行|未接生产环境或付费提供方，未执行真实社区发布、全量 live 评测、RocketMQ 秒杀及全站压测|
 
 `make agent-check`、`make spec-check`、`make spec-review-check STAGE=final`、`make spec-diff`、`make spec-drift BASE_REF=origin/master`、暂存检查及 `git diff --check` 通过。按所属模块逐项核对 63 个文件，规格关联唯一，摘要一致，未发现临时文件或敏感凭据。
+
+### PR 与合并前结论
+
+[PR #41](https://github.com/red060324/XiaoLanHe/pull/41) 基于 `610a5ae4b186ff7e52ce4db76c7d07ad8d648eeb`。远端功能提交 [`a13364f5`](https://github.com/red060324/XiaoLanHe/commit/a13364f5c4ea2eacfb3fbaead39254cccbfe74f5) 与工作区一致，63 个文件无缺漏。[Run 52454939780](https://github.com/red060324/XiaoLanHe/actions/runs/52454939780) 的 `Repository checks` 通过，构建推送和 ECS 更新按 PR 规则跳过。追加的交付记录只修改本报告及规格状态，合并仍需最终提交检查通过和明确批准。
+
+功能提交后再跑 `go test -race -count=5 -json`，覆盖并发释放、回执取消、用量终态、取消后 EOF、适配器实链路、提前关闭和命中并发快照，7 个顶层各 5 次全部通过，零跳过。临时测试配置、浏览器产物、二进制及夹具已清除。
 
 ### 发布与风险
 
