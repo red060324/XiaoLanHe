@@ -11,7 +11,7 @@
 |E5|T5|DONE|3|AC2、AC5 扩展管理员概览和现有聊天入口。见 V12–V14。|
 |E6|T6|DONE|3|AC6 三篇原稿在隔离环境逐篇校验。见 V15、V16，真实试发另批。|
 |E7|T7|DONE|3|AC7 装配、隔离回退、全仓和远端检查通过，见 V17–V19。生产验证另列 T8。|
-|E8|T8|BLOCKED|1|应用已发布、已启用配额，V21 通过。V20 的管理员登录后读数待补。|
+|E8|T8|DONE|2|V20、V21 均通过。应用已发布，配额已启用，生产后台的人工核验结果与受控请求记录一致。|
 |E9|T9|TODO|0|运营试发观察需另批|
 |E10|V1|PASS|7|`TestClientAddress`、`TestIdentityWindowAndLimits`、`TestQuotaRejectionBeforeSideEffects` 及 7 组 TCP 对端用例。轮换身份、会话和请求号，失效凭证按游客处理。认证异常不预扣，重复或列表式转发头退回对端。|
 |E11|V2|PASS|6|`TestQuotaReservationIntegration` 六种组与身份各两池 32 争一，均 1 成功、31 日满。`TestSequentialLimitsAndDayBoundaryIntegration` 串行 6/12、30/120。`TestRetryBoundaryAndMinuteReservations` 验证组 60 与回拨。|
@@ -31,8 +31,8 @@
 |E25|V16|PASS|5|五组脱敏反馈夹具核对去重、排除运营、零反馈、未观测、缺页。四个停发条件全部阻断。|
 |E26|V17|PASS|3|隔离 Compose 配置和新旧镜像完成 007 到 008、重复启动、关闭及旧版回退，三种非法配置安全失败。|
 |E27|V18|PASS|14|专项 14 包 45 个顶层、含子项 88 项和另 15 项真实中间件测试零跳过。`make eval`、`make verify`、`make ci`、`make pr-check`、前端和镜像构建通过。内存、开销和异常复跑见下。|
-|E28|V19|PASS|1|[PR #41](https://github.com/red060324/XiaoLanHe/pull/41) 的功能提交 `a13364f5` 通过 [GitHub Actions 52454939780](https://github.com/red060324/XiaoLanHe/actions/runs/52454939780)，63 个文件与本地逐项匹配，尚未合并。|
-|E29|V20|BLOCKED|8|版本、备份、配置、迁移、健康、相邻服务、匿名权限和日志均已复核。管理员真实登录后查看新概览尚缺证据。|
+|E28|V19|PASS|1|[PR #41](https://github.com/red060324/XiaoLanHe/pull/41) 的功能提交 `a13364f5` 通过 [GitHub Actions 52454939780](https://github.com/red060324/XiaoLanHe/actions/runs/52454939780)，合并前逐项核对 63 个文件与本地一致。|
+|E29|V20|PASS|9|版本、备份、配置、迁移、健康、相邻服务、匿名权限和日志均已复核。用户在生产管理员概览确认配额已启用，对话放行 6 次、分钟限制 1 次。|
 |E30|V21|PASS|7|两种自有来源在网关后可区分。14:13 同一自然分钟 6 次 200、1 次 429，前六次模型及工具调用均为 0，下一分钟只读复查。|
 |E31|V22|TODO|0|运营试发观察需另批|
 
@@ -114,8 +114,8 @@
 |存储与契约|[AC1](plan.md#ac1-公网使用规则)、[AC2](plan.md#ac2-准入时序与可恢复失败) 和 [AC5](plan.md#ac5-管理端展示) 描述新增表、429/503 和可选概览对象。无额外数据库服务或新接口|
 |架构与只读边界|`ARCHITECTURE.md` 补充业务模块。保持现有工具、模型及超时预算，未新增下单、改帖或付费工具，未扩充知识库|
 |隔离及敏感数据|本机应用、假服务、PG 和两个 Redis 实例、升级回退容器已停止。专用 Colima 实例及数据已删除，Docker 默认上下文保持不变。测试密钥、截图、账号及数据库内容不入仓|
-|验收范围|T1–T7 和 V1–V19 已通过。T8 已实施，V21 通过，V20 尚缺管理员页面实测。T9 未执行|
-|未运行|未接生产环境或付费提供方，未执行真实社区发布、全量 live 评测、RocketMQ 秒杀及全站压测|
+|验收范围|T1–T8 已完成，V1–V21 均通过。T9 和 V22 是独立后续事项，未获试发授权，保留待办|
+|未运行|未调用真实付费模型，未执行真实社区发布、全量 live 评测、RocketMQ 秒杀及全站压测|
 
 `make agent-check`、`make spec-check`、`make spec-review-check STAGE=final`、`make spec-diff`、`make spec-drift BASE_REF=origin/master`、暂存检查及 `git diff --check` 通过。按所属模块逐项核对 63 个文件，规格关联唯一，摘要一致，未发现临时文件或敏感凭据。
 
@@ -135,7 +135,7 @@
 
 所有时间为北京时间。用户在合并审批时回复「批准」，授权合并、ECS 部署、配额配置启用及上线验收，并另行回复「允许本次受控实测」。本次只允许一次、同一自然分钟内最多 7 次静态拒答，最多新增 6 个匿名会话、12 条消息，无自动标题或收费模型调用。社区试发和知识库扩充继续暂缓。
 
-### V20　版本、备份与默认关闭验证
+### V20　版本、备份、默认关闭与管理端核验
 
 - [PR #41](https://github.com/red060324/XiaoLanHe/pull/41) 的最终头为 `5f8e7f27a8213895d9d608f80526c729c17aecbd`。复核基线与检查后，用该提交作为预期头 squash 合入 [`3062b7a`](https://github.com/red060324/XiaoLanHe/commit/3062b7a6631e2163ca1a8f72029ad2fd05571dae)，合并结果的文件树与已审提交一致。主工作区 `master` 快进至同一提交，已合并的功能分支已清理。
 - 发布前给旧应用保留独立回退标签，旧镜像摘要为 `sha256:e7127e954b2020f411206f1c9df235fcf29212e6306a62aeab4c3ebc4cf940a3`。新备份目录权限 0700，配置副本与备份文件权限 0600。PG 17 逻辑备份经目录和完整解码检查，随后在同机无网络、无持久卷的隔离容器中实际恢复，7 条迁移、17 个会话、49 条消息、125 篇社区帖、74 篇知识文档和 461 章均与生产快照一致，临时容器已移除。FalkorDB 在无重写、无待保存变更时核验 RDB 和 AOF，归档清单及校验和通过，未进行生产数据还原。
@@ -143,7 +143,8 @@
 - 自动部署后先验证关闭态。原环境文件未改，`XLH_AI_QUOTA_ENABLED=false`，日表为空。`schema_migration` 从 7 增至 8，`008_ai_quota.sql` 仅 1 条，校验和与仓库一致，日表共 6 列。原会话、消息和社区帖子总数不变。启用后仍只记录一次迁移。
 - 关闭和启用后分别核对 ECS 本机及公网 `/healthz`、`/readyz` 均为 200。小蓝盒应用重建后额外重启次数 0，其他 9 个容器的实例、状态和重启次数均未变化。知识库仍为 26 款、74 篇、461 章，FalkorDB 28 个图。启用及实测后的应用内存快照为 18.19 MiB / 192 MiB，当时未观察到 PG 锁等待。单次快照不代表长期上限。
 - 公网匿名访问 `/api/admin/observability/overview` 在两态均为 401，带 `Cache-Control: no-store`，未暴露用量。线上已配置的两种模型角色均符合已审参考价前提。`XLH_METRICS_TOKEN` 仍未配置，未临时开放指标。对启动、配额与本次受控请求检查，未见错误、清理告警、新密钥或测试输入原文进入日志。
-- 管理端登录后概览暂缺生产证据。本次浏览器连接不可用，本机没有可操作的授权登录会话。没有伪造管理员会话或变更账号权限。合并前的管理员 200、普通账号 403 来自隔离验证。合并后本地再次执行 `go test -race -count=1 -json ./internal/adminobs/entry` 定向 3 项全通过，`AdminObservabilityPage.test.tsx` 9/9 通过，均不能代替生产管理员页面。维护者需要在 [系统观测](https://bluebox.redverse.top/admin/observability) 用已授权身份核实新版区块、开关及分组计数。记录前保留 `ROLLOUT`，不生成完成回执。
+- 管理端权限的隔离验证中，管理员返回 200，普通账号返回 403。合并后本地再次执行 `go test -race -count=1 -json ./internal/adminobs/entry` 的 3 项定向测试和 `AdminObservabilityPage.test.tsx` 的 9 项测试，全部通过。发布时自动化浏览器无法连接，未伪造登录或变更账号权限。
+- 14:24 收到用户对生产后台[系统观测](https://bluebox.redverse.top/admin/observability)中「AI 用量与预估费用」的人工核验反馈。配额已启用，对话放行 6 次、分钟限制 1 次，与 V21 的 6 次 HTTP 200 和 1 次分钟限额 429 一致。该读数核实了准入统计，未用于推算收费模型的实际账单。
 
 ### V21　启用与受控验证
 
