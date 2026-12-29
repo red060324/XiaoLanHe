@@ -1,7 +1,7 @@
 # 公网 AI 用量控制、成本统计与社区冷启动
 
 - Format: 2
-- Status: READY
+- Status: COMPLETE
 - Mode: FULL
 - Risk: high
 - Branch: feat/p0-ai-cost-and-community
