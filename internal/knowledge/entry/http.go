@@ -14,6 +14,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
+	quota "github.com/red060324/XiaoLanHe/internal/aiquota/entity"
+	quotahttp "github.com/red060324/XiaoLanHe/internal/aiquota/entry"
 	"github.com/red060324/XiaoLanHe/internal/knowledge/entity"
 	knowledgepresenter "github.com/red060324/XiaoLanHe/internal/knowledge/presenter"
 	knowledge "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
@@ -31,6 +33,7 @@ type HTTP struct {
 	auth            httpauth.Authenticator
 	origin          string
 	searchAdmission *searchAdmission
+	quota           *quotahttp.Gate
 }
 
 func NewHTTP(service *knowledge.Service, authenticator httpauth.Authenticator, publicOrigin string) *HTTP {
@@ -43,8 +46,14 @@ func newHTTPWithSearchAdmission(service *knowledge.Service, authenticator httpau
 	}
 	return &HTTP{service: service, auth: authenticator, origin: publicOrigin, searchAdmission: admission}
 }
+
+func (h *HTTP) WithQuota(gate *quotahttp.Gate) *HTTP {
+	h.quota = gate
+	return h
+}
+
 func (h *HTTP) Register(router *server.Hertz) {
-	router.GET("/api/knowledge/search", h.search)
+	router.GET("/api/knowledge/search", h.quota.PublicSearch(h.auth, h.search)...)
 	adminRead := router.Group("/api", httpauth.RequireRole(h.auth, auth.RoleAdmin))
 	adminRead.GET("/knowledge/graph/labels", h.graphLabels)
 	adminRead.GET("/knowledge/graph", h.graph)
@@ -146,6 +155,7 @@ func (h *HTTP) search(ctx context.Context, c *app.RequestContext) {
 	release, retryAfter, err := h.searchAdmission.acquire(ctx)
 	if err != nil {
 		if errors.Is(err, entity.ErrCapacity) {
+			c.Header("Cache-Control", "no-store")
 			c.Header("Retry-After", strconv.FormatInt(retryAfterSeconds(retryAfter), 10))
 		} else if errors.Is(err, context.Canceled) {
 			httpx.WriteError(c, consts.StatusRequestTimeout, "request_cancelled", "request was cancelled", nil)
@@ -154,7 +164,20 @@ func (h *HTTP) search(ctx context.Context, c *app.RequestContext) {
 		h.writeError(ctx, c, "search", err)
 		return
 	}
-	defer release()
+	// The legacy token is provisional until shared admission succeeds.
+	committed := false
+	defer func() {
+		if !committed {
+			h.searchAdmission.refundToken()
+		}
+		release()
+	}()
+	quotaRelease := h.quota.Enter(ctx, c, quota.Search)
+	if quotaRelease == nil {
+		return
+	}
+	defer quotaRelease()
+	committed = true
 	value, err := h.service.Search(ctx, input)
 	if err != nil {
 		h.writeError(ctx, c, "search", err)

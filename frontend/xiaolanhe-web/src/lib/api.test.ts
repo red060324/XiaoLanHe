@@ -43,6 +43,45 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
 });
 
+
+describe.each(['message', 'stream'])('chat admission over %s', (transport) => {
+  function send(status: number, code: string, reason?: string, retry: string | null = '1') {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code, fields: { reason }, message: 'opaque' } }), {
+      status, headers: retry === null ? {} : { 'Retry-After': retry }
+    }));
+    const question = { message: 'question' };
+    return transport === 'message' ? sendChatMessage(question) : streamChatMessage(question, vi.fn());
+  }
+
+  it.each([
+    ['minute', '提问太快，请在 1 秒后重试'],
+    ['day', '今天的提问次数已用完，北京时间零点恢复'],
+    ['concurrency', '正在处理其他请求，请稍后再试'],
+    ['capacity', '服务繁忙，请在 1 秒后重试']
+  ])('keeps %s independent of the retry interval', async (reason, message) => {
+    await expect(send(429, 'ai_rate_limited', reason)).rejects.toMatchObject({
+      message, reason, status: 429, code: 'ai_rate_limited', retryAfter: 1
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates the interval and reason, and keeps other failures distinct', async () => {
+    for (const retry of [null, '-1', '0', '86401', '2s', '1.1', '1e2']) {
+      await expect(send(429, 'ai_rate_limited', 'day', retry)).rejects.toMatchObject({
+        message: '暂时无法提问，请稍后重试', retryAfter: undefined
+      });
+    }
+    await expect(send(429, 'ai_rate_limited', 'internal')).rejects.toMatchObject({
+      message: '暂时无法提问，请稍后重试', reason: undefined
+    });
+    await expect(send(429, 'ai_rate_limited', 'day', '86400')).rejects.toMatchObject({ retryAfter: 86400 });
+    await expect(send(503, 'ai_quota_unavailable')).rejects.toMatchObject({ message: '服务暂时不可用，请稍后重试', status: 503 });
+    for (const status of [403, 429, 503]) {
+      await expect(send(status, 'unavailable')).rejects.toMatchObject({ message: 'opaque', status });
+    }
+  });
+});
+
 describe('account API', () => {
   it('returns the authenticated user', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ user: { id: '1', username: 'player', displayName: 'Player', role: 'user' } }), { status: 200 }));

@@ -140,6 +140,7 @@ func (s *Service) GetOverview(ctx context.Context) (entity.Overview, error) {
 		LightRAG:     metricsSnap.LightRAG,
 		Assistant:    metricsSnap.Assistant,
 		Model:        metricsSnap.Model,
+		AIUsage:      metricsSnap.AIUsage,
 		Runtime:      metricsSnap.Runtime,
 		Buffers:      buffers,
 	}, nil

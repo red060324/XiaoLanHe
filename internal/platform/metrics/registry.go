@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 )
 
 // Registry is a process-local Prometheus text collector. Every public record
@@ -16,6 +18,7 @@ import (
 type Registry struct {
 	mu                      sync.RWMutex
 	startedAt               time.Time
+	usage                   aiusage.Snapshot
 	counters                map[string]map[string]uint64
 	gauges                  map[string]map[string]float64
 	histograms              map[string]map[string]*histogram
@@ -182,6 +185,10 @@ func (r *Registry) RecordAssistantFeedback(rating, reason string) {
 }
 
 func (r *Registry) RecordCacheOperation(layer, outcome string) {
+	if strings.EqualFold(layer, "assistant_reply") && strings.EqualFold(outcome, "hit") {
+		r.RecordReplyHit(nil)
+		return
+	}
 	r.increment("xiaolanhe_cache_operations_total", labels{
 		{"layer", bounded(strings.ToLower(layer), cacheLayers)},
 		{"outcome", bounded(strings.ToLower(outcome), cacheOutcomes)},
@@ -470,6 +477,10 @@ func safeMySQLPoolSnapshot(snapshot func() MySQLPoolObservation) (value MySQLPoo
 func (r *Registry) increment(name string, metricLabels labels, delta uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.incrementLocked(name, metricLabels, delta)
+}
+
+func (r *Registry) incrementLocked(name string, metricLabels labels, delta uint64) {
 	if r.counters[name] == nil {
 		r.counters[name] = make(map[string]uint64)
 	}

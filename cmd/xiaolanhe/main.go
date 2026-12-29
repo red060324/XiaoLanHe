@@ -26,6 +26,8 @@ import (
 	adminobs "github.com/red060324/XiaoLanHe/internal/adminobs/usecase"
 	adminopsentry "github.com/red060324/XiaoLanHe/internal/adminops/entry"
 	adminops "github.com/red060324/XiaoLanHe/internal/adminops/usecase"
+	quotahttp "github.com/red060324/XiaoLanHe/internal/aiquota/entry"
+	quota "github.com/red060324/XiaoLanHe/internal/aiquota/usecase"
 	assistantagent "github.com/red060324/XiaoLanHe/internal/assistant/agent/eino"
 	assistantentity "github.com/red060324/XiaoLanHe/internal/assistant/entity"
 	assistantentry "github.com/red060324/XiaoLanHe/internal/assistant/entry"
@@ -53,6 +55,7 @@ import (
 	knowledgeuc "github.com/red060324/XiaoLanHe/internal/knowledge/usecase"
 	orderentry "github.com/red060324/XiaoLanHe/internal/order/entry"
 	order "github.com/red060324/XiaoLanHe/internal/order/usecase"
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 	promotionentry "github.com/red060324/XiaoLanHe/internal/promotion/entry"
@@ -61,14 +64,22 @@ import (
 	"github.com/red060324/XiaoLanHe/internal/usecase"
 )
 
+func observationBuffers() (*telemetry.LogRingBuffer, *telemetry.TraceRingBuffer) {
+	logRing := telemetry.NewLogRingBuffer(telemetry.DefaultLogRingCapacity)
+	// Reserve 64 KiB of the existing 4 MiB observation budget for fixed
+	// AI usage and admission state. Keep the existing entry count cap.
+	logRing.SetMaxBytes(telemetry.DefaultLogRingMaxBytes - (64 << 10))
+	traceRing := telemetry.NewTraceRingBuffer(telemetry.DefaultTraceRingCapacity)
+	return logRing, traceRing
+}
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("load configuration", "error", err)
 		os.Exit(1)
 	}
-	logRing := telemetry.NewLogRingBuffer(telemetry.DefaultLogRingCapacity)
-	traceRing := telemetry.NewTraceRingBuffer(telemetry.DefaultTraceRingCapacity)
+	logRing, traceRing := observationBuffers()
 	shutdownTelemetry, telErr := telemetry.Setup(context.Background(), telemetry.Config{
 		Enabled:        cfg.Observability.Enabled,
 		OTLPEndpoint:   cfg.Observability.OTLPEndpoint,
@@ -185,8 +196,9 @@ func main() {
 		slog.Error("create chat model", "error", err)
 		os.Exit(1)
 	}
-	answerChatModel := einoadapter.ObserveChatModel(providerAnswerModel, platformmetrics.Default())
-	structuredChatModel := einoadapter.ObserveChatModel(providerStructuredModel, platformmetrics.Default())
+	platformmetrics.Default().ConfigureAIPricing(cfg.AIBaseURL, cfg.AIModel, structuredModelName)
+	answerChatModel := einoadapter.ObserveModelRole(providerAnswerModel, platformmetrics.Default(), aiusage.Answer)
+	structuredChatModel := einoadapter.ObserveModelRole(providerStructuredModel, platformmetrics.Default(), aiusage.Structured)
 
 	assistantRedis, redisStoreErr := assistantredis.NewStore(redisConnection, cfg.Redis.KeyPrefix)
 	if redisStoreErr != nil {
@@ -432,12 +444,17 @@ func main() {
 		_ = asyncMemory.Shutdown(shutdownCtx)
 	}()
 	chatService.WithMemory(asyncMemory)
-	server := entry.NewHTTPWithServices(cfg.Address, chatService, search, accountService)
+	quotaService := quota.New(stores.AIQuota, cfg.AIQuota.Secret)
+	var quotaGate *quotahttp.Gate
+	if cfg.AIQuota.Enabled {
+		quotaGate = quotahttp.New(quotaService, cfg.AIQuota.TrustedProxies, platformmetrics.Default())
+	}
+	server := entry.NewHTTPWithQuota(cfg.Address, chatService, search, accountService, quotaGate)
 	server.RegisterMetrics(cfg.MetricsToken, platformmetrics.Default())
 	accountentry.NewHTTP(accountService, cfg.CookieSecure, cfg.PublicOrigin).Register(server.Router())
 	adminopsentry.NewHTTP(adminops.NewService(stores.AdminOps), accountService).Register(server.Router())
 	assistantentry.NewProfileHTTP(assistantuc.NewProfileService(assistantProfileStore), accountService, cfg.PublicOrigin).Register(server.Router())
-	knowledgeentry.NewHTTP(knowledgeService, accountService, cfg.PublicOrigin).Register(server.Router())
+	knowledgeentry.NewHTTP(knowledgeService, accountService, cfg.PublicOrigin).WithQuota(quotaGate).Register(server.Router())
 	catalogentry.NewHTTP(catalogService, accountService, cfg.PublicOrigin).Register(server.Router())
 	communityentry.NewHTTP(communityService, accountService, cfg.PublicOrigin).Register(server.Router())
 	promotionService := promotion.NewService(stores.Promotion)
@@ -546,6 +563,10 @@ func main() {
 		recoverCancel()
 	}
 	adminevalentry.NewHTTP(adminEvalService, accountService, cfg.PublicOrigin).Register(server.Router())
+	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
+	cleanupDone := make(chan struct{})
+	go func() { defer close(cleanupDone); quotaService.RunCleanup(cleanupCtx) }()
+	defer func() { stopCleanup(); <-cleanupDone }()
 	slog.Info("xiaolanhe started", "address", cfg.Address, "model", cfg.AIModel)
 	server.Spin()
 }

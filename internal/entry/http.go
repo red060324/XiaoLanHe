@@ -21,6 +21,9 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/http1/ext"
 	"github.com/cloudwego/hertz/pkg/protocol/sse"
 
+	quota "github.com/red060324/XiaoLanHe/internal/aiquota/entity"
+	quotahttp "github.com/red060324/XiaoLanHe/internal/aiquota/entry"
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 	"github.com/red060324/XiaoLanHe/internal/platform/httpauth"
 	"github.com/red060324/XiaoLanHe/internal/platform/httpx"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
@@ -42,6 +45,7 @@ type HTTP struct {
 	server *server.Hertz
 	chat   *usecase.Chat
 	search *usecase.WebSearch
+	quota  *quotahttp.Gate
 }
 
 const prometheusContentType = "text/plain; version=0.0.4; charset=utf-8"
@@ -68,6 +72,17 @@ func newHertzServer(address string, extraOptions ...config.Option) *server.Hertz
 }
 
 func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *usecase.WebSearch, chatAuthenticator httpauth.Authenticator) *HTTP {
+	return newHTTPWithQuota(hertzServer, chat, search, chatAuthenticator, nil)
+}
+
+func NewHTTPWithQuota(address string, chat *usecase.Chat, search *usecase.WebSearch, auth httpauth.Authenticator, gate *quotahttp.Gate) *HTTP {
+	return newHTTPWithQuota(newHertzServer(address), chat, search, auth, gate)
+}
+
+func newHTTPWithQuota(hertzServer *server.Hertz, chat *usecase.Chat, search *usecase.WebSearch, chatAuthenticator httpauth.Authenticator, gate *quotahttp.Gate) *HTTP {
+	if gate != nil && chatAuthenticator == nil {
+		panic("AI quota requires an authenticator")
+	}
 	hertzServer.Engine.ContinueHandler = func(header *protocol.RequestHeader) bool {
 		return header.ContentLength() <= requestBodyLimit(header.RequestURI())
 	}
@@ -75,6 +90,7 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 		server: hertzServer,
 		chat:   chat,
 		search: search,
+		quota:  gate,
 	}
 	h.server.Use(httpx.RequestIDMiddleware, httpMetricsMiddleware(), tracingMiddleware(), limitRequestBody())
 	h.server.GET("/healthz", h.health)
@@ -91,7 +107,7 @@ func newHTTPWithServices(hertzServer *server.Hertz, chat *usecase.Chat, search *
 		h.server.POST("/api/chat/title", httpauth.Optional(chatAuthenticator), h.chatTitle)
 	}
 	if search != nil {
-		h.server.GET("/api/search/web", h.searchWeb)
+		h.server.GET("/api/search/web", gate.PublicSearch(chatAuthenticator, h.searchWeb)...)
 	}
 	registerWeb(h.server, webRoot)
 	return h
@@ -360,6 +376,15 @@ func (h *HTTP) searchWeb(ctx context.Context, c *app.RequestContext) {
 		writeError(c, consts.StatusBadRequest, "query cannot be blank")
 		return
 	}
+	if _, err := usecase.NormalizeSearchQuery(query); err != nil {
+		writeError(c, consts.StatusBadRequest, "query must contain 1 to 100 characters")
+		return
+	}
+	release := h.quota.Enter(ctx, c, quota.Search)
+	if release == nil {
+		return
+	}
+	defer release()
 	result, err := h.search.Run(ctx, query)
 	if err != nil {
 		if httpx.WriteDeadlineError(c, err) {
@@ -456,6 +481,12 @@ func (h *HTTP) chatTitle(ctx context.Context, c *app.RequestContext) {
 	if principal, ok := httpauth.Principal(c); ok {
 		userID = principal.UserID
 	}
+	ctx = telemetry.WithAISource(ctx, aiusage.Title)
+	release := h.quota.Enter(ctx, c, quota.Title)
+	if release == nil {
+		return
+	}
+	defer release()
 	title := h.chat.GenerateTitle(ctx, body.SessionID, userID, body.Message, body.Answer)
 	c.JSON(consts.StatusOK, map[string]any{"title": title})
 }
@@ -475,6 +506,13 @@ func (h *HTTP) message(ctx context.Context, c *app.RequestContext) {
 		resultStatus = "invalid_request"
 		return
 	}
+	ctx = telemetry.WithAISource(ctx, aiusage.Chat)
+	release := h.quota.Enter(ctx, c, quota.Chat)
+	if release == nil {
+		resultStatus = "rejected"
+		return
+	}
+	defer release()
 	result, err := h.chat.Run(ctx, in)
 	if err != nil {
 		if httpx.WriteDeadlineError(c, err) {
@@ -511,6 +549,13 @@ func (h *HTTP) stream(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	ctx = telemetry.WithAISource(ctx, aiusage.Chat)
+	release := h.quota.Enter(ctx, c, quota.Chat)
+	if release == nil {
+		resultStatus = "rejected"
+		return
+	}
+	defer release()
 	writeStreamError := func(writer *sse.Writer, err error, operation string) {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			resultStatus = "cancelled"

@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/red060324/XiaoLanHe/internal/assistant/entity"
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 	platformmetrics "github.com/red060324/XiaoLanHe/internal/platform/metrics"
 	legacy "github.com/red060324/XiaoLanHe/internal/usecase"
 )
@@ -73,6 +75,7 @@ func PromptFingerprint(directPrompt, synthesisPrompt string) string {
 }
 
 type cachedReplyPayload struct {
+	Usage     json.RawMessage   `json:"usage,omitempty"`
 	V         int               `json:"v"`
 	Text      string            `json:"text"`
 	Model     string            `json:"model"`
@@ -82,11 +85,12 @@ type cachedReplyPayload struct {
 }
 
 type replyCachePlan struct {
-	key      string
-	eligible bool
-	ttl      time.Duration
-	route    string
-	tier     string
+	collector *aiusage.Collector
+	key       string
+	eligible  bool
+	ttl       time.Duration
+	route     string
+	tier      string
 }
 
 // NormalizeExactCacheKeyText performs conservative 4-step exact normalization:
@@ -244,25 +248,47 @@ func isValidCachedRoute(route string) bool {
 	return route == string(legacy.RouteDirect) || route == string(legacy.RouteEvidence)
 }
 
-func encodeReplyCachePayload(text, model, route, tier string, citations []legacy.Citation, maxBytes int) ([]byte, bool) {
+func encodeReplyCachePayload(text, model, route, tier string, citations []legacy.Citation, maxBytes int, original *aiusage.Original) ([]byte, bool) {
 	if isEmptyOrFallbackReply(text) || !isValidCachedRoute(route) {
 		return nil, false
 	}
 	if maxBytes <= 0 || maxBytes > MaxReplyCachePayloadBytes {
 		maxBytes = MaxReplyCachePayloadBytes
 	}
-	raw, err := json.Marshal(cachedReplyPayload{
+	payload := cachedReplyPayload{
 		V:         1,
 		Text:      text,
 		Model:     model,
 		Route:     route,
 		Tier:      tier,
 		Citations: cloneCitations(citations),
-	})
+	}
+	if original != nil {
+		payload.Usage, _ = json.Marshal(original)
+		if raw, err := json.Marshal(payload); err == nil && len(raw) <= maxBytes {
+			return raw, true
+		}
+		payload.Usage = nil
+	}
+	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) == 0 || len(raw) > maxBytes {
 		return nil, false
 	}
 	return raw, true
+}
+
+func (p cachedReplyPayload) original() *aiusage.Original {
+	var usage aiusage.Original
+	if len(p.Usage) == 0 || len(p.Usage) > 512 || json.Unmarshal(p.Usage, &usage) != nil {
+		return nil
+	}
+	// Our extension has one canonical encoding. A missing numeric field
+	// must not silently turn into a valid zero via Go's JSON defaults.
+	canonical, err := json.Marshal(usage)
+	if err != nil || !bytes.Equal(p.Usage, canonical) {
+		return nil
+	}
+	return &usage
 }
 
 func decodeReplyCachePayload(raw []byte) (cachedReplyPayload, bool) {

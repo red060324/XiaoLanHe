@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 )
 
 var (
@@ -123,6 +125,7 @@ type RuntimeSummary struct {
 }
 
 type MetricsSnapshot struct {
+	AIUsage   aiusage.Snapshot
 	HTTP      HTTPSummary
 	Postgres  PostgresSummary
 	Assistant AssistantSummary
@@ -145,6 +148,7 @@ type BufferSummary struct {
 }
 
 type Overview struct {
+	AIUsage      aiusage.Snapshot
 	GeneratedAt  time.Time
 	Dependencies []DependencyHealth
 	HTTP         HTTPSummary

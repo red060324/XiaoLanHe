@@ -16,6 +16,8 @@ import (
 	admineval "github.com/red060324/XiaoLanHe/internal/admineval/usecase"
 	adminopspg "github.com/red060324/XiaoLanHe/internal/adminops/repository/postgres"
 	adminops "github.com/red060324/XiaoLanHe/internal/adminops/usecase"
+	quotapg "github.com/red060324/XiaoLanHe/internal/aiquota/repository/postgres"
+	quota "github.com/red060324/XiaoLanHe/internal/aiquota/usecase"
 	assistantpg "github.com/red060324/XiaoLanHe/internal/assistant/repository/postgres"
 	assistantuc "github.com/red060324/XiaoLanHe/internal/assistant/usecase"
 	catalogpg "github.com/red060324/XiaoLanHe/internal/catalog/repository/postgres"
@@ -38,6 +40,7 @@ import (
 // Bundle is the single storage composition boundary consumed by entry points.
 // Swapping the underlying database engine requires changing only this package.
 type Bundle struct {
+	AIQuota         quota.Store
 	Conversation    usecase.ConversationStore
 	Account         account.Store
 	Catalog         catalog.Store
@@ -77,6 +80,7 @@ func Open(ctx context.Context, databaseURL string, dbCfg config.DatabaseConfig) 
 	memStore := assistantpg.NewMemoryStore(pool)
 	profStore := assistantpg.NewProfileStore(pool)
 	return &Bundle{
+		AIQuota:         quotapg.NewStore(pool),
 		Conversation:    pgadapter.NewConversationStore(pool),
 		Account:         accountpg.NewStore(pool),
 		Catalog:         catalogpg.NewStore(pool),

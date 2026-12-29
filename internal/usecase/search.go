@@ -82,7 +82,7 @@ func (s *WebSearch) RunWithLimit(ctx context.Context, query string, limit int) (
 }
 
 func (s *WebSearch) RunWithOptions(ctx context.Context, query string, opts WebSearchOptions) (WebSearchResult, error) {
-	query, err := normalizeSearchQuery(query)
+	query, err := NormalizeSearchQuery(query)
 	if err != nil {
 		return WebSearchResult{}, err
 	}
@@ -111,7 +111,8 @@ func (s *WebSearch) RunWithOptions(ctx context.Context, query string, opts WebSe
 	return result, nil
 }
 
-func normalizeSearchQuery(query string) (string, error) {
+// NormalizeSearchQuery lets public routes validate before consuming quota.
+func NormalizeSearchQuery(query string) (string, error) {
 	query = strings.TrimSpace(query)
 	if query == "" || utf8.RuneCountInString(query) > maxSearchQueryRunes {
 		return "", ErrInvalidSearchQuery

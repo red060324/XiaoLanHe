@@ -5,6 +5,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
+	"github.com/red060324/XiaoLanHe/internal/platform/telemetry"
 )
 
 type stubRefresher struct {
@@ -67,5 +70,30 @@ func TestAsyncMemoryDefaultBudgetCoversSequentialSummaryAndHook(t *testing.T) {
 	}
 	if !hookDeadlineOK.Load() {
 		t.Fatal("expected post-hook to retain >10s deadline budget after summary refresh")
+	}
+}
+
+func TestDetachedMemoryDoesNotInheritChatAccounting(t *testing.T) {
+	result := make(chan bool, 1)
+	q := NewAsyncMemoryQueue(&stubRefresher{}, nil, AsyncMemoryConfig{Workers: 1, Capacity: 1}).WithPostHook(func(ctx context.Context, _ int64) {
+		result <- telemetry.AISource(ctx) == aiusage.Other && telemetry.ReplyCollector(ctx) == nil
+	})
+	parent := telemetry.WithAISource(context.Background(), aiusage.Chat)
+	parent = telemetry.WithReplyCollector(parent, &aiusage.Collector{})
+	if err := q.Refresh(parent, 1); err != nil {
+		t.Fatal(err)
+	}
+	stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := q.Shutdown(stop); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-result:
+		if !ok {
+			t.Fatal("chat accounting leaked into background work")
+		}
+	default:
+		t.Fatal("hook did not run")
 	}
 }

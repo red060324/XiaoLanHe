@@ -19,6 +19,7 @@ import {
   UserAvatar
 } from './components/ui/primitives';
 import {
+  ChatAdmissionError,
   ChatFeedbackRating,
   ChatFeedbackReason,
   CitationItem,
@@ -142,6 +143,11 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const conversationStageRef = useRef<HTMLElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftRevision = useRef(0);
+  function editPrompt(value: string) {
+    draftRevision.current++;
+    setInput(value);
+  }
 	const activeStreamRef = useRef<ActiveStream | null>(null);
 	const authStateVersionRef = useRef(0);
 	const authRequestPendingRef = useRef<number | null>(null);
@@ -443,7 +449,10 @@ export default function App() {
 
     const localConversationId = activeConversation.id;
     const isFirstTurn = activeConversation.messages.length === 0;
+    const userMessageId = generateUUID();
     const assistantId = generateUUID();
+    const revision = draftRevision.current;
+    const draft = input || content;
     const title =
       isFirstTurn && !activeConversation.customTitle ? buildConversationTitle(content) : activeConversation.title;
     const now = new Date().toISOString();
@@ -461,7 +470,7 @@ export default function App() {
               messages: [
                 ...conversation.messages,
                 {
-                  id: generateUUID(),
+                  id: userMessageId,
                   role: 'user',
                   content
                 },
@@ -603,6 +612,30 @@ export default function App() {
 			return;
 		}
       if (activeStreamRef.current?.controller !== controller) {
+        return;
+      }
+      if (requestError instanceof ChatAdmissionError) {
+        // Admission failed before SSE and before the server persisted this turn.
+        setConversations((current) => current.map((conversation) =>
+          conversation.id === localConversationId
+            ? {
+                ...conversation,
+                title: conversation.customTitle || conversation.title !== title ? conversation.title : activeConversation.title,
+                sessionId: activeConversation.sessionId,
+                updatedAt: activeConversation.updatedAt,
+                messages: conversation.messages.filter(({ id }) => id !== userMessageId && id !== assistantId)
+              }
+            : conversation
+        ));
+        setError(requestError.message);
+        if (draftRevision.current === revision) {
+          setInput(draft);
+          const composer = composerRef.current;
+          // React may have reused the focused send button as the stop button.
+          if (document.activeElement === document.body || document.activeElement === composer?.form?.querySelector('.composer-send')) {
+            composer?.focus();
+          }
+        }
         return;
       }
       const message = requestError instanceof Error ? requestError.message : '请求失败';
@@ -774,6 +807,7 @@ export default function App() {
       open={drawerOpen}
       conversation={activeConversation}
       input={input}
+      inputRef={composerRef}
       deepSearch={deepSearch}
       loading={loading}
       error={error}
@@ -782,7 +816,7 @@ export default function App() {
       onClose={() => setDrawerOpen(false)}
       onExpandFullScreen={() => { if (admin) exitAdmin(); navigate('assistant'); }}
       onNewChat={() => handleNewChat(true)}
-      onInputChange={setInput}
+      onInputChange={editPrompt}
       onToggleDeepSearch={() => setDeepSearch((current) => !current)}
       onSubmit={(override) => void submitMessage(override)}
       onStop={cancelActiveStream}
@@ -1017,7 +1051,7 @@ export default function App() {
                 </div>
               ) : null}
               <form className="composer-card" onSubmit={handleSubmit}>
-                <textarea ref={composerRef} aria-label="向游戏助手提问" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={handleComposerKeyDown} placeholder={deepSearch ? '输入复杂攻略、隐藏支线或多源对比问题，开启多轮深度检索…' : '问攻略、版本或社区内容'} rows={2} />
+                <textarea ref={composerRef} aria-label="向游戏助手提问" value={input} onChange={(event) => editPrompt(event.target.value)} onKeyDown={handleComposerKeyDown} placeholder={deepSearch ? '输入复杂攻略、隐藏支线或多源对比问题，开启多轮深度检索…' : '问攻略、版本或社区内容'} rows={2} />
                 <div className="composer-actions-bar">
                   <button
                     type="button"
@@ -1034,7 +1068,7 @@ export default function App() {
               {!hasMessages ? (
                 <div className="chat-suggestions" aria-label="示例问题">
                   {suggestedQuestions.map(([label, question]) => (
-                    <button key={label} type="button" onClick={() => { setInput(question); composerRef.current?.focus(); }}>{label}</button>
+                    <button key={label} type="button" onClick={() => { editPrompt(question); composerRef.current?.focus(); }}>{label}</button>
                   ))}
                 </div>
               ) : null}

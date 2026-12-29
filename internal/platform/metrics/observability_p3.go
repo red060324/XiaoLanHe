@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/red060324/XiaoLanHe/internal/platform/aiusage"
 )
 
 const MaxDistinctHTTPRoutes = 128
@@ -114,6 +116,7 @@ type RuntimeSnapshot struct {
 }
 
 type MetricsSnapshot struct {
+	AIUsage   aiusage.Snapshot
 	HTTP      HTTPSnapshot
 	Postgres  PostgresSnapshot
 	Assistant AssistantSnapshot
@@ -284,6 +287,7 @@ func (r *Registry) Snapshot() MetricsSnapshot {
 	defer r.mu.RUnlock()
 
 	snap := MetricsSnapshot{
+		AIUsage: r.usage,
 		Runtime: rt,
 		Assistant: AssistantSnapshot{
 			FallbackByReason: make(map[string]uint64),
@@ -293,6 +297,7 @@ func (r *Registry) Snapshot() MetricsSnapshot {
 		},
 	}
 
+	snap.AIUsage.Since = r.startedAt
 	// HTTP counters + per-route histograms
 	routeMap := make(map[string]*RouteStat)
 	routeHists := make(map[string]*histogram)

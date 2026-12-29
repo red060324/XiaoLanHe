@@ -40,6 +40,7 @@ type Config struct {
 	DeepSearch              DeepSearchConfig
 	SteamPrice              SteamPriceConfig
 	Cache                   CacheConfig
+	AIQuota                 AIQuotaConfig
 	Observability           ObservabilityConfig
 	CookieSecure            bool
 	PublicOrigin            string
@@ -354,6 +355,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.AdvancedAI, err = loadAdvancedAI()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AIQuota, err = loadAIQuota(cfg.MetricsToken, cfg.AIAPIKey, cfg.AdvancedAI.Graphiti.APIKey, cfg.TavilySearch.APIKey)
 	if err != nil {
 		return Config{}, err
 	}

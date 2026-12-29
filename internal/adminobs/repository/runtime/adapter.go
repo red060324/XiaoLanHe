@@ -35,6 +35,7 @@ func (a *MetricsAdapter) Snapshot() entity.MetricsSnapshot {
 		})
 	}
 	return entity.MetricsSnapshot{
+		AIUsage: src.AIUsage,
 		HTTP: entity.HTTPSummary{
 			TotalRequests: src.HTTP.TotalRequests,
 			Status2xx:     src.HTTP.Status2xx,
