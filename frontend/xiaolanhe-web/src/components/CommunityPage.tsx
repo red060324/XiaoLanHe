@@ -1,8 +1,9 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   CommunityComment,
   CommunityPost,
   CommunitySort,
+  ContentOrigin,
   Game,
   User,
   createCommunityComment,
@@ -18,7 +19,7 @@ import {
   updateCommunityComment,
   updateCommunityPost
 } from '../lib/api';
-import { SafeMarkdown } from '../lib/markdown';
+import { SafeMarkdown, formatPostExcerpt, toSafeHttpsUrl } from '../lib/markdown';
 import { PostEditor, PostInput } from './PostComposerPage';
 import { ChannelSidebar, useTopics, ChannelIcon } from './ChannelPicker';
 import type { Channel } from '../lib/api';
@@ -102,6 +103,55 @@ export default function CommunityPage({
   const selectedPostId = useRef<string | null>(null);
   const commentSubmitting = useRef<{ postId: string; generation: number } | null>(null);
   const reactionSubmitting = useRef(new Set<string>());
+  const stageRef = useRef<HTMLElement | null>(null);
+  const backLinkRef = useRef<HTMLButtonElement | null>(null);
+  const feedScrollRef = useRef<{ scrollTop: number; postId: string } | null>(null);
+  const pendingReturnRef = useRef<{ type: 'restore'; scrollTop: number; postId: string } | { type: 'reset' } | null>(null);
+  const prevDetailIdRef = useRef<string | null>(null);
+
+  function readStageScrollTop() {
+    if (stageRef.current) return stageRef.current.scrollTop;
+    return typeof window !== 'undefined' ? window.scrollY : 0;
+  }
+
+  function writeStageScrollTop(top: number) {
+    if (stageRef.current) {
+      stageRef.current.scrollTop = top;
+    }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      const needsWindowFallback = !stageRef.current || (stageRef.current.scrollTop !== top && window.scrollY !== top) || (top === 0 && window.scrollY > 0);
+      if (needsWindowFallback) {
+        window.scrollTo(0, top);
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    const currentId = selectedPost?.id ?? null;
+    const prevId = prevDetailIdRef.current;
+    prevDetailIdRef.current = currentId;
+
+    if (currentId !== null && currentId !== prevId) {
+      writeStageScrollTop(0);
+      backLinkRef.current?.focus({ preventScroll: true });
+      return;
+    }
+
+    if (currentId === null && prevId !== null) {
+      const action = pendingReturnRef.current;
+      pendingReturnRef.current = null;
+      if (action?.type === 'restore') {
+        writeStageScrollTop(action.scrollTop);
+        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(action.postId)
+          : action.postId.replace(/"/g, '\\"');
+        const sourceCard = stageRef.current?.querySelector<HTMLButtonElement>(`button[data-post-card-id="${escaped}"]`);
+        sourceCard?.focus({ preventScroll: true });
+      } else {
+        writeStageScrollTop(0);
+      }
+    }
+  }, [selectedPost?.id]);
 
   useEffect(() => {
     const postId = selectedPostId.current;
@@ -113,6 +163,8 @@ export default function CommunityPage({
       detailRequest.current++;
       detailGeneration.current++;
       commentSubmitting.current = null;
+      feedScrollRef.current = null;
+      pendingReturnRef.current = { type: 'reset' };
       setBookmarkedOnly(false);
       setPosts([]);
       setNextCursor('');
@@ -125,7 +177,7 @@ export default function CommunityPage({
     }
     setError(null);
     void loadPosts('', false, !postId, channelKey, selectedTopic, sortMode, searchQuery, changedViewer?false:bookmarkedOnly);
-    if (postId) void openPost(postId);
+    if (postId) void openPost(postId, { saveFeedScroll: false });
   }, [viewerId]);
 
   useEffect(() => {
@@ -134,6 +186,8 @@ export default function CommunityPage({
 
   useEffect(() => {
     if (!initialPost) return;
+    feedScrollRef.current = null;
+    pendingReturnRef.current = null;
     selectedPostId.current = initialPost.id;
     setPosts((current) => [initialPost, ...current.filter((p) => p.id !== initialPost.id)]);
     setSelectedPost(initialPost);
@@ -180,7 +234,13 @@ export default function CommunityPage({
     }
   }
 
-  async function openPost(id: string) {
+  async function openPost(id: string, options?: { saveFeedScroll?: boolean }) {
+    if (options?.saveFeedScroll !== false && !selectedPost) {
+      feedScrollRef.current = {
+        scrollTop: feedScrollRef.current ? feedScrollRef.current.scrollTop : readStageScrollTop(),
+        postId: id
+      };
+    }
     selectedPostId.current = id;
     const generation = ++detailGeneration.current;
     const requestViewer = viewerGeneration.current;
@@ -374,7 +434,7 @@ export default function CommunityPage({
   }
 
   function selectChannel(item?:Channel) {
-    if(selectedPost)closePost();
+    if(selectedPost)closePost({ restoreScroll: false });
     setActive(item);onChannelChange?.(item);
     setSelectedTopic('');setSearchInput('');setSearchQuery('');
     setPosts([]);setNextCursor('');
@@ -386,13 +446,24 @@ export default function CommunityPage({
     void loadPosts('',false,true,channelKey,name,sortMode,'',bookmarkedOnly);
   }
 
+  function hasChannelPills(p: CommunityPost) {
+    return Boolean((p.channels && p.channels.length > 0) || p.game);
+  }
+
   function labels(p:CommunityPost){
     return p.channels?.map(c=><button key={c.key} type="button" className="community-game-pill v3-pill" disabled={!c.enabled}
-      onClick={()=>selectChannel(c)}><ChannelIcon item={c}/>{c.name}</button>) ??
+      onClick={()=>selectChannel(c)}><ChannelIcon item={c}/><span>{c.name}</span></button>) ??
       (p.game && <span className="community-game-pill">{p.game.name}</span>);
   }
 
-  function closePost() {
+  function closePost(options?: { restoreScroll?: boolean }) {
+    const saved = feedScrollRef.current;
+    feedScrollRef.current = null;
+    if (options?.restoreScroll === false || !saved) {
+      pendingReturnRef.current = { type: 'reset' };
+    } else {
+      pendingReturnRef.current = { type: 'restore', scrollTop: saved.scrollTop, postId: saved.postId };
+    }
     detailRequest.current++;
     detailGeneration.current++;
     selectedPostId.current = null;
@@ -545,10 +616,12 @@ export default function CommunityPage({
     const reactionsReady = selectedPostViewerId === viewerId;
     const reactionBusy = reactingPostIds.has(selectedPost.id);
     const viewerReactions = reactionsReady ? selectedPost.viewerReactions : [];
+    const sourced = isSourcedPost(selectedPost);
+    const safeSourceUrl = sourced ? toSafeHttpsUrl(selectedPost.sourceUrl) : null;
     return (
-      <section className="page-stage community-stage">
+      <section ref={stageRef} className="page-stage community-stage">
         <div className="xlh-container xlh-detail-container">
-          <button className="xlh-back-link" type="button" onClick={closePost}>
+          <button ref={backLinkRef} className="xlh-back-link" type="button" onClick={() => closePost()}>
             <IconArrowLeft />
             <span>返回社区</span>
           </button>
@@ -559,22 +632,55 @@ export default function CommunityPage({
             ) : (
               <>
                 <div className="xlh-post-author-bar">
-                  <UserAvatar name={selectedPost.author.displayName} size="md" />
-                  <div className="xlh-post-author-meta">
-                    <strong>{selectedPost.author.displayName}</strong>
-                    <span>{formatDate(selectedPost.createdAt)}</span>
+                  <div className="xlh-post-author-identity">
+                    {sourced ? (
+                      <span className={`xlh-origin-badge is-${selectedPost.contentOrigin}`}>
+                        {formatOriginLabel(selectedPost.contentOrigin)}
+                      </span>
+                    ) : (
+                      <UserAvatar name={selectedPost.author.displayName} size="md" />
+                    )}
+                    <div className="xlh-post-author-meta">
+                      <strong>{sourced ? formatSourceName(selectedPost) : selectedPost.author.displayName}</strong>
+                      <span>
+                        {sourced ? formatSourceDateLabel(selectedPost) : formatDate(selectedPost.createdAt)}
+                        {sourced ? ` · 整理：${selectedPost.author.displayName}` : ''}
+                      </span>
+                    </div>
                   </div>
-                  {labels(selectedPost)}
+                  {hasChannelPills(selectedPost) ? (
+                    <div className="xlh-post-channel-pills">{labels(selectedPost)}</div>
+                  ) : null}
                 </div>
                 <h1>
                   {selectedPost.isPinned ? <span className="xlh-post-badge pinned">置顶</span> : null}
                   {selectedPost.isFeatured ? <span className="xlh-post-badge featured">精华</span> : null}
                   {selectedPost.title}
                 </h1>
+                {sourced ? (
+                  <div className="xlh-post-source-banner" aria-label="内容来源信息">
+                    <span className={`xlh-origin-badge is-${selectedPost.contentOrigin}`}>
+                      {formatOriginLabel(selectedPost.contentOrigin)}
+                    </span>
+                    <span className="xlh-post-source-text">
+                      来源：{formatSourceName(selectedPost)} · {formatSourceDateLabel(selectedPost)} · 站内整理：{selectedPost.author.displayName}
+                    </span>
+                    {safeSourceUrl ? (
+                      <a
+                        className="xlh-post-source-link"
+                        href={safeSourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        查看原文 ↗
+                      </a>
+                    ) : null}
+                  </div>
+                ) : null}
                 {selectedPost.topics && selectedPost.topics.length > 0 ? (
                   <div className="post-topic-tags">
                     {selectedPost.topics.map((topic) => (
-                      <button key={topic} type="button" className="post-topic-badge" onClick={() => { closePost(); handleSelectTopic(topic); }}>
+                      <button key={topic} type="button" className="post-topic-badge" onClick={() => { closePost({ restoreScroll: false }); handleSelectTopic(topic); }}>
                         #{topic}
                       </button>
                     ))}
@@ -734,7 +840,7 @@ export default function CommunityPage({
   }
 
   return (
-    <section className="page-stage community-stage">
+    <section ref={stageRef} className="page-stage community-stage">
       <div className="xlh-container v3-grid">
         <ChannelSidebar key={viewerId} viewer={viewerId} active={active} select={selectChannel} login={onRequireLogin}/>
         <div className="xlh-hub-main">
@@ -825,25 +931,43 @@ export default function CommunityPage({
               ) : null}
             </div>
           ) : (
-            <div className="xlh-feed-list">{posts.map((post) => (
+            <div className="xlh-feed-list">{posts.map((post) => {
+              const sourced = isSourcedPost(post);
+              const excerpt = formatPostExcerpt(post);
+              return (
               <article className="xlh-post-card" key={post.id}>
                 <div className="xlh-post-card-top">
-                  <div className="xlh-post-author">
-                    <UserAvatar name={post.author.displayName} size="sm" />
-                    <span className="xlh-author-name">{post.author.displayName}</span>
-                    <span className="xlh-meta-dot" aria-hidden="true">·</span>
-                    <time className="xlh-post-date">{formatDate(post.createdAt)}</time>
-                  </div>
-                  {labels(post)}
+                  {sourced ? (
+                    <div className="xlh-post-author xlh-post-author--sourced">
+                      <span className={`xlh-origin-badge is-${post.contentOrigin}`}>{formatOriginLabel(post.contentOrigin)}</span>
+                      <span className="xlh-author-name">{formatSourceName(post)}</span>
+                      <span className="xlh-meta-dot" aria-hidden="true">·</span>
+                      <time className="xlh-post-date">{formatSourceDateLabel(post)}</time>
+                      <span className="xlh-post-curator">整理：{post.author.displayName}</span>
+                    </div>
+                  ) : (
+                    <div className="xlh-post-author">
+                      <UserAvatar name={post.author.displayName} size="sm" />
+                      <span className="xlh-author-name">{post.author.displayName}</span>
+                      <span className="xlh-meta-dot" aria-hidden="true">·</span>
+                      <time className="xlh-post-date">{formatDate(post.createdAt)}</time>
+                    </div>
+                  )}
+                  {hasChannelPills(post) ? <div className="xlh-post-channel-pills">{labels(post)}</div> : null}
                 </div>
 
-                <button type="button" className="xlh-post-card-main" onClick={() => void openPost(post.id)}>
+                <button
+                  type="button"
+                  className="xlh-post-card-main"
+                  data-post-card-id={post.id}
+                  onClick={() => void openPost(post.id)}
+                >
                   <h2>
                     {post.isPinned ? <span className="xlh-post-badge pinned">置顶</span> : null}
                     {post.isFeatured ? <span className="xlh-post-badge featured">精华</span> : null}
                     {post.title}
                   </h2>
-                  <p>{post.content}</p>
+                  <p>{excerpt}</p>
                 </button>
 
                 <div className="xlh-post-card-bottom">
@@ -861,7 +985,8 @@ export default function CommunityPage({
                   </div>
                 </div>
               </article>
-            ))}</div>
+              );
+            })}</div>
           )}
           {nextCursor ? <button className="load-more" type="button" onClick={() => void loadPosts(nextCursor, true)}>加载更多帖子</button> : null}
         </div>
@@ -869,6 +994,28 @@ export default function CommunityPage({
       </div>
     </section>
   );
+}
+
+function isSourcedPost(post: CommunityPost): boolean {
+  return post.contentOrigin === 'repost' || post.contentOrigin === 'official_notice';
+}
+
+function formatOriginLabel(origin?: ContentOrigin): string {
+  if (origin === 'official_notice') return '游戏方公告';
+  if (origin === 'repost') return '转载';
+  return '';
+}
+
+function formatSourceName(post: CommunityPost): string {
+  const name = post.sourceName?.trim();
+  if (name) return name;
+  return post.contentOrigin === 'official_notice' ? '游戏方公告' : '转载内容';
+}
+
+function formatSourceDateLabel(post: CommunityPost): string {
+  const pub = post.sourcePublishedAt?.trim();
+  if (pub) return `原发于 ${pub}`;
+  return `整理于 ${formatDate(post.createdAt)}`;
 }
 
 function formatDate(value: string) {

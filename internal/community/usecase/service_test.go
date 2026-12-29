@@ -13,21 +13,52 @@ import (
 
 func TestServiceListPosts(t *testing.T) {
 	created := time.Date(2026, 8, 31, 10, 0, 0, 123000000, time.UTC)
-	store := &fakeStore{posts: []entity.Post{{ID: 3, CreatedAt: created}, {ID: 2, CreatedAt: created.Add(-time.Second)}, {ID: 1, CreatedAt: created.Add(-2 * time.Second)}}}
-	service := NewService(store, &fakeCatalog{exists: true})
-	page, err := service.ListPosts(context.Background(), ListPostsInput{GameID: 9, ViewerID: 7, Query: " guide ", Limit: 2})
-	if err != nil || len(page.Items) != 2 || page.NextCursor == "" {
-		t.Fatalf("page=%+v err=%v", page, err)
-	}
-	if store.postFilter.GameID != 9 || store.postFilter.ViewerID != 7 || store.postFilter.Query != "guide" || store.postFilter.Limit != 3 {
-		t.Fatalf("filter=%+v", store.postFilter)
-	}
-	if _, err := service.ListPosts(context.Background(), ListPostsInput{Cursor: page.NextCursor, Limit: 2}); err != nil {
-		t.Fatal(err)
-	}
-	if store.postFilter.Cursor.ID != 2 || !store.postFilter.Cursor.CreatedAt.Equal(created.Add(-time.Second)) {
-		t.Fatalf("cursor=%+v", store.postFilter.Cursor)
-	}
+
+	t.Run("no query uses keyset cursor pagination", func(t *testing.T) {
+		store := &fakeStore{posts: []entity.Post{{ID: 3, CreatedAt: created}, {ID: 2, CreatedAt: created.Add(-time.Second)}, {ID: 1, CreatedAt: created.Add(-2 * time.Second)}}}
+		service := NewService(store, &fakeCatalog{exists: true})
+		page, err := service.ListPosts(context.Background(), ListPostsInput{GameID: 9, ViewerID: 7, Limit: 2})
+		if err != nil || len(page.Items) != 2 || page.NextCursor == "" {
+			t.Fatalf("page=%+v err=%v", page, err)
+		}
+		if store.postFilter.GameID != 9 || store.postFilter.ViewerID != 7 || store.postFilter.Query != "" || store.postFilter.Limit != 3 {
+			t.Fatalf("filter=%+v", store.postFilter)
+		}
+		if _, err := service.ListPosts(context.Background(), ListPostsInput{Cursor: page.NextCursor, Limit: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if store.postFilter.Cursor.ID != 2 || !store.postFilter.Cursor.CreatedAt.Equal(created.Add(-time.Second)) {
+			t.Fatalf("cursor=%+v", store.postFilter.Cursor)
+		}
+		// Passing an offset cursor to keyset mode must fail cleanly.
+		if _, err := service.ListPosts(context.Background(), ListPostsInput{Cursor: encodeOffsetCursor(2), Limit: 2}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for cross-mode offset cursor, got %v", err)
+		}
+	})
+
+	t.Run("non-empty query uses offset pagination and rejects keyset cursor", func(t *testing.T) {
+		store := &fakeStore{posts: []entity.Post{{ID: 3, CreatedAt: created}, {ID: 2, CreatedAt: created.Add(-time.Second)}, {ID: 1, CreatedAt: created.Add(-2 * time.Second)}}}
+		service := NewService(store, &fakeCatalog{exists: true})
+		page, err := service.ListPosts(context.Background(), ListPostsInput{GameID: 9, ViewerID: 7, Query: " guide ", Limit: 2})
+		if err != nil || len(page.Items) != 2 || page.NextCursor != encodeOffsetCursor(2) {
+			t.Fatalf("page=%+v err=%v", page, err)
+		}
+		if store.postFilter.Query != "guide" || store.postFilter.Offset != 0 || store.postFilter.Limit != 3 {
+			t.Fatalf("filter=%+v", store.postFilter)
+		}
+		if _, err := service.ListPosts(context.Background(), ListPostsInput{Query: "guide", Cursor: page.NextCursor, Limit: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if store.postFilter.Offset != 2 {
+			t.Fatalf("offset=%d", store.postFilter.Offset)
+		}
+		// Passing a keyset cursor to search offset mode must fail cleanly.
+		if _, err := service.ListPosts(context.Background(), ListPostsInput{Query: "guide", Cursor: encodeCursor(created, 2), Limit: 2}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for cross-mode keyset cursor, got %v", err)
+		}
+	})
+
+	service := NewService(&fakeStore{}, &fakeCatalog{exists: true})
 	for _, input := range []ListPostsInput{{GameID: -1}, {ViewerID: -1}, {Limit: 51}, {Cursor: "bad***"}, {Query: strings.Repeat("界", 101)}} {
 		if _, err := service.ListPosts(context.Background(), input); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("input=%+v err=%v", input, err)
@@ -100,8 +131,9 @@ func TestServiceDeletePost(t *testing.T) {
 }
 
 func TestServiceModeratePost(t *testing.T) {
-	store := &fakeStore{post: entity.Post{ID: 5}}
-	service := NewService(store, &fakeCatalog{})
+	store := &fakeStore{post: entity.Post{ID: 5, Status: entity.StatusHidden}}
+	enq := &spyEnqueuer{}
+	service := NewService(store, &fakeCatalog{}).WithEmbeddingEnqueuer(enq)
 	if _, err := service.ModeratePost(context.Background(), user(3), 5, "hidden"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("err=%v", err)
 	}
@@ -110,6 +142,83 @@ func TestServiceModeratePost(t *testing.T) {
 	}
 	if _, err := service.ModeratePost(context.Background(), admin(1), 5, "hidden"); err != nil || store.postStatus != entity.StatusHidden {
 		t.Fatalf("status=%q err=%v", store.postStatus, err)
+	}
+	if len(enq.ids) != 0 {
+		t.Fatalf("expected 0 enqueues when hiding post, got %v", enq.ids)
+	}
+	store.post.Status = entity.StatusPublished
+	if _, err := service.ModeratePost(context.Background(), admin(1), 5, "published"); err != nil || store.postStatus != entity.StatusPublished {
+		t.Fatalf("status=%q err=%v", store.postStatus, err)
+	}
+	if len(enq.ids) != 1 || enq.ids[0] != 5 {
+		t.Fatalf("expected single enqueue [5] on publish, got %v", enq.ids)
+	}
+	// Nil enqueuer must not panic on publish.
+	if _, err := NewService(store, &fakeCatalog{}).ModeratePost(context.Background(), admin(1), 5, "published"); err != nil {
+		t.Fatalf("nil enqueuer moderate err=%v", err)
+	}
+}
+
+func TestServiceAdminGovernanceAndExactIDParsing(t *testing.T) {
+	created := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	store := &fakeAdminStore{
+		fakeStore: &fakeStore{
+			post:  entity.Post{ID: 51, Title: "原题", Status: entity.StatusHidden, CreatedAt: created},
+			posts: []entity.Post{{ID: 51, CreatedAt: created}, {ID: 48, CreatedAt: created.Add(-time.Second)}},
+		},
+	}
+	enq := &spyEnqueuer{}
+	service := NewService(store, &fakeCatalog{}).WithEmbeddingEnqueuer(enq)
+
+	if _, err := service.AdminListPosts(context.Background(), user(2), AdminListPostsInput{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-admin list err=%v", err)
+	}
+	if _, err := service.AdminListPosts(context.Background(), admin(1), AdminListPostsInput{Query: "#51", Status: "hidden", ContentOrigin: "repost"}); err != nil {
+		t.Fatalf("admin list err=%v", err)
+	}
+	if store.adminFilter.ExactID != 51 || store.adminFilter.Status != entity.StatusHidden || store.adminFilter.ContentOrigin != entity.OriginRepost {
+		t.Fatalf("unexpected filter=%+v", store.adminFilter)
+	}
+	// Overflowing numeric query must gracefully fall back to ExactID=0 without error.
+	if _, err := service.AdminListPosts(context.Background(), admin(1), AdminListPostsInput{Query: "9999999999999999999999999"}); err != nil || store.adminFilter.ExactID != 0 {
+		t.Fatalf("overflow exactID=%d err=%v", store.adminFilter.ExactID, err)
+	}
+	if _, err := service.AdminGetPost(context.Background(), user(2), 51); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-admin get err=%v", err)
+	}
+	got, err := service.AdminGetPost(context.Background(), admin(1), 51)
+	if err != nil || got.ID != 51 || !store.includeNonPublic {
+		t.Fatalf("admin get=%+v includeNonPublic=%v err=%v", got, store.includeNonPublic, err)
+	}
+
+	// Updating hidden -> hidden must enqueue 0 embeddings.
+	_, err = service.AdminUpdatePost(context.Background(), admin(1), 51, entity.AdminPostUpdate{
+		Title:       "精选标题",
+		Summary:     "卡片摘要",
+		Topics:      []string{"游戏评测"},
+		Attribution: entity.PostAttribution{ContentOrigin: entity.OriginRepost, SourceName: "Steam 玩家原评"},
+		Status:      entity.StatusHidden,
+	})
+	if err != nil || len(enq.ids) != 0 {
+		t.Fatalf("hidden->hidden err=%v enq=%v", err, enq.ids)
+	}
+	// Updating hidden -> published must enqueue post ID once.
+	_, err = service.AdminUpdatePost(context.Background(), admin(1), 51, entity.AdminPostUpdate{
+		Title:       "精选标题",
+		Summary:     "卡片摘要",
+		Topics:      []string{"游戏评测"},
+		Attribution: entity.PostAttribution{ContentOrigin: entity.OriginRepost, SourceName: "Steam 玩家原评"},
+		Status:      entity.StatusPublished,
+	})
+	if err != nil || len(enq.ids) != 1 || enq.ids[0] != 51 {
+		t.Fatalf("hidden->published err=%v enq=%v", err, enq.ids)
+	}
+	// Nil enqueuer must not panic on AdminUpdatePost publish.
+	if _, err := NewService(store, &fakeCatalog{}).AdminUpdatePost(context.Background(), admin(1), 51, entity.AdminPostUpdate{
+		Title:  "标题",
+		Status: entity.StatusPublished,
+	}); err != nil {
+		t.Fatalf("nil enqueuer admin update err=%v", err)
 	}
 }
 
@@ -278,8 +387,53 @@ func (s *fakeStore) UpdatePost(_ context.Context, _ int64, viewerID int64, draft
 	return s.post, nil
 }
 func (s *fakeStore) DeletePost(context.Context, int64) error { s.deletedPost = true; return nil }
+
+type spyEnqueuer struct {
+	ids []int64
+}
+
+func (e *spyEnqueuer) Enqueue(postID int64) {
+	e.ids = append(e.ids, postID)
+}
+
+type fakeAdminStore struct {
+	*fakeStore
+	adminFilter      AdminPostFilter
+	adminUpdate      entity.AdminPostUpdate
+	includeNonPublic bool
+}
+
+func (s *fakeAdminStore) GetPost(_ context.Context, _ int64, viewerID int64, includeNonPublic bool) (entity.Post, error) {
+	s.getPostCalls++
+	s.postViewerID = viewerID
+	s.includeNonPublic = includeNonPublic
+	return s.post, s.postErr
+}
+
+func (s *fakeAdminStore) AdminListPosts(_ context.Context, filter AdminPostFilter) ([]entity.Post, error) {
+	s.adminFilter = filter
+	return s.posts, nil
+}
+
+func (s *fakeAdminStore) AdminUpdatePost(_ context.Context, id int64, update entity.AdminPostUpdate) (entity.Post, error) {
+	s.adminUpdate = update
+	updated := s.post
+	updated.ID = id
+	updated.Title = update.Title
+	updated.Summary = update.Summary
+	updated.Topics = update.Topics
+	updated.ContentOrigin = update.Attribution.ContentOrigin
+	updated.SourceName = update.Attribution.SourceName
+	updated.SourceURL = update.Attribution.SourceURL
+	updated.SourcePublishedAt = update.Attribution.SourcePublishedAt
+	updated.Status = update.Status
+	s.post = updated
+	return updated, nil
+}
+
 func (s *fakeStore) ModeratePost(_ context.Context, _ int64, status entity.Status) (entity.Post, error) {
 	s.postStatus = status
+	s.post.Status = status
 	return s.post, nil
 }
 func (s *fakeStore) ListComments(_ context.Context, filter CommentFilter) ([]entity.Comment, error) {

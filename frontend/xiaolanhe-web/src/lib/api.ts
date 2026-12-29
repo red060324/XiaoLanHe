@@ -253,12 +253,19 @@ export type Channel = {
   enabled: boolean; followed: boolean; postCount: number; replyCount: number;
 };
 export type Topic = { name: string; official: boolean; count: number };
+export type ContentOrigin = 'original' | 'repost' | 'official_notice';
+
 export type CommunityPost = {
   channels?: Channel[];
   id: string;
   title: string;
+  summary?: string;
   content: string;
   topics?: string[];
+  contentOrigin?: ContentOrigin;
+  sourceName?: string;
+  sourceUrl?: string;
+  sourcePublishedAt?: string;
   status: 'published' | 'hidden';
   author: CommunityAuthor;
   game?: { id: string; slug: string; name: string };
@@ -273,6 +280,26 @@ export type CommunityPost = {
   viewerReactions: Array<'like' | 'helpful' | 'funny'>;
   createdAt: string;
   updatedAt: string;
+};
+
+export type AdminCommunityPostsFilter = {
+  status?: '' | 'all' | 'published' | 'hidden';
+  contentOrigin?: '' | ContentOrigin;
+  channelKey?: string;
+  query?: string;
+  cursor?: string;
+  limit?: number;
+};
+
+export type AdminPostUpdateInput = {
+  title: string;
+  summary: string;
+  topics: string[];
+  contentOrigin: ContentOrigin;
+  sourceName: string;
+  sourceUrl: string;
+  sourcePublishedAt: string | null;
+  status: 'published' | 'hidden';
 };
 
 export type CommunityComment = {
@@ -736,6 +763,63 @@ export async function setCommunityPostFlags(
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(flags)
+    }
+  );
+  return result.post;
+}
+
+export async function listAdminCommunityPosts(
+  filter: AdminCommunityPostsFilter = {},
+  signal?: AbortSignal
+): Promise<Page<CommunityPost>> {
+  const params = new URLSearchParams();
+  if (filter.status && filter.status !== 'all') params.set('status', filter.status);
+  if (filter.contentOrigin) params.set('contentOrigin', filter.contentOrigin);
+  if (filter.channelKey?.trim()) params.set('channelKey', filter.channelKey.trim());
+  if (filter.query?.trim()) params.set('q', filter.query.trim());
+  if (filter.cursor) params.set('cursor', filter.cursor);
+  if (filter.limit && filter.limit > 0) params.set('limit', String(filter.limit));
+  const qs = params.toString();
+  return requestJSON<Page<CommunityPost>>(`/api/admin/community/posts${qs ? `?${qs}` : ''}`, { signal });
+}
+
+export async function getAdminCommunityPost(id: string, signal?: AbortSignal): Promise<CommunityPost> {
+  const result = await requestJSON<{ post: CommunityPost }>(
+    `/api/admin/community/posts/${encodeURIComponent(id)}`,
+    { signal }
+  );
+  return result.post;
+}
+
+export async function updateAdminCommunityPost(
+  id: string,
+  input: AdminPostUpdateInput,
+  signal?: AbortSignal
+): Promise<CommunityPost> {
+  const result = await requestJSON<{ post: CommunityPost }>(
+    `/api/admin/community/posts/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal
+    }
+  );
+  return result.post;
+}
+
+export async function moderateCommunityPost(
+  id: string,
+  status: 'published' | 'hidden',
+  signal?: AbortSignal
+): Promise<CommunityPost> {
+  const result = await requestJSON<{ post: CommunityPost }>(
+    `/api/admin/community/posts/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+      signal
     }
   );
   return result.post;

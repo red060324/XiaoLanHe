@@ -42,6 +42,17 @@ type PostFilter struct {
 	Bookmarked   bool
 }
 
+type AdminPostFilter struct {
+	Status        entity.Status
+	ContentOrigin entity.ContentOrigin
+	ChannelKey    string
+	Query         string
+	ExactID       int64
+	Cursor        Cursor
+	Offset        int
+	Limit         int
+}
+
 type CommentFilter struct {
 	PostID int64
 	RootID int64
@@ -56,6 +67,19 @@ type V2Store interface {
 	IncrementView(ctx context.Context, postID, viewerID int64) error
 	CreateReply(ctx context.Context, postID, authorID, rootID, replyToCommentID, replyToUserID int64, content string) (entity.Comment, error)
 	ListReplies(ctx context.Context, postID, rootID int64, cursor Cursor, limit int) ([]entity.Comment, error)
+}
+
+// AdminStore is an optional Store extension providing admin governance reads and curation edits.
+type AdminStore interface {
+	AdminListPosts(ctx context.Context, filter AdminPostFilter) ([]entity.Post, error)
+	AdminUpdatePost(ctx context.Context, id int64, update entity.AdminPostUpdate) (entity.Post, error)
+}
+
+// ImportStore is an optional Store extension used by ingestion tools for non-deleted
+// deduplication and structured attribution persistence.
+type ImportStore interface {
+	ListImportDedupKeys(ctx context.Context, gameID int64) (sourceRefs map[string]bool, titles map[string]bool, err error)
+	CreateImportedPost(ctx context.Context, authorID int64, draft entity.PostDraft, meta entity.ImportPostMeta) (entity.Post, error)
 }
 
 type Store interface {
@@ -122,6 +146,15 @@ type ListPostsInput struct {
 	Limit            int
 }
 
+type AdminListPostsInput struct {
+	Status        string
+	ContentOrigin string
+	ChannelKey    string
+	Query         string
+	Cursor        string
+	Limit         int
+}
+
 type PostPage struct {
 	Items      []entity.Post
 	NextCursor string
@@ -184,7 +217,7 @@ func (s *Service) listStandardPosts(ctx context.Context, in ListPostsInput, sort
 		Sort:         sortMode,
 		Bookmarked:   in.Bookmarked,
 	}
-	useOffset := sortMode == entity.SortHot || sortMode == entity.SortFeatured || in.Bookmarked
+	useOffset := sortMode == entity.SortHot || sortMode == entity.SortFeatured || in.Bookmarked || query != ""
 	if useOffset {
 		offset, err := decodeOffsetCursor(in.Cursor)
 		if err != nil {
@@ -213,6 +246,145 @@ func (s *Service) listStandardPosts(ctx context.Context, in ListPostsInput, sort
 		}
 	}
 	return result, nil
+}
+
+func (s *Service) AdminListPosts(ctx context.Context, principal auth.Principal, in AdminListPostsInput) (PostPage, error) {
+	if !principal.IsAdmin() {
+		return PostPage{}, ErrForbidden
+	}
+	adminStore, ok := s.store.(AdminStore)
+	if !ok {
+		return PostPage{}, ErrInvalidInput
+	}
+	var status entity.Status
+	rawStatus := strings.ToLower(strings.TrimSpace(in.Status))
+	if rawStatus != "" && rawStatus != "all" {
+		parsed, err := entity.ParseModerationStatus(rawStatus)
+		if err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		status = parsed
+	}
+	var origin entity.ContentOrigin
+	if strings.TrimSpace(in.ContentOrigin) != "" {
+		parsed, err := entity.ParseContentOrigin(in.ContentOrigin)
+		if err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		origin = parsed
+	}
+	channelKey := strings.TrimSpace(in.ChannelKey)
+	if channelKey != "" {
+		if _, _, err := entity.ParseChannel(channelKey); err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+	}
+	query := strings.TrimSpace(in.Query)
+	if utf8.RuneCountInString(query) > 100 {
+		return PostPage{}, ErrInvalidInput
+	}
+	limit := in.Limit
+	if limit == 0 {
+		limit = 20
+	}
+	if limit < 1 || limit > 50 {
+		return PostPage{}, ErrInvalidInput
+	}
+	filter := AdminPostFilter{
+		Status:        status,
+		ContentOrigin: origin,
+		ChannelKey:    channelKey,
+		Query:         query,
+		ExactID:       parseExactPostID(query),
+		Limit:         limit + 1,
+	}
+	useOffset := query != ""
+	if useOffset {
+		offset, err := decodeOffsetCursor(in.Cursor)
+		if err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		filter.Offset = offset
+	} else {
+		cursor, _, err := pageInput(in.Cursor, limit)
+		if err != nil {
+			return PostPage{}, ErrInvalidInput
+		}
+		filter.Cursor = cursor
+	}
+	items, err := adminStore.AdminListPosts(ctx, filter)
+	if err != nil {
+		return PostPage{}, err
+	}
+	result := PostPage{Items: items}
+	if len(items) > limit {
+		result.Items = items[:limit]
+		if useOffset {
+			result.NextCursor = encodeOffsetCursor(filter.Offset + limit)
+		} else {
+			last := result.Items[len(result.Items)-1]
+			result.NextCursor = encodeCursor(last.CreatedAt, last.ID)
+		}
+	}
+	return result, nil
+}
+
+func (s *Service) AdminGetPost(ctx context.Context, principal auth.Principal, id int64) (entity.Post, error) {
+	if !principal.IsAdmin() {
+		return entity.Post{}, ErrForbidden
+	}
+	if id <= 0 {
+		return entity.Post{}, ErrNotFound
+	}
+	return s.store.GetPost(ctx, id, principal.UserID, true)
+}
+
+func (s *Service) AdminUpdatePost(ctx context.Context, principal auth.Principal, id int64, update entity.AdminPostUpdate) (entity.Post, error) {
+	if !principal.IsAdmin() {
+		return entity.Post{}, ErrForbidden
+	}
+	if id <= 0 {
+		return entity.Post{}, ErrNotFound
+	}
+	adminStore, ok := s.store.(AdminStore)
+	if !ok {
+		return entity.Post{}, ErrInvalidInput
+	}
+	normalized, err := update.Normalize()
+	if err != nil {
+		return entity.Post{}, ErrInvalidInput
+	}
+	post, err := adminStore.AdminUpdatePost(ctx, id, normalized)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	if post.Status == entity.StatusPublished && s.enqueuer != nil {
+		s.enqueuer.Enqueue(post.ID)
+	}
+	return post, nil
+}
+
+func parseExactPostID(query string) int64 {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return 0
+	}
+	trimmed = strings.TrimPrefix(trimmed, "#")
+	trimmed = strings.TrimPrefix(trimmed, "＃")
+	trimmed = strings.TrimSpace(trimmed)
+	if trimmed == "" {
+		return 0
+	}
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			return 0
+		}
+	}
+	id, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 func (s *Service) GetPost(ctx context.Context, id, viewerID int64) (entity.Post, error) {
@@ -302,7 +474,14 @@ func (s *Service) ModeratePost(ctx context.Context, principal auth.Principal, id
 	if id <= 0 {
 		return entity.Post{}, ErrNotFound
 	}
-	return s.store.ModeratePost(ctx, id, status)
+	post, err := s.store.ModeratePost(ctx, id, status)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	if post.Status == entity.StatusPublished && s.enqueuer != nil {
+		s.enqueuer.Enqueue(post.ID)
+	}
+	return post, nil
 }
 
 type ListCommentsInput struct {

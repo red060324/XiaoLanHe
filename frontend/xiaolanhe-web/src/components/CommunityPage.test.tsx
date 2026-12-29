@@ -463,3 +463,125 @@ it('combines featured and exact topic search, then clears scope when switching c
   fireEvent.click(screen.getByText('全部讨论'));
   expect(api.listCommunityPosts).toHaveBeenLastCalledWith('','','','recommend','',false,true);
 });
+
+describe('CommunityPage governance display and scroll/focus state machine', () => {
+  it('renders structured attribution for repost and official_notice while keeping original/legacy posts unchanged', async () => {
+    const repostPost = {
+      ...post,
+      id: '21',
+      title: '星露谷物语长评',
+      summary: '种田与钓鱼都让人静下心来。',
+      content: '**原文粗体**\n---\n> 引用',
+      contentOrigin: 'repost' as const,
+      sourceName: 'Steam 玩家原评',
+      sourceUrl: 'https://steamcommunity.com/profiles/1/recommended/413150/',
+      sourcePublishedAt: '2024-05-01'
+    };
+    const noticePost = {
+      ...post,
+      id: '22',
+      title: '缺氧 1.6 补丁说明',
+      content: '### 核心修复\n- 修复温度视图\n---\n<script>alert(1)</script>',
+      contentOrigin: 'official_notice' as const,
+      sourceName: 'Steam 游戏方公告',
+      sourceUrl: 'http://insecure.example/notice'
+    };
+    const legacyPost = {
+      ...post,
+      id: '23',
+      title: '玩家原创帖',
+      content: '普通原创正文'
+    };
+
+    api.listCommunityPosts.mockResolvedValue({ items: [repostPost, noticePost, legacyPost] });
+    api.getCommunityPost.mockResolvedValueOnce(repostPost).mockResolvedValueOnce(noticePost);
+
+    const { container } = render(<CommunityPage user={user} games={[]} onRequireLogin={vi.fn()} />);
+
+    expect(await screen.findByText('种田与钓鱼都让人静下心来。')).toBeInTheDocument();
+    expect(screen.getByText('转载')).toBeInTheDocument();
+    expect(screen.getByText('原发于 2024-05-01')).toBeInTheDocument();
+    expect(screen.getAllByText('整理：Player').length).toBe(2);
+
+    // official_notice uses 游戏方公告 (never 官方公告 or 已获转载许可) and shows 整理于 when sourcePublishedAt is missing.
+    expect(screen.getByText('游戏方公告')).toBeInTheDocument();
+    expect(screen.getByText(/整理于/)).toBeInTheDocument();
+    expect(container.textContent).not.toContain('官方公告');
+    expect(container.textContent).not.toContain('已获转载许可');
+    // Stripped excerpt hides raw Markdown tokens without executing HTML.
+    expect(screen.getByText(/核心修复 修复温度视图/)).toBeInTheDocument();
+    expect(container.querySelector('script')).toBeNull();
+
+    // Detail view for repost: shows strict https 查看原文 ↗ link.
+    fireEvent.click(screen.getByRole('button', { name: /星露谷物语长评/ }));
+    const link = await screen.findByRole('link', { name: '查看原文 ↗' });
+    expect(link).toHaveAttribute('href', 'https://steamcommunity.com/profiles/1/recommended/413150/');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+
+    // Return & open notice with http:// sourceUrl: must NOT render 查看原文 ↗ link.
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
+    fireEvent.click(await screen.findByRole('button', { name: /缺氧 1.6 补丁说明/ }));
+    await screen.findByRole('heading', { name: '缺氧 1.6 补丁说明', level: 1 });
+    expect(screen.queryByRole('link', { name: '查看原文 ↗' })).toBeNull();
+  });
+
+  it('saves/restores .page-stage scrollTop and focus on normal return, resets on initialPost/channel/topic/viewer change, and survives post deletion', async () => {
+    const postA = { ...post, id: '31', title: 'First Long Post', topics: ['攻略心得'] };
+    const postB = { ...post, id: '32', title: 'Second Long Post', topics: ['游戏评测'] };
+    api.listCommunityPosts.mockResolvedValue({ items: [postA, postB] });
+    api.getCommunityPost.mockResolvedValue(postA);
+
+    const { container, rerender } = render(<CommunityPage user={user} games={[]} onRequireLogin={vi.fn()} />);
+    await screen.findByRole('button', { name: /First Long Post/ });
+
+    const stage = container.querySelector('section.page-stage') as HTMLElement;
+    stage.scrollTop = 420;
+
+    // 1. Open from feed: resets scrollTop to 0 and focuses back button.
+    fireEvent.click(screen.getByRole('button', { name: /First Long Post/ }));
+    const backBtn = await screen.findByRole('button', { name: '返回社区' });
+    expect(stage.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(backBtn);
+
+    // 2. Normal return restores scrollTop = 420 and focuses source card button.
+    stage.scrollTop = 310;
+    fireEvent.click(backBtn);
+    const cardA = await screen.findByRole('button', { name: /First Long Post/ });
+    expect(stage.scrollTop).toBe(420);
+    expect(document.activeElement).toBe(cardA);
+
+    // 3. Clicking topic inside detail resets scrollTop to 0 instead of restoring old position.
+    fireEvent.click(cardA);
+    await screen.findByRole('heading', { name: 'First Long Post', level: 1 });
+    stage.scrollTop = 260;
+    fireEvent.click(screen.getByRole('button', { name: '#攻略心得' }));
+    await screen.findByRole('heading', { name: '玩家社区', level: 1 });
+    expect(stage.scrollTop).toBe(0);
+
+    // 4. Direct entry via initialPost -> scroll inside detail -> return resets scrollTop to 0 (no reverse bleed).
+    const onConsumed = vi.fn();
+    rerender(<CommunityPage user={user} games={[]} initialPost={postB} onInitialPostConsumed={onConsumed} onRequireLogin={vi.fn()} />);
+    await screen.findByRole('heading', { name: 'Second Long Post', level: 1 });
+    expect(stage.scrollTop).toBe(0);
+    stage.scrollTop = 550;
+    fireEvent.click(screen.getByRole('button', { name: '返回社区' }));
+    await screen.findByRole('heading', { name: '玩家社区', level: 1 });
+    expect(stage.scrollTop).toBe(0);
+
+    // 5. Deleting a post returns cleanly even though source card is gone.
+    api.deleteCommunityPost.mockResolvedValueOnce(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    stage.scrollTop = 180;
+    fireEvent.click(await screen.findByRole('button', { name: /First Long Post/ }));
+    await screen.findByRole('heading', { name: 'First Long Post', level: 1 });
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await screen.findByRole('heading', { name: '玩家社区', level: 1 });
+    expect(screen.queryByRole('button', { name: /First Long Post/ })).toBeNull();
+
+    // 6. Switching viewer clears saved scroll snapshot cleanly.
+    stage.scrollTop = 240;
+    rerender(<CommunityPage user={{ ...user, id: '99', displayName: 'Other' }} games={[]} onRequireLogin={vi.fn()} />);
+    await waitFor(() => expect(api.listCommunityPosts).toHaveBeenCalled());
+  });
+});

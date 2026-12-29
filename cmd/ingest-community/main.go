@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -49,20 +50,34 @@ type demoUserEnsurer interface {
 }
 
 func main() {
+	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout))
+}
+
+func runCLI(args []string, stdin io.Reader, stdout io.Writer) int {
+	fs := flag.NewFlagSet("ingest-community", flag.ContinueOnError)
 	var (
-		exportPath     = flag.String("export", "", "export fetched Steam community reviews/news JSON to path (use '-' for stdout)")
-		importPath     = flag.String("import", "", "import Steam community seeds JSON from path (use '-' for stdin) into PostgreSQL")
-		appIDsFlag     = flag.String("appids", "", "optional comma-separated Steam AppIDs overriding the default 45-game roster")
-		reviewsPerGame = flag.Int("reviews-per-game", 2, "maximum top-rated Chinese player reviews per game")
-		newsPerGame    = flag.Int("news-per-game", 1, "maximum official Steam announcements per game")
-		pace           = flag.Duration("pace", 600*time.Millisecond, "polite delay between Steam requests during --export")
-		steamTimeout   = flag.Duration("steam-timeout", 20*time.Second, "per-request Steam HTTP timeout")
+		exportPath     = fs.String("export", "", "export fetched Steam community reviews/news JSON to path (use '-' for stdout)")
+		importPath     = fs.String("import", "", "import Steam community seeds JSON from path (use '-' for stdin) into PostgreSQL")
+		statusFlag     = fs.String("status", string(communityentity.StatusHidden), "initial moderation status for imported posts (hidden|published)")
+		appIDsFlag     = fs.String("appids", "", "optional comma-separated Steam AppIDs overriding the default 45-game roster")
+		reviewsPerGame = fs.Int("reviews-per-game", 2, "maximum top-rated Chinese player reviews per game")
+		newsPerGame    = fs.Int("news-per-game", 1, "maximum official Steam announcements per game")
+		pace           = fs.Duration("pace", 600*time.Millisecond, "polite delay between Steam requests during --export")
+		steamTimeout   = fs.Duration("steam-timeout", 20*time.Second, "per-request Steam HTTP timeout")
 	)
-	flag.Parse()
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	if strings.TrimSpace(*exportPath) == "" && strings.TrimSpace(*importPath) == "" {
 		slog.Error("either --export or --import is required")
-		os.Exit(2)
+		return 2
+	}
+
+	targetStatus, err := parseImportStatus(*statusFlag)
+	if err != nil {
+		slog.Error("invalid --status", "status", *statusFlag, "error", err)
+		return 2
 	}
 
 	ctx := context.Background()
@@ -71,7 +86,7 @@ func main() {
 		roster, err := resolveRoster(*appIDsFlag)
 		if err != nil {
 			slog.Error("invalid --appids", "error", err)
-			os.Exit(2)
+			return 2
 		}
 		client := steam.NewClient(steam.ClientConfig{
 			Timeout:    *steamTimeout,
@@ -80,33 +95,33 @@ func main() {
 		bundle, err := exportCommunityBundle(ctx, client, roster, *reviewsPerGame, *newsPerGame, *pace)
 		if err != nil {
 			slog.Error("export community bundle failed", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		if err := writeExportBundle(*exportPath, bundle); err != nil {
 			slog.Error("write export bundle failed", "error", err)
-			os.Exit(1)
+			return 1
 		}
 		slog.Info("steam community export completed", "games", bundle.GamesCount, "posts", len(bundle.Posts), "path", *exportPath)
 		if strings.TrimSpace(*importPath) == "" {
-			return
+			return 0
 		}
 	}
 
-	bundle, err := readImportBundle(*importPath, os.Stdin)
+	bundle, err := readImportBundle(*importPath, stdin)
 	if err != nil {
 		slog.Error("read import bundle failed", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	databaseURL := strings.TrimSpace(os.Getenv("XLH_DATABASE_URL"))
 	if databaseURL == "" {
 		slog.Error("XLH_DATABASE_URL is required for --import")
-		os.Exit(1)
+		return 1
 	}
 	dbCfg, err := config.LoadDatabaseConfig()
 	if err != nil {
 		slog.Error("load database config failed", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	dbCfg.MaxOpenConnections = 4
 	dbCfg.MaxIdleConnections = 2
@@ -116,7 +131,7 @@ func main() {
 	openCancel()
 	if err != nil {
 		slog.Error("open storage failed", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	defer stores.Close()
 
@@ -125,16 +140,25 @@ func main() {
 	migCancel()
 	if err != nil {
 		slog.Error("migrate database failed", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
-	stats, err := importCommunityBundle(ctx, stores, stores.Catalog, stores.Community, bundle)
+	stats, err := importCommunityBundle(ctx, stores, stores.Catalog, stores.Community, bundle, targetStatus)
 	if err != nil {
 		slog.Error("import community bundle failed", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	encoded, _ := json.MarshalIndent(stats, "", "  ")
-	fmt.Println(string(encoded))
+	_, _ = fmt.Fprintln(stdout, string(encoded))
+	return 0
+}
+
+func parseImportStatus(raw string) (communityentity.Status, error) {
+	status, err := communityentity.ParseModerationStatus(raw)
+	if err != nil {
+		return "", fmt.Errorf("status must be 'hidden' or 'published': %w", err)
+	}
+	return status, nil
 }
 
 func resolveRoster(raw string) ([]steam.RosterEntry, error) {
@@ -251,15 +275,51 @@ func importCommunityBundle(
 	catalogStore catalog.Store,
 	communityStore community.Store,
 	bundle steam.CommunityExportBundle,
+	targetStatus communityentity.Status,
 ) (importStats, error) {
-	// 1. Ensure all 6 dedicated non-admin demo authors with random unguessable bcrypt hashes.
-	authorIDs := make(map[string]int64, len(demoAuthors))
+	return importCommunityBundleWithHasher(ctx, users, catalogStore, communityStore, bundle, targetStatus, (password.Bcrypt{}).Hash)
+}
+
+func importCommunityBundleWithHasher(
+	ctx context.Context,
+	users demoUserEnsurer,
+	catalogStore catalog.Store,
+	communityStore community.Store,
+	bundle steam.CommunityExportBundle,
+	targetStatus communityentity.Status,
+	hashPassword func(string) (string, error),
+) (importStats, error) {
+	status, err := parseImportStatus(string(targetStatus))
+	if err != nil {
+		return importStats{}, err
+	}
+	importStore, ok := communityStore.(community.ImportStore)
+	if !ok {
+		return importStats{}, fmt.Errorf("community store does not implement ImportStore")
+	}
+
+	// 1. Ensure dedicated non-admin demo authors referenced by this bundle (with fallback demo_player_k).
+	neededHandles := make(map[string]bool)
+	for _, seed := range bundle.Posts {
+		if h := strings.TrimSpace(seed.AuthorHandle); h != "" {
+			neededHandles[h] = true
+		} else {
+			neededHandles["demo_player_k"] = true
+		}
+	}
+	if len(bundle.Posts) > 0 {
+		neededHandles["demo_player_k"] = true
+	}
+	authorIDs := make(map[string]int64, len(neededHandles))
 	for _, spec := range demoAuthors {
+		if !neededHandles[spec.Handle] {
+			continue
+		}
 		randomSecret, randErr := randomHex(24)
 		if randErr != nil {
 			return importStats{}, fmt.Errorf("generate demo password for %s: %w", spec.Handle, randErr)
 		}
-		hash, err := (password.Bcrypt{}).Hash(randomSecret)
+		hash, err := hashPassword(randomSecret)
 		if err != nil {
 			return importStats{}, fmt.Errorf("hash demo password for %s: %w", spec.Handle, err)
 		}
@@ -291,9 +351,11 @@ func importCommunityBundle(
 		}
 	}
 
-	// 3. Import posts with cursor-paginated (game_id, title) idempotency per game channel.
+	// 3. Import posts with non-deleted source_ref + (game_id, lower(title)) deduplication.
 	var stats importStats
 	matchedGames := make(map[int64]bool)
+	existingRefs := make(map[string]bool)
+	refsLoaded := false
 	existingTitlesByGame := make(map[int64]map[string]bool)
 
 	for _, seed := range bundle.Posts {
@@ -306,10 +368,17 @@ func importCommunityBundle(
 
 		titles, loaded := existingTitlesByGame[gameID]
 		if !loaded {
-			titles, err = loadExistingGamePostTitles(ctx, communityStore, gameID)
-			if err != nil {
-				return stats, fmt.Errorf("load existing posts for game %d: %w", gameID, err)
+			refs, gameTitles, dedupErr := importStore.ListImportDedupKeys(ctx, gameID)
+			if dedupErr != nil {
+				return stats, fmt.Errorf("load import dedup keys for game %d: %w", gameID, dedupErr)
 			}
+			if !refsLoaded {
+				for ref := range refs {
+					existingRefs[ref] = true
+				}
+				refsLoaded = true
+			}
+			titles = gameTitles
 			existingTitlesByGame[gameID] = titles
 		}
 
@@ -335,7 +404,18 @@ func importCommunityBundle(
 			continue
 		}
 
+		meta, metaErr := buildImportMeta(seed, status)
+		if metaErr != nil {
+			stats.Failed++
+			slog.Warn("skipping invalid community seed attribution", "slug", seed.GameSlug, "title", seed.Title, "error", metaErr)
+			continue
+		}
+
 		titleKey := strings.ToLower(strings.TrimSpace(normalized.Title))
+		if meta.SourceRef != "" && existingRefs[meta.SourceRef] {
+			stats.Skipped++
+			continue
+		}
 		if titles[titleKey] {
 			stats.Skipped++
 			continue
@@ -345,10 +425,20 @@ func importCommunityBundle(
 		if authorID <= 0 {
 			authorID = authorIDs["demo_player_k"]
 		}
-		if _, createErr := communityStore.CreatePost(ctx, authorID, normalized); createErr != nil {
+		if _, createErr := importStore.CreateImportedPost(ctx, authorID, normalized, meta); createErr != nil {
+			if errors.Is(createErr, community.ErrConflict) {
+				if meta.SourceRef != "" {
+					existingRefs[meta.SourceRef] = true
+				}
+				stats.Skipped++
+				continue
+			}
 			stats.Failed++
 			slog.Warn("create community post failed", "slug", seed.GameSlug, "title", normalized.Title, "error", createErr)
 			continue
+		}
+		if meta.SourceRef != "" {
+			existingRefs[meta.SourceRef] = true
 		}
 		titles[titleKey] = true
 		stats.Imported++
@@ -357,37 +447,43 @@ func importCommunityBundle(
 	return stats, nil
 }
 
-// loadExistingGamePostTitles cursor-paginates all published posts in game:<id>
-// (Sort="" cursor mode, Limit=100) to guarantee complete (game_id, title) dedup.
-// Known boundary: ListPosts returns published posts only.
-func loadExistingGamePostTitles(ctx context.Context, store community.Store, gameID int64) (map[string]bool, error) {
-	const pageLimit = 100
-	titles := make(map[string]bool)
-	var cursor community.Cursor
-	channelKey := communityentity.GameKey(gameID)
-	for {
-		batch, err := store.ListPosts(ctx, community.PostFilter{
-			ChannelKey: channelKey,
-			GameID:     gameID,
-			Cursor:     cursor,
-			Limit:      pageLimit,
-		})
-		if err != nil {
-			return nil, err
+func buildImportMeta(seed steam.CommunityPostSeed, status communityentity.Status) (communityentity.ImportPostMeta, error) {
+	origin := communityentity.ContentOrigin(strings.TrimSpace(seed.ContentOrigin))
+	sourceName := strings.TrimSpace(seed.SourceName)
+	if origin == "" {
+		switch strings.ToLower(strings.TrimSpace(seed.SourceKind)) {
+		case "review":
+			origin = communityentity.OriginRepost
+		case "news":
+			origin = communityentity.OriginOfficialNotice
+		default:
+			origin = communityentity.OriginOriginal
 		}
-		for _, p := range batch {
-			titles[strings.ToLower(strings.TrimSpace(p.Title))] = true
-		}
-		if len(batch) < pageLimit {
-			break
-		}
-		last := batch[len(batch)-1]
-		if last.ID == cursor.ID {
-			break
-		}
-		cursor = community.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
 	}
-	return titles, nil
+	if sourceName == "" {
+		switch origin {
+		case communityentity.OriginRepost:
+			sourceName = "Steam 玩家原评"
+		case communityentity.OriginOfficialNotice:
+			sourceName = "Steam 游戏方公告"
+		}
+	}
+	var pubDate *string
+	if trimmed := strings.TrimSpace(seed.SourcePublishedAt); trimmed != "" {
+		pubDate = &trimmed
+	}
+	meta := communityentity.ImportPostMeta{
+		Status:    status,
+		Summary:   seed.Summary,
+		SourceRef: seed.SourceRef,
+		Attribution: communityentity.PostAttribution{
+			ContentOrigin:     origin,
+			SourceName:        sourceName,
+			SourceURL:         seed.SourceURL,
+			SourcePublishedAt: pubDate,
+		},
+	}
+	return meta.Normalize()
 }
 
 func randomHex(nBytes int) (string, error) {

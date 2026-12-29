@@ -10,6 +10,11 @@ export const adminTools = [
     description: '配置发帖时展示的官方推荐话题',
   },
   {
+    key: 'posts',
+    title: '内容管理',
+    description: '查看待审与已发布帖子，维护标题、摘要、话题与转载来源并切换公开状态',
+  },
+  {
     key: 'knowledge',
     title: '知识文档',
     description: '维护游戏攻略、资料条目与检索文档',

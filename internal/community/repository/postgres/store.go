@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/red060324/XiaoLanHe/internal/community/entity"
@@ -19,7 +21,9 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 const postColumns = `
 	p.id,p.author_id,u.user_name,coalesce(u.display_name,''),p.game_id,g.slug,g.name,
-	p.title,p.content,coalesce(p.topics,'[]'::jsonb),p.status,p.created_at,p.updated_at,
+	p.title,p.summary,p.content,coalesce(p.topics,'[]'::jsonb),
+	p.content_origin,p.source_name,p.source_url,to_char(p.source_published_at,'YYYY-MM-DD'),
+	p.status,p.created_at,p.updated_at,
 	p.view_count,p.comment_count,p.bookmark_count,p.is_pinned,p.is_featured,p.hot_score,
 	p.like_count,p.helpful_count,p.funny_count,
 	exists(select 1 from community_reaction r where r.post_id=p.id and r.user_id=$1 and r.reaction_type='like'),
@@ -51,6 +55,36 @@ const hotScoreExpr = `(
 	+ 0.05 * view_count
 ) / power(greatest(extract(epoch from (now() - created_at)) / 3600.0, 0.0) + 2.0, 1.5)`
 
+// primarySearchMatchSQL matches title or linked game name/slug/aliases via strpos
+// so literal '%' and '_' never act as SQL LIKE wildcards.
+func primarySearchMatchSQL(qParam string) string {
+	return strings.ReplaceAll(`(
+		strpos(lower(p.title), lower(@q)) > 0
+		or (g.id is not null and (
+			strpos(lower(g.name), lower(@q)) > 0
+			or strpos(lower(g.slug), lower(@q)) > 0
+			or exists(select 1 from jsonb_array_elements_text(coalesce(g.aliases, '[]'::jsonb)) a where strpos(lower(a), lower(@q)) > 0)
+		))
+		or exists(
+			select 1 from community_post_channel sm
+			join game sg on sg.id = sm.game_id
+			where sm.post_id = p.id and (
+				strpos(lower(sg.name), lower(@q)) > 0
+				or strpos(lower(sg.slug), lower(@q)) > 0
+				or exists(select 1 from jsonb_array_elements_text(coalesce(sg.aliases, '[]'::jsonb)) a where strpos(lower(a), lower(@q)) > 0)
+			)
+		)
+	)`, "@q", qParam)
+}
+
+func bodySearchMatchSQL(qParam string) string {
+	return strings.ReplaceAll(`(strpos(lower(p.summary), lower(@q)) > 0 or strpos(lower(p.content), lower(@q)) > 0)`, "@q", qParam)
+}
+
+func publicSearchWhereSQL(qParam string) string {
+	return ` and (` + qParam + `='' or ` + primarySearchMatchSQL(qParam) + ` or ` + bodySearchMatchSQL(qParam) + `)`
+}
+
 func (s *Store) ListPosts(ctx context.Context, filter community.PostFilter) ([]entity.Post, error) {
 	if filter.ChannelKey == "" && filter.GameID > 0 {
 		filter.ChannelKey = entity.GameKey(filter.GameID)
@@ -58,7 +92,7 @@ func (s *Store) ListPosts(ctx context.Context, filter community.PostFilter) ([]e
 	joins := ""
 	order := "p.is_pinned desc,p.created_at desc,p.id desc"
 	paging := "offset $6 limit $7"
-	useCursor := !filter.Bookmarked && filter.Sort != entity.SortHot && filter.Sort != entity.SortFeatured
+	useCursor := !filter.Bookmarked && filter.Sort != entity.SortHot && filter.Sort != entity.SortFeatured && filter.Query == ""
 	args := []any{filter.ViewerID, filter.ChannelKey, filter.Topic, filter.FeaturedOnly || filter.Sort == entity.SortFeatured, filter.Query}
 	switch {
 	case filter.Bookmarked:
@@ -67,22 +101,209 @@ func (s *Store) ListPosts(ctx context.Context, filter community.PostFilter) ([]e
 	case filter.Sort == entity.SortHot:
 		order = "p.is_pinned desc,p.hot_score desc,p.created_at desc,p.id desc"
 	}
-	sql := `select ` + postColumns + ` from community_post p join user_account u on u.id=p.author_id
+	if filter.Query != "" {
+		primaryOrder := "case when " + primarySearchMatchSQL("$5") + " then 0 else 1 end asc"
+		switch {
+		case filter.Bookmarked:
+			order = primaryOrder + ", bm.created_at desc, bm.id desc"
+		case filter.Sort == entity.SortHot:
+			order = "p.is_pinned desc, " + primaryOrder + ", p.hot_score desc, p.created_at desc, p.id desc"
+		default:
+			order = "p.is_pinned desc, " + primaryOrder + ", p.created_at desc, p.id desc"
+		}
+	}
+	querySQL := `select ` + postColumns + ` from community_post p join user_account u on u.id=p.author_id
  left join game g on g.id=p.game_id` + joins + ` where p.status='published'` + scopeSQL("$2", "$3", "$4") +
-		`and ($5='' or strpos(lower(p.title),lower($5))>0 or strpos(lower(p.content),lower($5))>0)`
+		publicSearchWhereSQL("$5")
 	if useCursor {
 		paging = "limit $7"
-		sql += ` and ($6::bigint=0 or (p.is_pinned,p.created_at,p.id)<(coalesce((select is_pinned from community_post where id=$6),false),$8,$6))`
+		querySQL += ` and ($6::bigint=0 or (p.is_pinned,p.created_at,p.id)<(coalesce((select is_pinned from community_post where id=$6),false),$8,$6))`
 		args = append(args, filter.Cursor.ID, filter.Limit, filter.Cursor.CreatedAt)
 	} else {
 		args = append(args, filter.Offset, filter.Limit)
 	}
-	rows, err := s.pool.Query(ctx, sql+" order by "+order+" "+paging, args...)
+	rows, err := s.pool.Query(ctx, querySQL+" order by "+order+" "+paging, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return scanPosts(rows, filter.Limit)
+}
+
+func (s *Store) AdminListPosts(ctx context.Context, filter community.AdminPostFilter) ([]entity.Post, error) {
+	adminPrimary := `(` + primarySearchMatchSQL("$5") + ` or strpos(lower(p.source_name), lower($5)) > 0)`
+	whereSQL := `
+		where p.status <> 'deleted'
+		and ($2 = '' or p.status = $2)
+		and ($3 = '' or p.content_origin = $3)
+		and ($4 = '' or exists(select 1 from community_membership m where m.post_id=p.id and m.key=$4))
+		and ($5 = '' or ($6::bigint > 0 and p.id = $6::bigint) or ` + adminPrimary + ` or ` + bodySearchMatchSQL("$5") + `)`
+
+	args := []any{int64(0), string(filter.Status), string(filter.ContentOrigin), filter.ChannelKey, filter.Query, filter.ExactID}
+	var order, paging string
+	if filter.Query != "" {
+		order = `case when $6::bigint > 0 and p.id = $6::bigint then 0 when ` + adminPrimary + ` then 1 else 2 end asc, p.created_at desc, p.id desc`
+		paging = `offset $7 limit $8`
+		args = append(args, filter.Offset, filter.Limit)
+	} else {
+		whereSQL += ` and ($7::bigint = 0 or (p.created_at, p.id) < ($9, $7::bigint))`
+		order = `p.created_at desc, p.id desc`
+		paging = `limit $8`
+		args = append(args, filter.Cursor.ID, filter.Limit, filter.Cursor.CreatedAt)
+	}
+	querySQL := `select ` + postColumns + ` from community_post p join user_account u on u.id=p.author_id
+		left join game g on g.id=p.game_id ` + whereSQL + ` order by ` + order + ` ` + paging
+	rows, err := s.pool.Query(ctx, querySQL, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanPosts(rows, filter.Limit)
+}
+
+func (s *Store) AdminUpdatePost(ctx context.Context, id int64, update entity.AdminPostUpdate) (entity.Post, error) {
+	topicsJSON, err := marshalTopics(update.Topics)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	var pubDate any
+	if update.Attribution.SourcePublishedAt != nil {
+		pubDate = *update.Attribution.SourcePublishedAt
+	}
+	tag, err := s.pool.Exec(ctx, `
+		update community_post
+		set title=$2,
+			summary=$3,
+			topics=$4::jsonb,
+			content_origin=$5,
+			source_name=$6,
+			source_url=$7,
+			source_published_at=$8::date,
+			status=$9,
+			updated_at=now()
+		where id=$1 and status<>'deleted'`,
+		id,
+		update.Title,
+		update.Summary,
+		topicsJSON,
+		string(update.Attribution.ContentOrigin),
+		update.Attribution.SourceName,
+		update.Attribution.SourceURL,
+		pubDate,
+		string(update.Status),
+	)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return entity.Post{}, community.ErrNotFound
+	}
+	return s.GetPost(ctx, id, 0, true)
+}
+
+func (s *Store) ListImportDedupKeys(ctx context.Context, gameID int64) (map[string]bool, map[string]bool, error) {
+	refs := make(map[string]bool)
+	refRows, err := s.pool.Query(ctx, `select source_ref from community_post where source_ref <> '' and status <> 'deleted'`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer refRows.Close()
+	for refRows.Next() {
+		var ref string
+		if scanErr := refRows.Scan(&ref); scanErr != nil {
+			return nil, nil, scanErr
+		}
+		refs[ref] = true
+	}
+	if err := refRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	titles := make(map[string]bool)
+	titleRows, err := s.pool.Query(ctx, `
+		select lower(btrim(p.title))
+		from community_post p
+		where p.status <> 'deleted'
+			and (p.game_id = $1 or exists(select 1 from community_post_channel m where m.post_id = p.id and m.game_id = $1))`, gameID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer titleRows.Close()
+	for titleRows.Next() {
+		var title string
+		if scanErr := titleRows.Scan(&title); scanErr != nil {
+			return nil, nil, scanErr
+		}
+		titles[title] = true
+	}
+	if err := titleRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return refs, titles, nil
+}
+
+func (s *Store) CreateImportedPost(ctx context.Context, authorID int64, draft entity.PostDraft, meta entity.ImportPostMeta) (entity.Post, error) {
+	normalizedDraft, err := draft.Normalize()
+	if err != nil {
+		return entity.Post{}, community.ErrInvalidInput
+	}
+	normalizedMeta, err := meta.Normalize()
+	if err != nil {
+		return entity.Post{}, community.ErrInvalidInput
+	}
+	topicsJSON, err := marshalTopics(normalizedDraft.Topics)
+	if err != nil {
+		return entity.Post{}, err
+	}
+	var pubDate any
+	if normalizedMeta.Attribution.SourcePublishedAt != nil {
+		pubDate = *normalizedMeta.Attribution.SourcePublishedAt
+	}
+	var id int64
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			insert into community_post(
+				author_id,game_id,title,summary,content,topics,
+				content_origin,source_name,source_url,source_published_at,source_ref,
+				status,hot_score
+			) values (
+				$1,nullif($2::bigint,0),$3,$4,$5,$6::jsonb,
+				$7,$8,$9,$10::date,$11,
+				$12, 1.0 / power(2.0, 1.5)
+			) returning id`,
+			authorID,
+			normalizedDraft.GameID,
+			normalizedDraft.Title,
+			normalizedMeta.Summary,
+			normalizedDraft.Content,
+			topicsJSON,
+			string(normalizedMeta.Attribution.ContentOrigin),
+			normalizedMeta.Attribution.SourceName,
+			normalizedMeta.Attribution.SourceURL,
+			pubDate,
+			normalizedMeta.SourceRef,
+			string(normalizedMeta.Status),
+		).Scan(&id); err != nil {
+			var pe *pgconn.PgError
+			if errors.As(err, &pe) && pe.Code == "23505" {
+				return community.ErrConflict
+			}
+			return err
+		}
+		keys := normalizedDraft.ChannelKeys
+		if keys == nil && normalizedDraft.GameID > 0 {
+			keys = []string{entity.GameKey(normalizedDraft.GameID)}
+		}
+		if err := replaceChannels(ctx, tx, id, keys); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into community_event(user_id,post_id,event_type,weight) values ($1,$2,'create_post',4.0)`, authorID, id)
+		return err
+	})
+	if err != nil {
+		return entity.Post{}, err
+	}
+	return s.GetPost(ctx, id, authorID, true)
 }
 
 func (s *Store) GetPost(ctx context.Context, id, viewerID int64, includeNonPublic bool) (entity.Post, error) {
@@ -378,11 +599,26 @@ func (s *Store) attachReplyPreviews(ctx context.Context, roots []entity.Comment)
 }
 
 func (s *Store) ListReplies(ctx context.Context, postID, rootID int64, cursor community.Cursor, limit int) ([]entity.Comment, error) {
+	var visible int
+	err := s.pool.QueryRow(ctx, `
+		select 1
+		from community_post p
+		join community_comment r on r.id=$2 and r.post_id=p.id
+		where p.id=$1 and p.status='published' and r.status='published' and r.root_id is null`,
+		postID, rootID).Scan(&visible)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, community.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	rows, err := s.pool.Query(ctx, `
 		select c.id,c.post_id,c.root_id,c.reply_to_comment_id,c.reply_to_user_id,
 			ru.user_name,coalesce(ru.display_name,''),
 			c.author_id,u.user_name,coalesce(u.display_name,''),c.content,c.status,c.created_at,c.updated_at
 		from community_comment c
+		join community_post p on p.id=c.post_id and p.status='published'
 		join user_account u on u.id=c.author_id
 		left join user_account ru on ru.id=c.reply_to_user_id
 		where c.post_id=$1 and c.root_id=$2 and c.status='published'
@@ -597,13 +833,17 @@ func scanPost(row scanner) (entity.Post, error) {
 	var gameID *int64
 	var gameSlug, gameName *string
 	var topicsRaw []byte
+	var origin string
+	var sourcePublishedAt sql.NullString
 	var status string
 	var like, helpful, funny int64
 	var viewerLike, viewerHelpful, viewerFunny bool
 	err := row.Scan(
 		&post.ID, &post.Author.ID, &post.Author.Username, &post.Author.DisplayName,
-		&gameID, &gameSlug, &gameName, &post.Title, &post.Content, &topicsRaw, &status,
-		&post.CreatedAt, &post.UpdatedAt,
+		&gameID, &gameSlug, &gameName,
+		&post.Title, &post.Summary, &post.Content, &topicsRaw,
+		&origin, &post.SourceName, &post.SourceURL, &sourcePublishedAt,
+		&status, &post.CreatedAt, &post.UpdatedAt,
 		&post.ViewCount, &post.CommentCount, &post.BookmarkCount, &post.IsPinned, &post.IsFeatured, &post.HotScore,
 		&like, &helpful, &funny, &viewerLike, &viewerHelpful, &viewerFunny, &post.ViewerBookmarked, &post.Channels,
 	)
@@ -612,6 +852,15 @@ func scanPost(row scanner) (entity.Post, error) {
 	}
 	if len(topicsRaw) > 0 {
 		_ = json.Unmarshal(topicsRaw, &post.Topics)
+	}
+	if origin == "" {
+		post.ContentOrigin = entity.OriginOriginal
+	} else {
+		post.ContentOrigin = entity.ContentOrigin(origin)
+	}
+	if sourcePublishedAt.Valid && strings.TrimSpace(sourcePublishedAt.String) != "" {
+		v := strings.TrimSpace(sourcePublishedAt.String)
+		post.SourcePublishedAt = &v
 	}
 	post.Status = entity.Status(status)
 	if gameID != nil {
@@ -721,4 +970,6 @@ var (
 	_ community.Store          = (*Store)(nil)
 	_ community.V2Store        = (*Store)(nil)
 	_ community.RecommendStore = (*Store)(nil)
+	_ community.AdminStore     = (*Store)(nil)
+	_ community.ImportStore    = (*Store)(nil)
 )

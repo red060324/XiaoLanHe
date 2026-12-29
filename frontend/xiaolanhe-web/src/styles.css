@@ -2499,13 +2499,18 @@ a.citation-source-card:hover {
   color: #334155;
   font-size: 12px;
   font-weight: 600;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 1;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .community-game-pill svg {
   width: 13px;
   height: 13px;
   color: #64748b;
+  flex-shrink: 0;
 }
 
 .xlh-post-card-main {
@@ -2521,7 +2526,11 @@ a.citation-source-card:hover {
   line-height: 1.4;
   letter-spacing: -0.01em;
   color: #0f172a;
-  text-wrap: balance;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .xlh-post-card-main p {
@@ -2600,26 +2609,129 @@ a.citation-source-card:hover {
 
 .xlh-post-author-bar {
   display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+}
+
+.xlh-post-author-identity {
+  display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 14px;
+  min-width: min(220px, 100%);
+  flex: 1 1 220px;
 }
 
 .xlh-post-author-meta {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 
 .xlh-post-author-meta strong {
   font-size: 14px;
+  line-height: 1.4;
   color: #0f172a;
+  overflow-wrap: anywhere;
 }
 
 .xlh-post-author-meta span {
   font-size: 12px;
+  line-height: 1.4;
   color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.xlh-post-channel-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.xlh-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.xlh-origin-badge.is-repost {
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.xlh-origin-badge.is-official_notice {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.xlh-post-curator {
+  font-size: 12px;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.xlh-post-source-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 12px 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+
+.xlh-post-source-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.xlh-post-source-link {
+  color: #1d4ed8;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.xlh-post-source-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  .xlh-post-author-identity {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .xlh-post-channel-pills {
+    flex-basis: 100%;
+  }
+
+  .community-detail,
+  .comment-section {
+    padding: 16px 14px;
+  }
+
+  .xlh-post-source-link {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .xlh-comment-header {
@@ -4769,6 +4881,24 @@ a.citation-source-card:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.xlh-md-hr {
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+  margin: 8px 0;
+}
+
+.xlh-md-link {
+  color: #1d4ed8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.xlh-md-link:hover {
+  color: #1e40af;
 }
 
 /* Two-Level Comment Threads (楼中楼) */
